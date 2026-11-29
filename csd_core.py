@@ -557,6 +557,31 @@ def dkd_loss_fn(
     return alpha * tckd + beta * nckd
 
 
+def dist_loss_fn(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    T: float = 4.0,
+    beta: float = 2.0,
+    gamma: float = 2.0,
+) -> torch.Tensor:
+    """DIST: Knowledge Distillation from a Stronger Teacher (Huang et al., NeurIPS 2022).
+
+    Replaces KL divergence with inter-class and intra-class Pearson correlation
+    matching to resist teacher-student capacity-gap collapse.
+    """
+    y_s = F.softmax(student_logits / T, dim=1)
+    y_t = F.softmax(teacher_logits / T, dim=1)
+
+    def _pearson_loss(u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        u_c = u - u.mean(dim=-1, keepdim=True)
+        v_c = v - v.mean(dim=-1, keepdim=True)
+        return (1.0 - F.cosine_similarity(u_c, v_c, dim=-1, eps=1e-8)).mean()
+
+    inter_loss = _pearson_loss(y_s, y_t)
+    intra_loss = _pearson_loss(y_s.T, y_t.T)
+    return beta * inter_loss + gamma * intra_loss
+
+
 def csd_jl_relational_loss(
     s_feat_norm: torch.Tensor,
     t_sketch: torch.Tensor,

@@ -281,7 +281,7 @@ class VGG8CIFAR(nn.Module):
 
 
 def vgg8_cifar(num_classes: int = 100) -> VGG8CIFAR:
-    """CIFAR VGG-8-BN (~3.96M params, feature_dims=(256, 512))."""
+    """CIFAR VGG-8-BN (~6.91M params, feature_dims=(256, 512))."""
     return VGG8CIFAR(num_classes=num_classes)
 
 

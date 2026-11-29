@@ -50,6 +50,7 @@ from csd_core import (
     csd_jl_relational_loss,
     csd_projected_cosine_loss,
     dequantize_fingerprints,
+    dist_loss_fn,
     dkd_loss_fn,
     extract_teacher_features,
     make_random_matrix,
@@ -330,7 +331,7 @@ def train_student(
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online"):
+    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -570,7 +571,7 @@ def train_student(
                 device.type, dtype=config.amp_dtype,
                 enabled=config.use_amp and device.type in ("cuda", "mps"),
             ):
-                if method in ("baseline", "label_smooth", "kd_online", "offline_class_kd", "offline_sparse_kd"):
+                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd"):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -624,6 +625,30 @@ def train_student(
                     reduction="batchmean",
                 ) * (kd_temp * kd_temp)
                 loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
+
+            elif method == "dist_online":
+                assert online_teacher is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        t_logits = online_teacher(x).float()
+                ce = F.cross_entropy(logits_f, y)
+                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0)
+                loss = ce + dist
+
+            elif method == "dkd_online":
+                assert online_teacher is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        t_logits = online_teacher(x).float()
+                ce = F.cross_entropy(logits_f, y)
+                dkd = dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
+                loss = ce + warm_scale * dkd
 
             elif method == "fitnet_online":
                 assert online_teacher is not None and f_l3_f is not None

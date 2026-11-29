@@ -18,6 +18,7 @@ from csd_core import (
     csd_jl_relational_loss,
     csd_projected_cosine_loss,
     dequantize_fingerprints,
+    dist_loss_fn,
     dkd_loss_fn,
     make_random_matrix,
     pack_sparse_topk,
@@ -156,4 +157,15 @@ def test_dkd_loss_gradients():
     loss = dkd_loss_fn(s, t, y, T=4.0, alpha=1.0, beta=4.0)
     loss.backward()
     assert s.grad is not None and not torch.isnan(loss) and loss.item() >= 0.0
+
+
+def test_dist_loss_gradients():
+    torch.manual_seed(13)
+    s = torch.randn(32, 100, requires_grad=True)
+    t = torch.randn(32, 100)
+    loss = dist_loss_fn(s, t, T=4.0, beta=2.0, gamma=2.0)
+    loss.backward()
+    assert s.grad is not None and torch.isfinite(loss) and loss.item() > 0.0
+    loss_same = dist_loss_fn(t, t, T=4.0, beta=2.0, gamma=2.0)
+    assert loss_same.item() < 1e-5
 
