@@ -162,12 +162,40 @@ class FastCIFAR100TensorLoader:
         self.augment = augment
         self.return_index = return_index
         self.n = len(images)
+        self.lsh_sketches: torch.Tensor | None = None
+        self.lsh_bits: int = 0
+        self.lsh_cluster_k: int = 4
+
+    def set_lsh_batching(self, sketches: torch.Tensor, bits: int = 8, cluster_k: int = 4) -> None:
+        """Enable label-free SimHash-LSH micro-cluster batching using existing 1-bit sketches."""
+        self.lsh_sketches = (sketches > 0).to(torch.int64).to(self.device)
+        self.lsh_bits = bits
+        self.lsh_cluster_k = cluster_k
 
     def __len__(self) -> int:
         return (self.n + self.batch_size - 1) // self.batch_size
 
     def __iter__(self) -> Iterator:
-        if self.shuffle:
+        if self.shuffle and self.lsh_sketches is not None and self.lsh_bits > 0:
+            # Sample L random SimHash bit positions -> sort into Hamming-adjacent micro-clusters
+            # of size K, then shuffle micro-clusters so each batch of B has B/K diverse clusters
+            # (preserving unbiased BatchNorm while packing high-SNR positive/hard-negative pairs!).
+            r = self.lsh_sketches.shape[1]
+            L = min(self.lsh_bits, r)
+            cols = torch.randperm(r, device=self.device)[:L]
+            powers = (1 << torch.arange(L, device=self.device, dtype=torch.int64))
+            codes = (self.lsh_sketches[:, cols] * powers).sum(dim=1)
+            # Random jitter for tie-breaking within each Hamming bucket
+            jitter = torch.rand(self.n, device=self.device)
+            order = torch.argsort(codes.float() + jitter)
+            k = self.lsh_cluster_k
+            n_full = (self.n // k) * k
+            clusters = order[:n_full].view(-1, k)
+            c_perm = torch.randperm(clusters.size(0), device=self.device)
+            perm = clusters[c_perm].reshape(-1)
+            if n_full < self.n:
+                perm = torch.cat([perm, order[n_full:]], dim=0)
+        elif self.shuffle:
             perm = torch.randperm(self.n, device=self.device)
         else:
             perm = torch.arange(self.n, device=self.device)

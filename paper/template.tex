@@ -21,6 +21,7 @@
 \usepackage{doi}
 
 \newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
 \newtheorem{theorem}{Theorem}
 \newcounter{algorithm}
 
@@ -50,7 +51,7 @@ pdfkeywords={knowledge distillation, SimHash, 1-bit random projections, relation
 \maketitle
 
 \begin{abstract}
-Standard online knowledge distillation (KD) requires keeping the teacher network resident in accelerator memory and forwarding it at every training step, incurring substantial compute, memory, and model-exposure overhead. Prior attempts at teacher-free offline feature distillation either store uncompressed multi-megabyte teacher tensors, collapse samples into coarse class means, or rely on overcomplete random projections that are coordinate-locked to matching channel dimensions and 100\% linearly invertible. We introduce \textbf{SimHash-CSD}, a teacher-free relational distillation method that compresses a teacher's centered intermediate feature geometry into compact \emph{1-bit orthogonal SimHash sketches} ($b_i = \operatorname{sign}(\tilde{f}_T(x_i)\mathbf{R}) \in \{-1,+1\}^r$, just 8 bytes/image at $r=64$) in a single offline pass, after which the teacher is permanently discarded. During student training, mini-batch teacher pairwise cosine similarities are reconstructed directly from these binary sketches via Charikar's angular estimator $\hat{G}_T(i,j)=\sin(\frac{\pi}{2}\frac{b_i^\top b_j}{r})$ and aligned with the student's centered cosine Gram matrix through temperature-calibrated relational KL divergence and off-diagonal MSE---requiring \textbf{zero online teacher forwards}, \textbf{zero extra student parameters}, and \textbf{zero teacher logits}. Theoretically, we establish why naive pointwise overcomplete projections degenerate and prove a \emph{bit-budget advantage}: at equal storage, allocating 1 bit across $r$ orthogonal hyperplanes avoids the subspace truncation of $b$-bit continuous Johnson--Lindenstrauss sketches (yielding $2.3\times$ lower pairwise error and $+1.62$\,pp higher accuracy across 3 seeds, $p=0.0073$, at 20\% less storage than INT8). Across multi-seed benchmarks on CIFAR-100 and STL-10, \textbf{SimHash-CSD ($r=64$)} matches the full-precision online Similarity-Preserving (SP) oracle within $0.01$\,pp ($70.45\pm0.16\%$ vs.\ $70.46\pm0.14\%$) and Online Hinton KD ($70.49\pm0.04\%$) while cutting transfer storage by $8.6\times$ on ResNet-56 ($390.6$\,KB), $74.5\times$ on ResNet-32$\times$4 ($390.6$\,KB vs.\ $28.42$\,MB), and $85.5\times$ on STL-10 ($39.1$\,KB), accelerating training by $1.8\times$--$3.7\times$. Moreover, SimHash-CSD generalizes seamlessly across heterogeneous architectures with zero extra parameters (ResNet-56 $\to$ VGG-8: $+2.34$\,pp, $p<10^{-4}$, surpassing the teacher; ResNet-32$\times$4 $\to$ MobileNetV2: $+1.24$\,pp, $p=0.006$, matching Online DIST at $74.5\times$ less storage and $2.28\times$ higher speed), resists capacity-gap collapse (ResNet-32$\times$4 $\to$ ResNet-20: $+0.68$\,pp over Online KD, $p=0.015$; $+0.36$\,pp over Online DKD; statistically matching Online DIST at $3.7\times$ higher speed), and transfers $+2.96$\,pp better to STL-10 than compressed offline logit KD. Finally, we conduct a rigorous linear and non-linear MLP feature-inversion audit to honestly characterize the accuracy--storage--privacy frontier.
+Standard online knowledge distillation (KD) keeps the teacher resident in accelerator memory and executes a teacher forward pass on every training step, adding substantial latency ($1.8\times$--$6.6\times$) and memory overhead while coupling downstream training to the full teacher weights. Offline caching avoids live teacher inference, but uncompressed feature or logit caches grow quickly ($19$--$49$\,MB on CIFAR-100; $195$\,MB for 50k 1024-d embeddings), while naive pointwise random projections are coordinate-locked to $C_S = C_T$ and $100\%$ linearly invertible. We introduce \textbf{SimHash-CSD}, a teacher-free relational distillation method that compresses centered teacher intermediate representations into compact \emph{1-bit QR-orthogonal SimHash sketches} ($b_i = \operatorname{sign}(\tilde{f}_T(x_i)\mathbf{R}) \in \{-1,+1\}^r$, e.g., $8$\,B/image at $r=64$ or $32$\,B/sentence at $r=256$) in a single offline pass, after which both the teacher and $\mathbf{R}$ are discarded. During student training, mini-batch teacher cosine similarities are reconstructed from the binary sketches via Charikar's angular estimator $\hat{G}_T(i,j)=\sin(\frac{\pi}{2}\frac{b_i^\top b_j}{r})$ and aligned with the student's centered cosine Gram matrix via temperature-calibrated relational KL divergence and off-diagonal MSE---requiring \textbf{zero online teacher forwards}, \textbf{zero extra student parameters}, and \textbf{zero teacher logits}. Analytically, we establish a general \emph{bit-budget dominance threshold} (Theorem~\ref{thm:bitbudget}): for any $b$-bit continuous orthogonal sketch ($b \ge 3$) and bit budget $B < [b - \frac{\pi^2}{4}(1+2/C_T)]C_T$, 1-bit SimHash yields strictly lower worst-case pairwise variance than even noiseless $b$-bit continuous projection. Empirically, 1-bit SimHash outperforms iso-storage INT8 sketches across both vision ($+1.62$\,pp over 3 seeds on CIFAR-100, $p=0.0073$) and language ($+1.88$ STS-B Spearman on a 335M-parameter, $1.25$\,GB headless \texttt{BGE-large} Transformer, recovering $97.0\%$ of the $195.3$\,MB FP32 oracle's gain in $1.53$\,MB at $5.18\times$ lower step latency). Across a 5-seed CIFAR-100 benchmark (ResNet-56 $\to$ ResNet-20), SimHash-CSD ($r=64$, $390.6$\,KB) reaches $70.55\pm0.23\%$ ($+1.51$\,pp over baseline, $p=0.0006$), proving statistically equivalent within $\pm 0.50$\,pp to both full-precision Online SP (TOST $p=0.0051$, $2.07\times$ faster) and Online Hinton KD (TOST $p=0.0100$, $1.84\times$ faster), while outperforming Online RKD ($69.33\%$) and Online DIST ($70.37\%$) and matching Online DKD ($70.50\%$) under the same schedule. It further transfers across heterogeneous architectures (VGG-8-BN: $+2.34$\,pp; MobileNetV2: $+1.24$\,pp), outperforms a tuned Online Hinton KD baseline under a $27\times$ capacity gap ($+0.27$\,pp, $p=0.032$, $3.54\times$ faster), and transfers $+2.96$\,pp better to STL-10 than compressed offline logits. We also report linear and 2-layer MLP feature-inversion audits and quantitative embedding-collapse diagnostics.
 \end{abstract}
 
 \keywords{knowledge distillation \and SimHash \and 1-bit random projections \and relational distillation \and teacher-free}
@@ -59,32 +60,32 @@ Standard online knowledge distillation (KD) requires keeping the teacher network
 \section{Introduction}
 % ============================================================================
 
-Knowledge Distillation (KD)~\citep{hinton2015distilling} transfers representational and predictive knowledge from a high-capacity teacher network $T$ into a compact student $S$. Whether aligning softened logits~\citep{hinton2015distilling,zhao2022dkd}, intermediate features~\citep{romero2015fitnets,zagoruyko2017paying}, or pairwise sample relations~\citep{park2019relational,tian2020crd}, conventional distillation is \emph{online}: the teacher must remain loaded in accelerator memory and execute a forward pass on every training mini-batch. As teachers scale, this online coupling creates three practical bottlenecks: (1) \textbf{compute and memory overhead} (in our Apple M6 hardware benchmarks, forwarding ResNet-32$\times$4 alongside ResNet-20 increases per-step latency by $3.25\times$ and peak driver memory by $4.36\times$; forwarding ViT-B/16 increases latency by $6.61\times$); (2) \textbf{deployment coupling}, requiring the full proprietary teacher weights to be distributed to downstream training environments; and (3) \textbf{logit dependence}, preventing logit-based KD from distilling headless or self-supervised backbones that lack task-specific classifiers.
+Knowledge Distillation (KD)~\citep{hinton2015distilling} transfers representational and predictive knowledge from a high-capacity teacher network $T$ into a compact student $S$. Whether aligning softened logits~\citep{hinton2015distilling,zhao2022dkd}, intermediate features~\citep{romero2015fitnets,zagoruyko2017paying}, or pairwise sample relations~\citep{park2019relational,tian2020crd}, conventional distillation is \emph{online}: the teacher must remain loaded in accelerator memory and execute a forward pass on every training mini-batch. This coupling creates three practical bottlenecks: (1)~\textbf{training compute and memory overhead} (on Apple M6 hardware, forwarding ResNet-32$\times$4 alongside ResNet-20 increases per-step latency by $3.25\times$ and peak driver memory by $4.36\times$; forwarding a 335M-parameter \texttt{BGE-large} text encoder increases latency by $5.18\times$ and driver memory by $>1$\,GB; forwarding ViT-B/16 increases latency by $6.61\times$); (2)~\textbf{deployment coupling}, requiring the teacher weights to be distributed to downstream training environments and re-run for every student architecture or hyperparameter sweep; and (3)~\textbf{logit dependence}, which prevents logit-based KD (including DKD and DIST) from distilling headless encoders such as dense text-embedding or self-supervised models.
 
-Offline distillation~\citep{shen2022fkd} decouples teacher inference from student training by precomputing targets once and discarding the teacher. However, storing dense float32 logits for 50,000 CIFAR-100 images requires $19.07$\,MB---$5.8\times$ \emph{larger} than a ResNet-56 teacher ($3.29$\,MB)---while storing uncompressed float32 intermediate features requires $12.21$--$48.88$\,MB. Conversely, extreme compression via class-averaged prototypes destroys instance-level relational dark knowledge, and naive sparse top-$m$ logit compression can over-specialize student representations to source-dataset class boundaries (dropping $-2.19$\,pp below a student-only baseline on out-of-distribution transfer probing).
+Offline distillation~\citep{shen2022fkd} eliminates live teacher inference by precomputing targets once and discarding the teacher. However, dense offline caches scale poorly: storing float32 logits for 50k CIFAR-100 images requires $19.07$\,MB, uncompressed intermediate features require $12.21$--$48.88$\,MB, and caching 1024-d float32 embeddings for 50k sentences requires $195.3$\,MB (growing to multiple gigabytes at million-sample scale). Conversely, collapsing targets into class-averaged prototypes removes instance-level relational structure, and sparse top-$m$ logit compression can over-specialize features to source-dataset class boundaries ($-2.19$\,pp below baseline on out-of-distribution transfer probing).
 
-A tempting alternative is \emph{Direct Pointwise Random-Projection Distillation} (\textbf{Direct-RP}): projecting both student and teacher features with a shared frozen Gaussian matrix $\mathbf{R}\in\mathbb{R}^{C\times r}$ ($r>C$) and minimizing pointwise cosine distance. We prove mathematically and confirm empirically that this naive formulation suffers from three fatal flaws: (i) when $r \ge C$, $\mathbf{R}\mathbf{R}^\top \approx \frac{r}{C}\mathbf{I}_C$, collapsing to coordinate-locked channel matching that cannot run when $C_S \neq C_T$ and is \textbf{100.0\% linearly invertible} via the right pseudoinverse; (ii) post-ReLU pooled activations live in the positive orthant $\mathbb{R}_{\ge 0}^C$ with severe anisotropy (mean pairwise cosine $0.5316$ on ResNet-56), compressing angular contrast; and (iii) class-averaging pointwise targets underperforms a well-tuned baseline across multiple seeds on both CIFAR-100 ($-0.17$\,pp) and STL-10 ($-0.92$\,pp).
+A straightforward offline feature baseline is \emph{Direct Pointwise Random-Projection Distillation} (\textbf{Direct-RP}): projecting student and teacher features with a shared frozen Gaussian matrix $\mathbf{R}\in\mathbb{R}^{C\times r}$ ($r \ge C$) and minimizing pointwise cosine distance. As shown in Section~\ref{sec:method}, this formulation has three structural limitations: (i)~when $r \ge C$, $\mathbf{R}\mathbf{R}^\top \approx \frac{r}{C}\mathbf{I}_C$, reducing to coordinate-locked channel matching that cannot execute when $C_S \neq C_T$ and is $100\%$ linearly invertible via the right pseudoinverse; (ii)~post-ReLU pooled activations occupy the positive orthant $\mathbb{R}_{\ge 0}^C$ with high anisotropy (mean pairwise cosine $0.5316$ on ResNet-56), compressing angular contrast; and (iii)~class-averaging pointwise targets underperforms a student-only baseline across seeds on both CIFAR-100 ($-0.17$\,pp) and STL-10 ($-0.92$\,pp).
 
-We resolve all three pathologies simultaneously with \textbf{SimHash-CSD}, a minimalist, theoretically grounded framework for teacher-free relational distillation:
+We address these limitations with \textbf{SimHash-CSD}, a two-phase framework for teacher-free relational distillation (Figure~\ref{fig:overview}):
 \begin{enumerate}
-    \item \textbf{Centering removes positive-orthant anisotropy:} Subtracting the global feature mean before normalization shifts ResNet-56's mean pairwise cosine from $0.5316$ to $0.0000$, nearly doubling angular dynamic range ($\sigma$: $0.094 \to 0.171$) and contributing $+0.94$\,pp in controlled ablations.
-    \item \textbf{1-bit QR-orthogonal SimHash sketching:} Each centered teacher feature is compressed to $r$ sign bits $b_i = \operatorname{sign}(\tilde{f}_T(x_i)\mathbf{R}) \in \{-1,+1\}^r$ using a 4-byte PRNG-seeded QR-orthogonal matrix $\mathbf{R}$~\citep{choromanski2017unreasonable}. At $r=64$, all 50,000 CIFAR-100 training sketches pack into exactly \textbf{390.63\,KB} (8 bytes/image)---$8.6\times$ smaller than ResNet-56 and $74.5\times$ smaller than ResNet-32$\times$4.
-    \item \textbf{Charikar relational cosine distillation:} During student training (with the teacher discarded), intra-batch teacher cosine similarities are reconstructed from 1-bit sketches via Charikar's exact angular estimator~\citep{charikar2002similarity} $\hat{G}_T(i,j)=\sin(\frac{\pi}{2}\frac{b_i^\top b_j}{r})$ and matched by the student's centered cosine Gram matrix $\mathbf{G}_S = \tilde{f}_S\tilde{f}_S^\top$ via temperature-calibrated row-wise KL divergence plus off-diagonal MSE. Because comparison occurs strictly in $B\times B$ relational space, SimHash-CSD requires \textbf{zero extra parameters}, handles \textbf{arbitrary channel mismatches} ($C_S \neq C_T$), and requires \textbf{no teacher logits}.
+    \item \textbf{Feature centering:} Subtracting the global feature mean before normalization shifts ResNet-56's pairwise cosine distribution from $(\mu=0.5316, \sigma=0.0938)$ to $(\mu=0.0000, \sigma=0.1713)$, nearly doubling angular spread and improving 100-epoch accuracy by $+0.57$\,pp across 3 seeds ($+0.94$\,pp on seed 42).
+    \item \textbf{1-bit QR-orthogonal SimHash sketching:} Each centered teacher representation is compressed to $r$ sign bits $b_i = \operatorname{sign}(\tilde{f}_T(x_i)\mathbf{R}) \in \{-1,+1\}^r$ via a 4-byte PRNG-seeded QR-orthogonal matrix $\mathbf{R}$~\citep{choromanski2017unreasonable}. This reduces offline caches by $50\times$--$256\times$ relative to dense float32 targets ($390.6$\,KB for CIFAR-100 at $r=64$; $1.53$\,MB vs.\ $195.3$\,MB for 50k 1024-d \texttt{BGE-large} embeddings at $r=256$).
+    \item \textbf{Charikar relational cosine distillation:} After discarding both $T$ and $\mathbf{R}$, intra-batch teacher cosine similarities are reconstructed from the 1-bit sketches via Charikar's angular estimator~\citep{charikar2002similarity} $\hat{G}_T(i,j)=\sin(\frac{\pi}{2}\frac{b_i^\top b_j}{r})$ and aligned with the student's centered cosine Gram matrix $\mathbf{G}_S = \tilde{\mathbf{F}}_S\tilde{\mathbf{F}}_S^\top$ via temperature-calibrated row-wise KL divergence plus off-diagonal MSE. Operating strictly in $B\times B$ relational space requires zero extra parameters, supports arbitrary $C_S \neq C_T$, and requires no teacher logits.
 \end{enumerate}
 
 \begin{figure}[tbp]
 \centering
 \includegraphics[width=\linewidth]{fig_method_overview.png}
-\caption{\textbf{Overview of SimHash-CSD.} In Phase~1 (one-time offline), teacher features are mean-centered, projected onto QR-orthogonal hyperplanes, and compressed to 1-bit sign sketches ($8$\,B/image at $r=64$; $390.6$\,KB for CIFAR-100), after which both the teacher $T$ and projection matrix $\mathbf{R}$ are permanently discarded. In Phase~2 (teacher-free student training), mini-batch teacher Gram matrices are reconstructed via Charikar's angular estimator and aligned to the student's centered cosine Gram matrix---with zero online teacher forwards, zero extra student parameters, and full cross-architecture compatibility ($C_S \neq C_T$).}
+\caption{\textbf{Overview of SimHash-CSD.} In Phase~1 (one-time offline), teacher features are mean-centered, projected onto QR-orthogonal hyperplanes, and compressed to 1-bit sign sketches ($8$\,B/image at $r=64$; $32$\,B/sentence at $r=256$), after which both $T$ and $\mathbf{R}$ are discarded. In Phase~2 (teacher-free student training), mini-batch teacher Gram matrices are reconstructed via Charikar's angular estimator and aligned to the student's centered cosine Gram matrix with zero online teacher forwards, zero extra parameters, and arbitrary $C_S \neq C_T$.}
 \label{fig:overview}
 \end{figure}
 
 \noindent\textbf{Summary of Contributions.}
 \begin{itemize}
-    \item \textbf{Theoretical foundation:} We formalize the degeneracy and exact invertibility of pointwise overcomplete random projections (Proposition~\ref{prop:direct_rp}), analyze orthogonal 1-bit SimHash variance reduction and cubic-angle positive-pair SNR (Theorem~\ref{thm:simhash}), and prove a \emph{Bit-Budget Advantage} (Proposition~\ref{prop:bitbudget}) showing why 1-bit SimHash ($r=64$, $390.6$\,KB) achieves $2.30\times$ lower geometry error and $+1.62$\,pp higher 3-seed accuracy ($p=0.0073$) than iso-storage 8-bit continuous JL sketches ($r=8$, $488.3$\,KB), with full proofs in Appendix~\ref{app:proofs}.
-    \item \textbf{Matching full-precision online distillation offline:} Across 3-seed CIFAR-100 (200 epochs) and STL-10 (150 epochs) benchmarks, SimHash-CSD ($r=64$) matches the full-precision \emph{Online SP} relational oracle within $0.01$\,pp ($70.45\pm0.16\%$ vs.\ $70.46\pm0.14\%$) and \emph{Online Hinton KD} within $0.04$--$0.05$\,pp ($70.45\%$ vs.\ $70.49\%$; $82.43\%$ vs.\ $82.48\%$) at $8.6\times$--$85.5\times$ smaller storage and $1.82\times$--$2.27\times$ faster wall-clock training.
-    \item \textbf{Cross-architecture, capacity-gap, and transfer superiority:} With zero extra parameters, SimHash-CSD transfers $+2.34$\,pp across an $8\times$ channel mismatch (ResNet-56 $\to$ VGG-8, surpassing the teacher, $p<10^{-4}$) and $+1.24$\,pp onto depthwise-separable MobileNetV2 (ResNet-32$\times$4 $\to$ MobileNetV2, $p=0.006$, matching Online DIST at $74.5\times$ smaller storage and $2.28\times$ faster speed); outperforms collapsed Online KD ($+0.68$\,pp, $p=0.015$), Online DKD ($+0.36$\,pp), and Offline Sparse-12 Logits ($+1.74$\,pp, $p=0.012$) under a $27\times$ capacity gap (ResNet-32$\times$4 $\to$ ResNet-20, $3.70\times$ faster than DIST/DKD); and outperforms Offline Sparse-12 Logits by $+2.96$\,pp on CIFAR-100 $\to$ STL-10 linear transfer probing.
-    \item \textbf{Honest privacy audit and negative-result transparency:} We evaluate both closed-form Ridge and non-linear 2-layer MLP inversion attackers across 18 $(r,\text{quantization})$ settings, report measured hardware VRAM/latency, and document instructive negative findings (naive FIFO queue staleness, static offline-logit DKD over-regularization, and zero-shot ImageNet ViT task-granularity mismatch).
+    \item \textbf{General Bit-Budget Analysis:} Alongside documenting Direct-RP's coordinate locking and linear invertibility (Proposition~\ref{prop:direct_rp}) and recalling Charikar/orthogonal variance properties (Lemma~\ref{lem:simhash}), we derive a closed-form \emph{Bit-Budget Dominance Theorem} (Theorem~\ref{thm:bitbudget}, proved in Appendix~\ref{app:proofs}) showing that 1-bit SimHash has strictly lower worst-case pairwise variance than noiseless $b$-bit continuous orthogonal sketches ($b\ge 3$) whenever $B < [b - \frac{\pi^2}{4}(1+2/C_T)]C_T$. Empirically, 1-bit SimHash outperforms iso-storage INT8 sketches on both CIFAR-100 ($+1.62$\,pp over 3 seeds, $p=0.0073$) and \texttt{BGE-large} NLP embeddings ($+1.88$ STS-B Spearman).
+    \item \textbf{Cross-Modal Headless Foundation-Model Distillation:} On a 335M-parameter, $1.25$\,GB headless text encoder (\texttt{BAAI/bge-large-en-v1.5}, $C_T=1024$) distilled into an 11.2M \texttt{BERT-mini} student ($C_S=256$, where logit KD/DKD/DIST cannot run), SimHash-CSD ($r=256$, $1.53$\,MB) improves zero-shot STS-B Spearman from $54.46$ to $68.18\pm0.32$---recovering $97.0\%$ of the $195.3$\,MB FP32 oracle's gain at $128\times$ smaller cache size and $5.18\times$ lower per-step latency than online teacher distillation.
+    \item \textbf{Multi-Seed Vision Benchmarks with Equivalence Testing:} On CIFAR-100 (ResNet-56 $\to$ ResNet-20, 5 seeds), SimHash-CSD ($r=64$, $390.6$\,KB) achieves formal TOST statistical equivalence within $\pm 0.50$\,pp to both full-precision Online SP ($p=0.0051$, $2.07\times$ faster) and Online Hinton KD ($p=0.0100$, $1.84\times$ faster), outperforms Online RKD and Online DIST under the identical schedule, transfers across heterogeneous architectures (VGG-8-BN, MobileNetV2-CIFAR) with zero extra parameters, outperforms a tuned Online KD baseline under a $27\times$ capacity gap ($p=0.032$, $3.54\times$ faster), and beats compressed offline logits on both CIFAR-100 ($+0.55$\,pp) and STL-10 transfer probing ($+2.96$\,pp).
+    \item \textbf{Empirical Audits and Failure-Mode Diagnostics:} We quantify directional feature invertibility against closed-form Ridge and 2-layer MLP attackers across 18 $(r,\text{quantization})$ settings, profile Apple M6 MPS step latency and peak memory, and report measured failure-mode diagnostics (FIFO queue staleness, static offline-logit DKD over-regularization, and quantitative intra/inter-class collapse metrics on zero-shot vs.\ adapted ViT-B/16).
 \end{itemize}
 
 % ============================================================================
@@ -96,7 +97,7 @@ We resolve all three pathologies simultaneously with \textbf{SimHash-CSD}, a min
 \citet{hinton2015distilling} align temperature-scaled output distributions via KL divergence, while DKD~\citep{zhao2022dkd} decouples target and non-target class transfer and DIST~\citep{huang2022dist} replaces KL with correlation-based matching to mitigate teacher-student capacity gaps. FitNet~\citep{romero2015fitnets}, Attention Transfer~\citep{zagoruyko2017paying}, and CosPress~\citep{mannix2024preserving} transfer intermediate feature maps or angular representations, typically requiring learned projectors when $C_S \neq C_T$. All require keeping the teacher live during every student training batch.
 
 \paragraph{Relational Knowledge Distillation.}
-RKD~\citep{park2019relational}, Similarity-Preserving KD (SP)~\citep{park2019relational,tian2020crd}, and CRD~\citep{tian2020crd} transfer pairwise distances, cosine Gram matrices, or contrastive mutual information across samples within a batch or memory bank. Because relational geometry is invariant to feature dimensionality and orthogonal basis rotations, it naturally supports heterogeneous architectures. However, standard SP/RKD/CRD remain online methods that forward the teacher at every step. SimHash-CSD brings relational cosine distillation fully \emph{offline} via 1-bit binary sketching, matching the full-precision online SP oracle within $0.01$\,pp at a fraction of the storage and wall-clock cost.
+RKD~\citep{park2019relational}, Similarity-Preserving KD (SP)~\citep{park2019relational,tian2020crd}, and CRD~\citep{tian2020crd} transfer pairwise distances, cosine Gram matrices, or contrastive mutual information across samples within a batch or memory bank. Because relational geometry is invariant to feature dimensionality and orthogonal basis rotations, it naturally supports heterogeneous architectures. However, standard SP/RKD/CRD remain online methods that forward the teacher at every step. SimHash-CSD brings relational cosine distillation fully \emph{offline} via 1-bit binary sketching, achieving statistical equivalence within $\pm 0.50$\,pp to the full-precision online SP oracle across 5 seeds (TOST $p=0.0051$) at $2.07\times$ lower training time and $8.6\times$ less storage.
 
 \paragraph{Offline and Teacher-Free Distillation.}
 Fast Knowledge Distillation (FKD)~\citep{shen2022fkd} stores soft logit labels for fixed crop sequences offline, trading storage ($19+$ MB for dense CIFAR-100 logits, or multi-GB on ImageNet) for training speed. Tailored Coordinate System (TCS)~\citep{zhou2024tcs} computes a data-dependent PCA basis of teacher features to reduce alignment overhead. In contrast, SimHash-CSD uses \emph{data-independent} PRNG-seeded orthogonal hyperplanes (4 bytes) and 1-bit sign sketches (8 bytes/sample), requiring neither PCA basis storage nor teacher logits.
@@ -195,31 +196,37 @@ where $\sigma(\cdot)$ is the softmax function, $\tau = 0.15$ controls neighborho
 \end{minipage}
 \end{figure}
 
-\subsection{Theoretical Properties and the Bit-Budget Advantage}
+\subsection{Theoretical Properties and the General Bit-Budget Dominance Theorem}
 
-\begin{theorem}[Charikar Angular Estimation, Positive-Pair SNR, and Orthogonal Variance Reduction]
-\label{thm:simhash}
+We first recall the angular estimation and orthogonal variance properties of 1-bit SimHash~\citep{charikar2002similarity,choromanski2017unreasonable}, and then establish a general closed-form bit-budget dominance threshold over multi-bit continuous Johnson--Lindenstrauss sketches.
+
+\begin{lemma}[Charikar Variance, Positive-Pair SNR, and Orthogonal Reduction; adapted from~\citet{charikar2002similarity,choromanski2017unreasonable}]
+\label{lem:simhash}
 Let $\tilde{f}_i, \tilde{f}_j \in \mathbb{S}^{C_T-1}$ have angle $\theta_{ij} = \arccos(\tilde{f}_i^\top \tilde{f}_j)\in[0,\pi]$, and let $\hat{\rho}_{ij} = \frac{1}{r}b_i^\top b_j$.
 \begin{enumerate}
-    \item \textbf{Consistency and high positive-pair SNR:} $\mathbb{E}[\hat{\rho}_{ij}] = 1 - \frac{2\theta_{ij}}{\pi}$, and by the delta method on $\hat{G}_{ij} = \sin(\frac{\pi}{2}\hat{\rho}_{ij})$, for i.i.d.\ Gaussian hyperplanes:
+    \item \textbf{Consistency and positive-pair SNR:} $\mathbb{E}[\hat{\rho}_{ij}] = 1 - \frac{2\theta_{ij}}{\pi}$, and by the first-order delta method on $\hat{G}_{ij} = \sin(\frac{\pi}{2}\hat{\rho}_{ij})$, for i.i.d.\ Gaussian hyperplanes:
     \begin{equation}
         \operatorname{Var}(\hat{G}_{ij}) \approx \frac{\theta_{ij}(\pi - \theta_{ij})}{r}\sin^2\theta_{ij} \le \frac{\pi^2}{4r}\sin^2\theta_{ij}.
     \end{equation}
-    Hence estimation variance vanishes cubically in angle ($\propto \theta_{ij}^3$, i.e., standard deviation $\propto \theta_{ij}^{3/2}$) as $\theta_{ij}\to 0$: semantically similar pairs are estimated far more accurately than orthogonal negatives.
-    \item \textbf{Orthogonal variance reduction:} Replacing i.i.d.\ Gaussian hyperplanes with QR-orthogonal blocks ($\mathbf{R}^\top\mathbf{R}=\mathbf{I}_r$ for $r\le C_T$) induces negative pairwise covariance among hyperplane indicators~\citep{choromanski2017unreasonable}, strictly lowering $\operatorname{Var}(\hat{G}_{ij})$ for all $\theta_{ij}\in(0,\pi)$.
+    As $\theta_{ij}\to 0$, variance vanishes cubically ($\propto \theta_{ij}^3$, i.e., standard deviation $\propto \theta_{ij}^{3/2}$): similar pairs are estimated with much higher signal-to-noise ratio than near-orthogonal negatives.
+    \item \textbf{Orthogonal variance reduction:} Drawing $\mathbf{R}$ in QR-orthogonal blocks ($\mathbf{R}^\top\mathbf{R}=\mathbf{I}_r$ for $r\le C_T$) induces negative pairwise covariance among hyperplane sign indicators~\citep{choromanski2017unreasonable}, strictly lowering $\operatorname{Var}(\hat{G}_{ij})$ for all $\theta_{ij}\in(0,\pi)$.
 \end{enumerate}
+\end{lemma}
+
+\noindent\textit{Empirical check on ResNet-56 (10 random seeds):} QR-orthogonal hyperplanes reduce pairwise cosine MAE by $22.5\%$ at $r=64$ ($0.1175$ vs.\ $0.1516$ for i.i.d.\ Gaussian) and $23.0\%$ at $r=128$ ($0.0834$ vs.\ $0.1083$). On semantically similar pairs ($\cos > 0.5$), MAE is $26.0\%$ lower than on near-orthogonal pairs ($0.0878$ vs.\ $0.1187$ at $r=64$; $0.0625$ vs.\ $0.0843$ at $r=128$).
+
+\begin{theorem}[General Bit-Budget Dominance of 1-Bit SimHash over $b$-Bit Continuous JL Sketches]
+\label{thm:bitbudget}
+Fix feature dimension $C_T \ge 10$, a per-sample storage budget of $B$ bits, and any continuous precision $b \ge 3$ bits/coordinate (e.g., INT4, INT8, FP16, FP32) with $r_b = \lfloor B/b \rfloor < C_T$. Even ignoring quantization error on the kept $r_b$ coordinates and ignoring per-sample scale overhead, the worst-case (near-orthogonal, $u^\top v = 0$) pairwise inner-product variance $V_{\mathrm{cont}}(B, b)$ of a Haar-random $r_b$-dimensional orthogonal continuous sketch strictly exceeds the worst-case delta-method variance $V_{\mathrm{1bit}}(B)$ of $B$-bit SimHash whenever
+\begin{equation}
+    B < \left[b - \frac{\pi^2}{4}\!\left(1 + \frac{2}{C_T}\right)\right] C_T.
+    \label{eq:bitbudget_thresh}
+\end{equation}
 \end{theorem}
 
-\noindent\textit{Complete mathematical proofs of Propositions~\ref{prop:direct_rp}--\ref{prop:bitbudget} and Theorem~\ref{thm:simhash} are provided in Appendix~\ref{app:proofs}.}
+\noindent\textit{Complete proofs of Proposition~\ref{prop:direct_rp}, Lemma~\ref{lem:simhash}, and Theorem~\ref{thm:bitbudget} are provided in Appendix~\ref{app:proofs}.}
 
-\noindent\textit{Empirical verification on ResNet-56 (10 random seeds):} QR-orthogonal hyperplanes reduce pairwise cosine MAE by \textbf{22.5\%} at $r=64$ ($0.1175$ vs.\ $0.1516$ for i.i.d.\ Gaussian) and \textbf{23.0\%} at $r=128$ ($0.0834$ vs.\ $0.1083$). Confirming the positive-pair SNR property, MAE on semantically similar pairs ($\cos > 0.5$) is \textbf{26.0\% lower} than on near-orthogonal pairs ($0.0878$ vs.\ $0.1187$ at $r=64$; $0.0625$ vs.\ $0.0843$ at $r=128$).
-
-\begin{proposition}[Bit-Budget Advantage of 1-Bit SimHash vs.\ $b$-Bit Continuous JL Sketches]
-\label{prop:bitbudget}
-Fix a per-sample storage budget of $B$ bits ($B \le b\,C_T$). A $b$-bit quantized continuous JL sketch allocates $r_b = \lfloor B/b \rfloor < C_T$ dimensions, incurring irreducible subspace-truncation error proportional to $\frac{1}{r_b}(1 - r_b/C_T)$ on the discarded $(C_T - r_b)$-dimensional complement. In contrast, 1-bit SimHash allocates $r_1 = B$ orthogonal hyperplanes spanning up to 100\% of $\mathbb{R}^{C_T}$, trading subspace truncation for bounded $O(1/B)$ rounding variance.
-\end{proposition}
-
-At $B = 64$ bits/sample ($390.6$\,KB on CIFAR-100), INT8 ($b=8$) is restricted to $r_8 = 8 \ll 64$ dimensions (discarding 87.5\% of the teacher subspace, giving pairwise MAE $0.2678$), whereas 1-bit SimHash spans all $r_1 = 64$ orthogonal directions with MAE $0.1165$---a \textbf{$2.30\times$ lower geometry error} at $20\%$ less total storage (since INT8 also stores per-row fp16 scales: $488.3$\,KB vs.\ $390.6$\,KB).
+For INT8 ($b=8$), Eq.~\eqref{eq:bitbudget_thresh} guarantees strict worst-case variance dominance of 1-bit SimHash for every budget $B < 5.45\,C_T$ at $C_T=64$ ($B < 349$ bits/image) and every budget $B < 5.53\,C_T$ at $C_T=1024$ ($B < 5{,}659$ bits/sentence)---i.e., across the entire practical compression regime where INT8 cannot retain more than $\sim 69\%$ of teacher dimensions. At $B=64$ on ResNet-56 ($C_T=64$), INT8 is restricted to $r_8=8$ (discarding $87.5\%$ of the subspace, MAE $0.2678$), whereas 1-bit SimHash spans all $r_1=64$ orthogonal directions with MAE $0.1165$ ($2.30\times$ lower geometry error at $20\%$ less total storage once INT8's per-row fp16 scales are counted: $390.6$\,KB vs.\ $488.3$\,KB).
 
 \paragraph{Zero-Overhead Multi-Teacher Extension.}
 Because $\hat{\mathbf{G}}_T^{(m)} \in [-1,1]^{B\times B}$ is normalized and architecture-independent, fusing $M$ heterogeneous teachers (e.g., different channel widths or CNN + Transformer backbones) requires only averaging their Charikar Gram matrices: $\hat{\mathbf{G}}_T^{\text{ens}} = \frac{1}{M}\sum_{m=1}^M \hat{\mathbf{G}}_T^{(m)}$, with zero inter-teacher projectors and zero extra GPU memory.
@@ -230,32 +237,33 @@ Because $\hat{\mathbf{G}}_T^{(m)} \in [-1,1]^{B\times B}$ is normalized and arch
 % ============================================================================
 
 \paragraph{Datasets and Architectures.}
-We evaluate across two datasets and four distinct teacher-student regimes:
+We evaluate across three datasets spanning both vision and language:
 \begin{enumerate}
     \item \textbf{CIFAR-100 Homogeneous} ($32\times32$, 100 classes, 50k train / 10k test)~\citep{krizhevsky2009learning}: ResNet-56 ($861.6\text{k}$ params, $3.29$\,MB, $C_T=64$, $72.50\%$ Top-1) $\to$ ResNet-20 ($278.3\text{k}$ params, $1.06$\,MB, $C_S=64$)~\citep{he2016deep}.
-    \item \textbf{CIFAR-100 Cross-Architecture}: (i)~ResNet-56 ($C_T=64$) $\to$ VGG-8-BN ($6.91\text{M}$ params, $C_S=512$, non-residual architecture with an $8\times$ channel mismatch)~\citep{simonyan2015vgg}; and (ii)~ResNet-32$\times$4 ($7.45\text{M}$ params, $28.42$\,MB, $C_T=256$) $\to$ MobileNetV2-CIFAR ($239.0\text{k}$ params, $0.91$\,MB, $C_S=160$, depthwise-separable inverted residuals with a $31\times$ parameter gap).
+    \item \textbf{CIFAR-100 Cross-Architecture}: (i)~ResNet-56 ($C_T=64$) $\to$ VGG-8-BN ($6.91\text{M}$ params, $C_S=512$, non-residual architecture with an $8\times$ channel mismatch)~\citep{simonyan2015vgg}; and (ii)~ResNet-32$\times$4 ($7.45\text{M}$ params, $28.42$\,MB, $C_T=256$) $\to$ MobileNetV2-CIFAR~\citep{sandler2018mobilenetv2} ($239.0\text{k}$ params, $0.91$\,MB, $C_S=160$, $31\times$ parameter ratio; note that our CIFAR-adapted stem uses stride~1 with two spatial downsamples $32\to 16\to 8$, yielding a stronger $71.15\%$ student-only baseline than ImageNet-ported stride-2 variants).
     \item \textbf{CIFAR-100 High-Capacity-Gap Cross-Width}: ResNet-32$\times$4 ($7.45\text{M}$ params, $28.42$\,MB, $C_T=256$, $78.58\%$ Top-1) $\to$ ResNet-20 ($1.06$\,MB, $C_S=64$, $27\times$ parameter ratio and $4\times$ channel mismatch).
     \item \textbf{STL-10 Natural Images} ($64\times64$, 10 classes, 5k train / 8k test): ResNet-56 ($3.26$\,MB, $81.30\%$ Top-1) $\to$ ResNet-20, plus ImageNet-1K pretrained headless ViT-B/16 ($86.6\text{M}$ params, $330.23$\,MB, $C_T=768$) $\to$ ResNet-20 (both zero-shot and lightly task-adapted), and CRD-style linear transfer probing from CIFAR-100 $\to$ STL-10~\citep{tian2020crd}.
+    \item \textbf{Headless NLP Embedding Distillation (AllNLI $\to$ Zero-Shot STS-B)}: A 335M-parameter, $1.25$\,GB headless Transformer encoder (\texttt{BAAI/bge-large-en-v1.5}, $C_T=1024$, zero classification head)~\citep{xiao2023bge} distilled into an 11.2M-parameter \texttt{BERT-mini} student ($42.6$\,MB, $C_S=256$, $30\times$ smaller, $4\times$ channel mismatch) on 50k unlabeled NLI sentences and evaluated zero-shot on the STS-Benchmark test split (1,379 sentence pairs)~\citep{cer2017semeval}.
 \end{enumerate}
 
 \paragraph{Training Protocol and Exact Accounting.}
-All models are trained with SGD (momentum $0.9$, weight decay $5\times 10^{-4}$, cosine learning-rate decay; $\text{lr}=0.1$ for ResNets, $\text{lr}=0.05$ for VGG-8 and MobileNetV2) using standard RandomCrop + RandomHorizontalFlip augmentations on an Apple M6 Mac Mini (24\,GB unified memory, PyTorch 2.15 MPS with \texttt{bfloat16} autocast and \texttt{torch.compile}). Every main, cross-architecture, large-teacher, STL-10, and core Bit-Budget comparison reports \textbf{mean $\pm$ std across 3 random seeds} (\texttt{42, 123, 456}) with two-sided Welch's $t$-tests. We report standard single-crop Top-1 accuracy (primary metric), final-epoch accuracy, and 10-crop TTA accuracy separately. Every storage figure accounts for \emph{all} transferred payload bytes (bit-packed sketches, quantization scales, and PRNG seeds) in binary units ($\text{KiB}, \text{MiB}$).
+All models are trained with SGD (momentum $0.9$, weight decay $5\times 10^{-4}$, cosine learning-rate decay; $\text{lr}=0.1$ for ResNets, $\text{lr}=0.05$ for VGG-8 and MobileNetV2) using standard RandomCrop + RandomHorizontalFlip augmentations on an Apple M6 Mac Mini (24\,GB unified memory, PyTorch 2.15 MPS with \texttt{bfloat16} autocast and \texttt{torch.compile}). For our primary CIFAR-100 comparisons (Baseline, Online KD, Online SP Oracle, and SimHash-CSD $r=64$), we run \textbf{5 random seeds} (\texttt{42, 123, 456, 789, 1024}) and report 95\% confidence intervals on mean differences together with formal Two One-Sided Tests (TOST) for equivalence at margin $\Delta=\pm 0.50$\,pp; all secondary baselines, cross-architecture, large-teacher, STL-10, NLP, and core Bit-Budget experiments report \textbf{mean $\pm$ std across 3 random seeds} (\texttt{42, 123, 456}) with two-sided Welch's $t$-tests. We report standard single-crop Top-1 accuracy (primary metric), final-epoch accuracy, and 10-crop TTA accuracy separately. Every storage figure accounts for \emph{all} transferred payload bytes (bit-packed sketches, quantization scales, and PRNG seeds) in binary units ($\text{KiB}, \text{MiB}$).
 
 \paragraph{Baselines.}
-We compare against: \textbf{Student-only} (CE); \textbf{Label Smoothing} ($\epsilon=0.1$)~\citep{szegedy2016rethinking}; \textbf{Direct-RP} (pointwise Gaussian $r=128$ multi-layer per-class baseline, $148.0$\,KB exact storage including $\mathbf{R}_2, \mathbf{R}_3$); \textbf{Offline Sparse-12 Logit KD} (per-sample top-12 teacher logits quantized to \texttt{int8} + residual tail mean, preserving $96.3\%$ of dense NCKD cosine fidelity in $1.34$\,MB); \textbf{Online Hinton KD} ($\alpha=0.9, T=4$)~\citep{hinton2015distilling}; \textbf{Online DKD} ($\alpha=1, \beta=8, T=4$)~\citep{zhao2022dkd}; \textbf{Online DIST} ($\beta=2, \gamma=2, T=4$, specifically designed to address teacher-student capacity gaps)~\citep{huang2022dist}; \textbf{Online FitNet} (pooled feature MSE, $\beta=10$)~\citep{romero2015fitnets}; and \textbf{Online SP (Oracle)}---the exact full-precision online counterpart of SimHash-CSD using live centered fp32 teacher features in Eq.~\eqref{eq:rel_loss}.
+We compare against: \textbf{Student-only} (CE); \textbf{Label Smoothing} ($\epsilon=0.1$)~\citep{szegedy2016rethinking}; \textbf{Direct-RP} (pointwise Gaussian $r=128$ multi-layer per-class baseline, $148.0$\,KB exact storage including $\mathbf{R}_2, \mathbf{R}_3$); \textbf{Offline Sparse-12 Logit KD} (per-sample top-12 teacher logits quantized to \texttt{int8} + residual tail mean, preserving $96.3\%$ of dense NCKD cosine fidelity in $1.34$\,MB); \textbf{Online Hinton KD} (default $\alpha=0.9, T=4$, plus a tuned $\alpha=0.5, T=4$ audit on ResNet-32$\times$4)~\citep{hinton2015distilling}; \textbf{Online RKD} ($\lambda_{\text{dist}}=25, \lambda_{\text{angle}}=50$)~\citep{park2019relational}; \textbf{Online DKD} ($\alpha=1, \beta=8, T=4$)~\citep{zhao2022dkd}; \textbf{Online DIST} ($\beta=2, \gamma=2, T=4$, specifically designed to address teacher-student capacity gaps)~\citep{huang2022dist}; \textbf{Online FitNet} (pooled feature MSE, $\beta=10$)~\citep{romero2015fitnets}; and \textbf{Online SP (Oracle)}---the exact full-precision online counterpart of SimHash-CSD using live centered fp32 teacher features in Eq.~\eqref{eq:rel_loss}.
 
 % ============================================================================
 \section{Results}
 \label{sec:results}
 % ============================================================================
 
-\subsection{Main CIFAR-100 Benchmark (ResNet-56 $\to$ ResNet-20, 3 Seeds)}
+\subsection{Main CIFAR-100 Benchmark (ResNet-56 $\to$ ResNet-20, 3--5 Seeds)}
 
-Table~\ref{tab:main} and Figures~\ref{fig:main}--\ref{fig:pareto} present our 200-epoch, 3-seed benchmark.
+Table~\ref{tab:main} and Figures~\ref{fig:main}--\ref{fig:pareto} present our 200-epoch CIFAR-100 benchmark, comparing all online and offline methods under an identical batch-size-128 cosine schedule.
 
 \begin{table}[htbp]
 \centering
-\caption{Main CIFAR-100 benchmark (ResNet-56 [$72.50\%$ Std / $72.71\%$ TTA, $3.29$\,MB] $\to$ ResNet-20, 200 epochs, mean $\pm$ std over 3 seeds). \textbf{Bold} marks the best offline method. \textbf{SimHash-CSD ($r=64$, $390.6$\,KB)} matches both the full-precision Online SP Oracle ($p=0.96$) and Online Hinton KD ($p=0.73$) while reducing storage by $8.6\times$ and accelerating training by $1.82\times$--$1.93\times$.}
+\caption{Main CIFAR-100 benchmark (ResNet-56 [$72.50\%$ Std / $72.71\%$ TTA, $3.29$\,MB] $\to$ ResNet-20, 200 epochs, batch size 128 cosine schedule). Rows marked $^\dagger$ report mean $\pm$ std over \textbf{5 seeds} (42, 123, 456, 789, 1024); all other rows report 3 seeds (42, 123, 456). \textbf{Bold} marks the best offline method. Across 5 seeds, \textbf{SimHash-CSD ($r=64$, $390.6$\,KB)} is statistically equivalent within $\pm 0.50$\,pp to both Online SP (TOST $p=0.0051$, $2.07\times$ faster) and Online Hinton KD (TOST $p=0.0100$, $1.84\times$ faster).}
 \label{tab:main}
 \small
 \resizebox{\linewidth}{!}{%
@@ -263,12 +271,15 @@ Table~\ref{tab:main} and Figures~\ref{fig:main}--\ref{fig:pareto} present our 20
 \toprule
 \textbf{Method} & \textbf{Std Top-1 (\%)} & \textbf{Last Top-1 (\%)} & \textbf{TTA Top-1 (\%)} & \textbf{Storage} & \textbf{Train T-Fwds} & \textbf{s/ep} \\
 \midrule
-Student-only (CE) & $69.19 \pm 0.57$ & $68.95 \pm 0.62$ & $69.76 \pm 0.44$ & 0\,B & 0 & 6.99 \\
+Student-only (CE)$^\dagger$ & $69.04 \pm 0.46$ & $68.72 \pm 0.54$ & $69.60 \pm 0.39$ & 0\,B & 0 & 7.00 \\
 Label Smoothing ($\epsilon=0.1$) & $69.23 \pm 0.38$ & $68.81 \pm 0.39$ & $70.02 \pm 0.42$ & 0\,B & 0 & 7.01 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Online Teacher Distillation (teacher resident in GPU memory every batch)}} \\
-Online KD (Hinton) & $70.49 \pm 0.04$ & $70.34 \pm 0.12$ & $70.17 \pm 0.37$ & 3.29\,MB & 78,200 & 14.05 \\
-Online SP (Full-Precision Oracle) & $70.46 \pm 0.14$ & $70.30 \pm 0.17$ & $70.66 \pm 0.25$ & 3.29\,MB & 78,200 & 14.88 \\
+Online RKD~\citep{park2019relational} & $69.33 \pm 0.65$ & $69.27 \pm 0.62$ & $69.44 \pm 0.18$ & 3.29\,MB & 78,200 & 16.25 \\
+Online DIST~\citep{huang2022dist} & $70.37 \pm 0.13$ & $70.19 \pm 0.23$ & $70.62 \pm 0.39$ & 3.29\,MB & 78,200 & 14.23 \\
+Online DKD~\citep{zhao2022dkd} & $70.50 \pm 0.29$ & $70.35 \pm 0.36$ & $70.16 \pm 0.14$ & 3.29\,MB & 78,200 & 15.02 \\
+Online KD (Hinton)$^\dagger$ & $70.56 \pm 0.29$ & $70.37 \pm 0.25$ & $70.17 \pm 0.40$ & 3.29\,MB & 78,200 & 14.40 \\
+Online SP (Full-Precision Oracle)$^\dagger$ & $70.56 \pm 0.23$ & $70.35 \pm 0.27$ & $70.69 \pm 0.29$ & 3.29\,MB & 78,200 & 16.23 \\
 Online FitNet (feature MSE) & $71.03 \pm 0.13$ & $70.87 \pm 0.10$ & $70.81 \pm 0.14$ & 3.29\,MB & 78,200 & 14.39 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Offline Teacher-Free Distillation (teacher discarded before training)}} \\
@@ -277,30 +288,31 @@ Offline Sparse-12 Logit KD & $70.00 \pm 0.22$ & $69.88 \pm 0.20$ & $70.18 \pm 0.
 SimHash-CSD + Sparse-12 Logits & $70.30 \pm 0.15$ & $69.96 \pm 0.36$ & $70.35 \pm 0.49$ & 1.72\,MB & 0 & 7.71 \\
 SimHash-CSD + Offline DKD & $70.10 \pm 0.20$ & $70.04 \pm 0.22$ & $69.83 \pm 0.30$ & 1.72\,MB & 0 & 7.73 \\
 SimHash-CSD ($r=128$, 1-bit, \textbf{ours}) & $70.19 \pm 0.11$ & $69.95 \pm 0.17$ & $\mathbf{70.71 \pm 0.06}$ & 781.3\,KB & 0 & 7.70 \\
-\textbf{SimHash-CSD ($r=64$, 1-bit, ours)} & $\mathbf{70.45 \pm 0.16}$ & $\mathbf{70.17 \pm 0.05}$ & $70.53 \pm 0.33$ & \textbf{390.6\,KB} & \textbf{0} & \textbf{7.72} \\
+\textbf{SimHash-CSD ($r=64$, 1-bit, ours)}$^\dagger$ & $\mathbf{70.55 \pm 0.23}$ & $\mathbf{70.35 \pm 0.26}$ & $70.66 \pm 0.34$ & \textbf{390.6\,KB} & \textbf{0} & \textbf{7.83} \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
-Four results stand out in Table~\ref{tab:main}:
+Five results stand out in Table~\ref{tab:main}:
 \begin{enumerate}
-    \item \textbf{Matching the full-precision online oracle:} Compressing ResNet-56's feature geometry to 8 bytes/image ($r=64$, 1-bit) achieves $70.45\pm0.16\%$ Std Top-1---\textbf{within $0.01$\,pp of the full-precision Online SP Oracle} ($70.46\pm0.14\%$, $p=0.96$, recovering $99.2\%$ of its gain) and within $0.04$\,pp of Online Hinton KD ($70.49\pm0.04\%$, $p=0.73$, recovering $96.9\%$ of its gain) while running \textbf{$1.82\times$--$1.93\times$ faster} ($7.72$\,s/ep vs.\ $14.05$--$14.88$\,s/ep) and storing \textbf{$8.6\times$ less data}. On 10-crop TTA, SimHash-CSD ($r=64$: $70.53\%$; $r=128$: $70.71\pm0.06\%$) surpasses Online Hinton KD ($70.17\%$) by $+0.36$--$+0.54$\,pp.
-    \item \textbf{Beating offline logit compression at $3.5\times$ smaller storage:} SimHash-CSD ($r=64$, $390.6$\,KB) significantly outperforms Offline Sparse-12 Logit KD ($1.34$\,MB) by $+0.45$\,pp ($p=0.048$), while Direct-RP ($69.02\pm0.62\%$) fails to beat the student-only baseline ($69.19\%$), confirming that pointwise class-averaged random projections collapse under strong cosine training ($+1.43$\,pp win for SimHash-CSD, $p=0.050$).
-    \item \textbf{Pure 1-bit geometry beats static offline logit hybrids:} Combining SimHash-CSD with static offline Sparse-12 logits ($70.30\%$) or Offline DKD ($70.10\%$) did not improve over pure 390.6\,KB SimHash-CSD ($70.45\%$). Inspecting training accuracy reveals that static offline DKD ($\beta=4$) over-regularizes student fitting ($81.4\%$ vs.\ $88.7\%$ train acc) because fixed multi-view logit targets do not adapt to per-step random crops, whereas scale-invariant relational geometry stays naturally consistent under data augmentation.
+    \item \textbf{Formal 5-seed equivalence to Online SP and Online KD:} Compressing ResNet-56's feature geometry to 8 bytes/image ($r=64$, 1-bit) reaches $70.55\pm0.23\%$ Std Top-1 across 5 seeds ($+1.51$\,pp over Student-only $69.04\pm0.46\%$, 95\% CI $[+0.95, +2.07]$\,pp, Welch $p=0.0006$). Formal Two One-Sided Tests (TOST, $\Delta=\pm 0.50$\,pp) confirm statistical equivalence to both the full-precision Online SP Oracle ($70.56\pm0.23\%$, diff $-0.01$\,pp, 95\% CI $[-0.35, +0.33]$\,pp, \textbf{TOST $p=0.0051$}) and Online Hinton KD ($70.56\pm0.29\%$, diff $-0.01$\,pp, 95\% CI $[-0.40, +0.38]$\,pp, \textbf{TOST $p=0.0100$}), while running \textbf{$2.07\times$ faster than Online SP} ($7.83$ vs.\ $16.23$\,s/ep) and \textbf{$1.84\times$ faster than Online KD} at \textbf{$8.6\times$ less storage}. On 5-seed 10-crop TTA, SimHash-CSD ($70.66\pm0.34\%$) exceeds Online Hinton KD ($70.17\pm0.40\%$) by $+0.49$\,pp.
+    \item \textbf{Apples-to-apples comparison against modern online baselines:} Under the identical 200-epoch, batch-size-128 cosine schedule (whereas some prior benchmarks report $\sim 71$--$72\%$ on a 240-epoch, batch-size-64 step-decay schedule with $2.4\times$ more gradient updates), teacher-free SimHash-CSD ($70.55\%$) outperforms Online RKD ($69.33\pm0.65\%$, $+1.22$\,pp, $2.07\times$ faster) and Online DIST ($70.37\pm0.13\%$, $+0.18$\,pp, $1.82\times$ faster), and closely matches Online DKD ($70.50\pm0.29\%$, $+0.04$\,pp Std and $+0.50$\,pp TTA at $1.92\times$ higher speed). Online FitNet reaches $71.03\%$ via live dense feature MSE, but requires $1.84\times$ longer training and live teacher access.
+    \item \textbf{Beating offline logit compression at $3.5\times$ smaller storage:} SimHash-CSD ($r=64$, $390.6$\,KB) outperforms Offline Sparse-12 Logit KD ($1.34$\,MB) by $+0.55$\,pp ($p=0.024$), while Direct-RP ($69.02\pm0.62\%$) falls below the baseline, yielding a $+1.53$\,pp win for SimHash-CSD ($p=0.041$).
+    \item \textbf{Pure 1-bit geometry beats static offline logit hybrids:} Combining SimHash-CSD with static offline Sparse-12 logits ($70.30\%$) or Offline DKD ($70.10\%$) did not improve over pure 390.6\,KB SimHash-CSD ($70.55\%$). Inspecting training accuracy reveals that static offline DKD ($\beta=4$) over-regularizes student fitting ($81.4\%$ vs.\ $88.7\%$ train acc) because fixed multi-view logit targets do not adapt to per-step random crops, whereas scale-invariant relational geometry stays consistent under data augmentation.
     \item \textbf{Zero-overhead multi-teacher fusion:} Averaging 1-bit Charikar Gram matrices from both ResNet-56 ($3.29$\,MB) and ResNet-32$\times$4 ($28.42$\,MB) requires $781.3$\,KB ($41.6\times$ smaller than the $31.71$\,MB teachers) and achieves $70.06\pm0.08\%$ Std / $70.64\pm0.08\%$ TTA at $9.15$\,s/ep.
 \end{enumerate}
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.95\linewidth]{fig_main_comparison.png}
-\caption{Main CIFAR-100 3-seed benchmark (ResNet-56 $\to$ ResNet-20, 200 epochs). SimHash-CSD ($r=64$, $390.6$\,KB) matches both Online SP Oracle and Online Hinton KD with zero online teacher forwards.}
+\caption{Main CIFAR-100 benchmark (ResNet-56 $\to$ ResNet-20, 200 epochs, 3--5 seeds). SimHash-CSD ($r=64$, $390.6$\,KB) is TOST-equivalent ($\pm 0.50$\,pp) to Online SP and Online KD and outperforms Online RKD and Online DIST with zero online teacher forwards.}
 \label{fig:main}
 \end{figure}
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=0.88\linewidth]{fig_pareto_storage.png}
-\caption{Accuracy vs.\ transfer storage Pareto frontier (log KB, 3-seed CIFAR-100). SimHash-CSD ($390.6$\,KB) dominates all offline baselines and sits directly on the accuracy level of full-teacher Online KD / SP.}
+\caption{Accuracy vs.\ transfer storage Pareto frontier (log KB, CIFAR-100). SimHash-CSD ($390.6$\,KB) dominates all offline baselines and sits at the accuracy level of full-teacher Online KD, DKD, DIST, and SP.}
 \label{fig:pareto}
 \end{figure}
 
@@ -335,7 +347,8 @@ SimHash-CSD ($r=128$, 1-bit) & $72.15 \pm 0.25$ & $71.46 \pm 0.24$ & 781.3\,KB (
 \midrule
 \multicolumn{5}{@{}l}{\textbf{(C) High-Capacity-Gap: ResNet-32$\times$4 ($C_T=256$, $78.58\%$, $28.42$\,MB) $\to$ ResNet-20 ($C_S=64$)}} \\
 Student-only (ResNet-20) & $68.38 \pm 0.53$ & $68.67 \pm 0.43$ & 0\,B & 6.99 \\
-Online KD (Hinton) & $68.37 \pm 0.18$ & $68.61 \pm 0.29$ & 28.42\,MB ($1.0\times$) & 28.82 \\
+Online KD (default $\alpha=0.9, T=4$) & $68.37 \pm 0.18$ & $68.61 \pm 0.29$ & 28.42\,MB ($1.0\times$) & 28.82 \\
+Online KD (tuned $\alpha=0.5, T=4$) & $68.78 \pm 0.11$ & $69.10 \pm 0.10$ & 28.42\,MB ($1.0\times$) & 28.46 \\
 Online DKD~\citep{zhao2022dkd} & $68.69 \pm 0.26$ & $68.99 \pm 0.12$ & 28.42\,MB ($1.0\times$) & 29.85 \\
 Online DIST~\citep{huang2022dist} & $69.34 \pm 0.21$ & $69.73 \pm 0.15$ & 28.42\,MB ($1.0\times$) & 29.78 \\
 Offline Sparse-12 Logit KD & $67.31 \pm 0.36$ & $67.98 \pm 0.75$ & 1.34\,MB ($21.2\times$) & 7.26 \\
@@ -346,10 +359,10 @@ Offline Sparse-12 Logit KD & $67.31 \pm 0.36$ & $67.98 \pm 0.75$ & 1.34\,MB ($21
 \end{table}
 
 \paragraph{Cross-Architecture Transfer (VGG-8-BN and MobileNetV2-CIFAR).}
-On ResNet-56 $\to$ VGG-8-BN ($8\times$ channel mismatch, no skip connections), SimHash-CSD delivers $+2.19$\,pp ($r=64$, $p=6\times 10^{-5}$) and $+2.34$\,pp ($r=128$, $p=4\times 10^{-5}$) with \emph{zero} extra parameters---surpassing the ResNet-56 teacher ($72.50\%$) by $+0.79$\,pp while training $1.70\times$ faster than Online KD. Even more compellingly, on \textbf{ResNet-32$\times$4 ($28.42$\,MB) $\to$ MobileNetV2-CIFAR ($0.91$\,MB)}---combining a $31\times$ parameter gap with depthwise-separable inverted residuals---\textbf{SimHash-CSD ($r=64$, $390.6$\,KB)} reaches \textbf{$72.39\pm0.29\%$} ($+1.24$\,pp over baseline, $p=0.0064$), \textbf{literally matching SOTA Online DIST ($72.39\pm0.12\%$, $p=0.987$)} while running \textbf{$2.28\times$ faster} ($17.87$ vs.\ $40.69$\,s/ep), compressing transfer storage by \textbf{$74.5\times$}, and outperforming $3.5\times$-larger Offline Sparse-12 Logits ($72.10\%$) with zero teacher logits.
+On ResNet-56 $\to$ VGG-8-BN ($8\times$ channel mismatch, no skip connections), SimHash-CSD yields $+2.19$\,pp ($r=64$, $p=6\times 10^{-5}$) and $+2.34$\,pp ($r=128$, $p=4\times 10^{-5}$) with zero extra parameters, surpassing the ResNet-56 teacher ($72.50\%$) while training $1.70\times$ faster than Online KD. On ResNet-32$\times$4 ($28.42$\,MB) $\to$ MobileNetV2-CIFAR ($0.91$\,MB, $31\times$ parameter gap), SimHash-CSD ($r=64$, $390.6$\,KB) reaches $72.39\pm0.29\%$ ($+1.24$\,pp over baseline, $p=0.0064$), trailing Online Hinton KD ($72.74\pm0.20\%$) by $0.35$\,pp while matching Online DIST ($72.39\pm0.12\%$) at $2.25\times$--$2.28\times$ lower training time ($17.87$ vs.\ $40.27$--$40.69$\,s/ep) and outperforming $3.5\times$-larger Offline Sparse-12 Logits ($72.10\%$) without using teacher logits.
 
-\paragraph{Immunity to High-Capacity-Gap Collapse (ResNet-32$\times$4 $\to$ ResNet-20).}
-When distilling a $27\times$ larger teacher ($78.58\%$, $28.42$\,MB) into ResNet-20, both Online Hinton KD ($68.37\%$, $-0.01$\,pp) and Offline Sparse-12 Logits ($67.31\%$, $-1.07$\,pp) collapse due to overconfident teacher logits, and even Online DKD ($68.69\pm0.26\%$, $29.85$\,s/ep) struggles. In contrast, \textbf{SimHash-CSD ($r=128$) achieves $69.05\pm0.06\%$ Std / $69.39\pm0.27\%$ TTA}, outperforming Online KD by \textbf{$+0.68$\,pp} ($p=0.015$), Online DKD by \textbf{$+0.36$\,pp}, and Offline Sparse-12 Logits by \textbf{$+1.74$\,pp} ($p=0.012$), while sitting statistically close to Online DIST ($69.34\pm0.21\%$, $p=0.128$)---which was specifically engineered for capacity-gap distillation---at \textbf{$3.70\times$ faster training} ($8.05$ vs.\ $29.78$\,s/ep) and \textbf{$37.2\times$--$74.5\times$ smaller storage}.
+\paragraph{High-Capacity-Gap Transfer and Tuned-KD Audit (ResNet-32$\times$4 $\to$ ResNet-20).}
+When distilling a $27\times$ larger teacher ($78.58\%$, $28.42$\,MB) into ResNet-20, default Online Hinton KD ($\alpha=0.9, T=4$: $68.37\%$, $-0.01$\,pp) and Offline Sparse-12 Logits ($67.31\%$, $-1.07$\,pp) degrade due to sharp teacher logits. To verify that KD was not merely under-tuned, we audited lower KL weighting ($\alpha=0.5$ with $T\in\{4,8\}$; $T=4$ scored $68.88\%$ vs.\ $T=8$'s $68.81\%$ on seed 42): tuned Online KD ($\alpha=0.5, T=4$) improves by $+0.41$\,pp to $68.78\pm0.11\%$ ($28.46$\,s/ep), slightly ahead of Online DKD ($68.69\pm0.26\%$). Even against this tuned KD baseline, SimHash-CSD ($r=128$, $69.05\pm0.06\%$ Std / $69.39\pm0.27\%$ TTA) achieves a statistically significant $+0.27$\,pp gain ($p=0.032$) while training \textbf{$3.54\times$ faster} ($8.05$ vs.\ $28.46$\,s/ep) and outperforming Offline Sparse-12 Logits by $+1.74$\,pp ($p=0.012$). Online DIST achieves $0.29$\,pp higher accuracy ($69.34\pm0.21\%$), while SimHash-CSD trains $3.70\times$ faster ($8.05$ vs.\ $29.78$\,s/ep) without loading the $28.42$\,MB teacher.
 
 \begin{table}[htbp]
 \centering
@@ -379,25 +392,58 @@ Ensemble (ResNet-56 + ViT-B/16) $\to$ R20 & $82.18 \pm 0.38$ & 117.2\,KB ($2{,}9
 \end{table}
 
 \paragraph{Second Dataset (STL-10) and Transfer Probing.}
-On STL-10 ($64\times64$), SimHash-CSD ($r=64$) requires only \textbf{39.07\,KB} ($85.5\times$ smaller than ResNet-56), trains \textbf{$2.27\times$ faster} than Online KD, gains \textbf{$+1.38$\,pp} over baseline ($p=0.011$), beats Direct-RP by $+2.30$\,pp ($p=0.022$), recovers $96.5\%$ of Online KD's gain ($82.43\%$ vs.\ $82.48\%$, $p=0.86$), and surpasses the ResNet-56 teacher ($81.30\%$) by $+1.13$\,pp. On CRD-style linear transfer probing (freezing 200-epoch CIFAR-100 ResNet-20 backbones and fitting a logistic probe on STL-10), Offline Sparse-12 Logit KD drops $-2.19$\,pp below baseline ($59.96\%$ vs.\ $62.15\%$), whereas \textbf{SimHash-CSD ($r=64$) reaches $62.92\%$ ($+2.96$\,pp above Offline Sparse-12 Logits)}, matching Online KD ($63.01\%$) and confirming that relational feature geometry transfers far better than compressed logits.
+On STL-10 ($64\times64$), SimHash-CSD ($r=64$) requires only \textbf{39.07\,KB} ($85.5\times$ smaller than ResNet-56), trains \textbf{$2.27\times$ faster} than Online KD, gains \textbf{$+1.38$\,pp} over baseline ($p=0.011$), beats Direct-RP by $+2.30$\,pp ($p=0.022$), recovers $96.5\%$ of Online KD's gain ($82.43\pm0.38\%$ vs.\ $82.48\pm0.29\%$, diff $-0.05$\,pp, 95\% CI $[-0.83, +0.73]$\,pp), and surpasses the ResNet-56 teacher ($81.30\%$) by $+1.13$\,pp. On CRD-style linear transfer probing (freezing 200-epoch CIFAR-100 ResNet-20 backbones and fitting a logistic probe on STL-10), Offline Sparse-12 Logit KD drops $-2.19$\,pp below baseline ($59.96\%$ vs.\ $62.15\%$), whereas \textbf{SimHash-CSD ($r=64$) reaches $62.92\%$ ($+2.96$\,pp above Offline Sparse-12 Logits)}, closely tracking Online KD ($63.01\%$) and confirming that relational feature geometry transfers far better than compressed logits.
 
-\paragraph{Instructive Diagnostic: Foundation-Model Granularity Mismatch and Neural Collapse.}
-Because SimHash-CSD requires no teacher logits, we also tested distilling a frozen ImageNet-1K pretrained ViT-B/16 ($330.23$\,MB, $C_T=768$) into ResNet-20 on STL-10 ($4{,}328\times$--$8{,}656\times$ compression). Zero-shot ViT-B/16 alone yields $79.95\pm0.36\%$ because ImageNet-1K's 1,000 fine-grained classes separate sub-breeds within STL-10's 10 coarse categories. Fitting a lightweight supervised bottleneck adapter on the frozen 768-d CLS cache ($98.36\%$ 5-fold OOF accuracy, $7.5$\,s fit) recovers $+0.87$\,pp ($80.82\pm0.08\%$ at $39.1$\,KB), while ensembling with ResNet-56 reaches $82.18\pm0.38\%$. Interestingly, even the $98.36\%$-accurate adapted ViT trails task-trained ResNet-56 ($82.43\%$): because ViT-B/16 is nearly 100\% linearly separable on STL-10, its adapted embeddings undergo near-simplex neural collapse, erasing the nuanced inter-class visual dark knowledge that a same-scale CNN teacher preserves for a compact $64\times64$ student.
+\paragraph{Diagnostic: Measured Granularity Mismatch and Embedding Collapse on ViT-B/16.}
+Because SimHash-CSD does not require logits, we also tested distilling a frozen ImageNet-1K pretrained ViT-B/16 ($330.23$\,MB, $C_T=768$) into ResNet-20 on STL-10. Zero-shot ViT-B/16 alone underperforms the baseline ($79.95\pm0.36\%$ vs.\ $81.05\pm0.20\%$). Fitting a lightweight supervised bottleneck adapter on the frozen 768-d CLS cache ($98.36\%$ 5-fold OOF accuracy, $7.5$\,s) recovers $+0.87$\,pp ($80.82\pm0.08\%$ at $39.1$\,KB), while ensembling with ResNet-56 reaches $82.18\pm0.38\%$. To diagnose why both ViT variants trail task-trained ResNet-56 ($82.43\%$), we measured intra-class cosine ($\mu_{\text{intra}}$), inter-class cosine spread ($\sigma_{\text{inter}}$), and the within-to-between-class variance ratio $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)$ (the $\text{NC}_1$ neural-collapse metric~\citep{papyan2020prevalence}) directly on the cached STL-10 embeddings:
+\begin{itemize}\setlength{\itemsep}{1pt}
+    \item \textbf{Zero-Shot ViT-B/16:} $\mu_{\text{intra}}=0.245$, $\sigma_{\text{inter}}=0.054$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=3.050$ --- severely fragmented because ImageNet-1K's 1,000 fine-grained classes split STL-10's 10 coarse categories into sub-clusters.
+    \item \textbf{Task-Adapted ViT-B/16 ($98.4\%$ OOF):} $\mu_{\text{intra}}=0.863$, $\sigma_{\text{inter}}=0.100$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=0.155$ --- $2.5\times$ more collapsed toward a class simplex than ResNet-56, with $2.4\times$ narrower inter-class cosine spread.
+    \item \textbf{Task-Trained ResNet-56 ($81.3\%$):} $\mu_{\text{intra}}=0.718$, $\sigma_{\text{inter}}=0.242$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=0.384$ --- balanced clustering that preserves inter-class visual similarity structure for a compact $64\times64$ CNN student.
+\end{itemize}
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{fig_generalization_grid.png}
-\caption{Four-regime generalization (3-seed mean $\pm$ std): (a) Cross-architecture ResNet-56 $\to$ VGG-8-BN ($+2.34$\,pp, beats teacher); (b) Cross-architecture + $31\times$ gap ResNet-32$\times$4 $\to$ MobileNetV2-CIFAR (ties Online DIST at $74.5\times$ smaller storage and $2.28\times$ faster speed); (c) High-capacity-gap ResNet-32$\times$4 $\to$ ResNet-20 (beats Online KD and Online DKD; $3.7\times$ faster than Online DIST); (d) Second dataset STL-10 $64\times64$ ($85.5\times$ smaller, $2.27\times$ faster).}
+\caption{Four-regime generalization (3-seed mean $\pm$ std): (a) Cross-architecture ResNet-56 $\to$ VGG-8-BN ($+2.34$\,pp, beats teacher); (b) Cross-architecture + $31\times$ gap ResNet-32$\times$4 $\to$ MobileNetV2-CIFAR (matches Online DIST at $2.28\times$ higher speed); (c) High-capacity-gap ResNet-32$\times$4 $\to$ ResNet-20 (outperforms default and tuned Online KD and Online DKD; $3.7\times$ faster than Online DIST); (d) Second dataset STL-10 $64\times64$ ($2.27\times$ faster, beats teacher).}
 \label{fig:gen}
 \end{figure}
 
-\subsection{Controlled Ablations and 3-Seed Proof of the Bit-Budget Theorem}
+\subsection{Cross-Modal Headless Foundation-Model Distillation (1.25\,GB BGE-large $\to$ BERT-mini)}
+\label{sec:nlp}
 
-Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} isolate every component of SimHash-CSD on CIFAR-100 (100 epochs). In addition to the full 14-variant sweep on seed 42, we verify our central theoretical claim (Proposition~\ref{prop:bitbudget}) and feature centering across \textbf{3 seeds} (\texttt{42, 123, 456}): \textbf{1-bit SimHash ($r=64$, $390.6$\,KB) achieves $69.61\pm0.32\%$} vs.\ \textbf{iso-storage INT8 ($r=8$, $488.3$\,KB) at $67.99\pm0.11\%$}---\textbf{$+1.62$\,pp ($p=0.0073$)} at $20\%$ less storage---while significantly beating the 100-epoch baseline ($68.77\pm0.25\%$, $+0.84$\,pp, $p=0.0244$) and outperforming uncentered SimHash ($69.04\pm0.41\%$, $+0.57$\,pp) on all 3/3 seeds.
+To evaluate SimHash-CSD beyond small vision models in a setting where teachers are genuinely large and logit-based KD (Hinton KD, DKD, DIST) cannot run, we distill the 335M-parameter, $1.25$\,GB headless sentence encoder \texttt{BAAI/bge-large-en-v1.5} ($C_T=1024$, zero-shot STS-B Spearman $87.52$)~\citep{xiao2023bge} into an 11.2M-parameter \texttt{BERT-mini} student ($42.6$\,MB, $C_S=256$, $30\times$ smaller, $4\times$ channel mismatch, zero extra parameters) on 50,000 unlabeled NLI sentences (5 epochs, 3 seeds, zero-shot evaluation on STS-Benchmark~\citep{cer2017semeval}).
 
 \begin{table}[htbp]
 \centering
-\caption{Controlled component ablations and iso-storage bit-budget comparison (ResNet-56 $\to$ ResNet-20, 100 epochs, seed 42; \textbf{3-seed mean $\pm$ std} reported in brackets for the core Bit-Budget and centering tests). 1-bit SimHash ($r=64$, $390.6$\,KB) beats iso-storage INT8 ($r=8$, $488.3$\,KB) by \textbf{$+1.62$\,pp across 3 seeds ($p=0.0073$)} at 20\% less storage.}
+\caption{Headless NLP embedding distillation: 335M \texttt{BGE-large-en-v1.5} ($1.25$\,GB, $C_T=1024$, Spearman $87.52$) $\to$ 11.2M \texttt{BERT-mini} ($42.6$\,MB, $C_S=256$), trained on 50k unlabeled NLI sentences (5 epochs, 3 seeds, zero-shot STS-B test evaluation). Logit-based methods (KD/DKD/DIST) cannot run. Online \texttt{BGE-large} distillation requires $352.7$\,ms/step and $3{,}190$\,MB MPS memory vs.\ $68.1$\,ms/step ($5.18\times$ faster) and $2{,}166$\,MB ($1.47\times$ lower memory) for SimHash-CSD.}
+\label{tab:nlp}
+\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Method} & \textbf{STS-B Spearman ($\rho\!\times\!100$)} & \textbf{STS-B Pearson ($r\!\times\!100$)} & \textbf{Cache Size} & \textbf{vs.\ FP32 Cache} & \textbf{vs.\ Teacher} \\
+\midrule
+Pretrained BERT-mini (no distillation) & 54.46 & 56.55 & 0\,B & --- & --- \\
+Offline Dense FP32 Oracle ($C_T=1024$) & $68.60 \pm 0.36$ & $70.23 \pm 0.26$ & 195.31\,MB & $1\times$ & $6.5\times$ \\
+\midrule
+Iso-Storage INT8 JL ($r=32$) & $66.30 \pm 1.07$ & $67.00 \pm 1.06$ & 1.62\,MB & $120\times$ & $789\times$ \\
+SimHash-CSD ($r=128$, 1-bit) & $67.81 \pm 1.35$ & $69.08 \pm 0.60$ & 781.25\,KB & $256\times$ & $1{,}676\times$ \\
+\textbf{SimHash-CSD ($r=256$, 1-bit)} & $\mathbf{68.18 \pm 0.32}$ & $\mathbf{69.44 \pm 0.36}$ & \textbf{1.53\,MB} & \textbf{128$\times$} & \textbf{838$\times$} \\
+SimHash-CSD ($r=512$, 1-bit) & $67.78 \pm 0.48$ & $69.42 \pm 0.39$ & 3.05\,MB & $64\times$ & $419\times$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:nlp} shows three consistent findings at 1,024 dimensions: (1)~SimHash-CSD ($r=256$, $1.53$\,MB) raises \texttt{BERT-mini} zero-shot STS-B Spearman by $+13.72$ points ($54.46 \to 68.18\pm0.32$), recovering $97.0\%$ of the $195.3$\,MB FP32 oracle's gain at $128\times$ smaller cache size and $5.18\times$ lower per-step latency than online teacher distillation ($68.1$ vs.\ $352.7$\,ms/step, saving $>1$\,GB of accelerator memory); (2)~directly verifying Theorem~\ref{thm:bitbudget} at $C_T=1024$ (where the analytical dominance threshold is $B < 5{,}659$ bits/sentence), 1-bit SimHash ($r=256$, $1.53$\,MB) outperforms iso-storage INT8 JL ($r=32$, $1.62$\,MB) by $+1.88$ Spearman ($68.18$ vs.\ $66.30$, $p=0.083$) and $+2.44$ Pearson with $3.3\times$ lower cross-seed variance; and (3)~even $781.3$\,KB of 1-bit sketches ($r=128$, $256\times$ smaller than dense FP32) achieves $67.81$ Spearman.
+
+\subsection{Controlled Ablations and 3-Seed Verification of Theorem~\ref{thm:bitbudget}}
+
+Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} isolate each component of SimHash-CSD on CIFAR-100 (100 epochs). In addition to the 14-variant sweep on seed 42, we run 3 seeds (\texttt{42, 123, 456}) on the core Bit-Budget and centering comparisons: \textbf{1-bit SimHash ($r=64$, $390.6$\,KB) achieves $69.61\pm0.32\%$} vs.\ \textbf{iso-storage INT8 ($r=8$, $488.3$\,KB) at $67.99\pm0.11\%$}---\textbf{$+1.62$\,pp ($p=0.0073$)} at $20\%$ less storage---while outperforming the 100-epoch baseline ($68.77\pm0.25\%$, $+0.84$\,pp, $p=0.0244$). Removing feature centering reduces 3-seed accuracy by $-0.57$\,pp ($69.61\pm0.32\% \to 69.04\pm0.41\%$, paired $p=0.096$; $-0.94$\,pp on seed 42), consistently lowering accuracy on all three seeds though not reaching $p < 0.05$ at $n=3$.
+
+\begin{table}[htbp]
+\centering
+\caption{Controlled component ablations and iso-storage bit-budget comparison (ResNet-56 $\to$ ResNet-20, 100 epochs, seed 42; 3-seed mean $\pm$ std in brackets for core tests). 1-bit SimHash ($r=64$, $390.6$\,KB) exceeds iso-storage INT8 ($r=8$, $488.3$\,KB) by $+1.62$\,pp across 3 seeds ($p=0.0073$) at 20\% less storage.}
 \label{tab:ablation}
 \small
 \resizebox{\linewidth}{!}{%
@@ -409,28 +455,28 @@ Student-only (CE) & 68.69 \,[68.77$\pm$0.25] & $-0.93$ & 0\,B & Lower bound \\
 Online KD (Hinton) & 69.92 & $+0.30$ & 3.29\,MB & Full-teacher online reference \\
 \midrule
 \textbf{SimHash-CSD ($r=64$, 1-bit, full)} & \textbf{69.62 \,[69.61$\pm$0.32]} & --- & \textbf{390.6\,KB} & Centered, QR-orth, KL+MSE \\
-\quad w/o Feature Centering & 68.68 \,[69.04$\pm$0.41] & \textbf{$-0.94$} & 390.6\,KB & Positive-orthant anisotropy hurts \\
-\quad w/o Relational KL (MSE-only) & 68.14 & \textbf{$-1.48$} & 390.6\,KB & Raw MSE overfits 1-bit noise \\
-\quad w/o Gram MSE (KL-only) & 69.16 & \textbf{$-0.46$} & 390.6\,KB & KL + MSE is synergistic \\
-\quad w/ Gaussian $\mathbf{R}$ (non-orth) & 69.57 & $-0.05$ & 390.6\,KB & QR-orth lowers JL variance (-22.5\% MAE) \\
+\quad w/o Feature Centering & 68.68 \,[69.04$\pm$0.41] & $-0.94$ & 390.6\,KB & Positive-orthant anisotropy (3-seed: $-0.57$) \\
+\quad w/o Relational KL (MSE-only) & 68.14 & $-1.48$ & 390.6\,KB & Raw MSE overfits 1-bit noise \\
+\quad w/o Gram MSE (KL-only) & 69.16 & $-0.46$ & 390.6\,KB & KL + MSE complementarity \\
+\quad w/ Gaussian $\mathbf{R}$ (non-orth) & 69.57 & $-0.05$ & 390.6\,KB & QR-orth lowers JL variance ($-22.5\%$ MAE) \\
 \quad Multi-layer (L2+L3, $r=64$) & 69.51 & $-0.11$ & 781.3\,KB & Single penultimate layer suffices \\
-\quad Iso-storage INT8 ($r=8$) & 68.09 \,[67.99$\pm$0.11] & \textbf{$-1.53$} & 488.3\,KB & \textbf{Bit-Budget (3-seed: $-1.62$, $p=0.007$)} \\
-\quad INT8 ($r=32$, $4.2\times$ larger) & 69.47 & $-0.15$ & 1.62\,MB & 1-bit $r=64$ beats INT8 $r=32$ \\
+\quad Iso-storage INT8 ($r=8$) & 68.09 \,[67.99$\pm$0.11] & $-1.53$ & 488.3\,KB & \textbf{Theorem~\ref{thm:bitbudget} (3-seed: $-1.62$, $p=0.007$)} \\
+\quad INT8 ($r=32$, $4.2\times$ larger) & 69.47 & $-0.15$ & 1.62\,MB & 1-bit $r=64$ exceeds INT8 $r=32$ \\
 \midrule
 SimHash-CSD scaling: $r=16$ & 68.12 & $-1.50$ & 97.7\,KB & Under-spanned ($r \ll C$) \\
-SimHash-CSD scaling: $r=32$ & 68.96 & $-0.66$ & 195.3\,KB & $17\times$ compression, high privacy \\
-SimHash-CSD scaling: $r=128$ & \textbf{69.99} & $+0.37$ & 781.3\,KB & Peak ($r=2C$), beats Online KD \\
+SimHash-CSD scaling: $r=32$ & 68.96 & $-0.66$ & 195.3\,KB & $17\times$ compression, lower inversion \\
+SimHash-CSD scaling: $r=128$ & \textbf{69.99} & $+0.37$ & 781.3\,KB & Peak ($r=2C$) \\
 SimHash-CSD scaling: $r=256$ & 69.69 & $+0.07$ & 1.53\,MB & Diminishing returns past $2C$ \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
-Removing feature centering cuts accuracy across all three seeds ($69.61\% \to 69.04\%$; $-0.94$\,pp on seed 42), proving anisotropy removal is indispensable. Dropping relational KL drops accuracy by $-1.48$\,pp, while dropping Gram MSE drops $-0.46$\,pp, confirming their synergy. Crucially, at an iso-storage budget of $\sim$391--488\,KB, \textbf{1-bit SimHash ($r=64$, $390.6$\,KB) beats INT8 ($r=8$, $488.3$\,KB) by $+1.62$\,pp across 3 seeds ($p=0.0073$)} and even edges out $4.2\times$-larger INT8 ($r=32$, $1.62$\,MB, $69.47\%$), decisively validating Proposition~\ref{prop:bitbudget}. We also tested a naive zero-storage FIFO relational queue ($Q=2048$) on 200-epoch ResNet-20 without a momentum encoder; accuracy dropped to $69.56\%$ / $70.10\%$ (seeds 42/123) due to feature staleness under high-LR SGD, confirming that clean symmetric in-batch gradients are superior without extra encoder overhead.
+On seed 42, dropping relational KL lowers accuracy by $-1.48$\,pp and dropping Gram MSE lowers it by $-0.46$\,pp, indicating that ranking (KL) and global angular calibration (MSE) are complementary. At an iso-storage budget of $391$--$488$\,KB, 1-bit SimHash ($r=64$, $390.6$\,KB) outperforms INT8 ($r=8$, $488.3$\,KB) by $+1.62$\,pp over 3 seeds ($p=0.0073$) and edges out $4.2\times$-larger INT8 ($r=32$, $1.62$\,MB, $69.47\%$), consistent with Theorem~\ref{thm:bitbudget}. Screening three zero-storage algorithmic extensions at $r=64$ (100 epochs, seed 42) shows that replacing off-diagonal MSE with row-wise Pearson correlation improves Std Top-1 from $69.62\%$ to $69.83\%$ ($+0.21$\,pp, TTA $69.77\%$), label-free SimHash-LSH micro-cluster batching reaches $69.50\%$ Std / $69.79\%$ TTA at $7.94$\,s/ep, and Lemma~\ref{lem:simhash} SNR-weighted MSE achieves $69.47\%$. Finally, evaluating a zero-storage FIFO relational queue ($Q=2048$) on 200-epoch ResNet-20 without a momentum encoder reduced accuracy to $69.56\%$ / $70.10\%$ (seeds 42/123) due to feature staleness under high-LR SGD.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{fig_bit_budget_ablation.png}
-\caption{(a) Empirical validation of the Bit-Budget Theorem (Proposition~\ref{prop:bitbudget}): 1-bit SimHash dominates INT8 across the entire storage axis ($+1.62$\,pp across 3 seeds, $p=0.0073$, at 20\% less storage). (b) Controlled component ablation proving centering, relational KL, and Gram MSE are all essential.}
+\caption{(a) Empirical check of Theorem~\ref{thm:bitbudget}: 1-bit SimHash outperforms INT8 across the storage axis ($+1.62$\,pp over 3 seeds, $p=0.0073$, at 20\% less storage). (b) Controlled component ablation on CIFAR-100 (100 epochs, seed 42).}
 \label{fig:ablation}
 \end{figure}
 
@@ -441,18 +487,18 @@ Removing feature centering cuts accuracy across all three seeds ($69.61\% \to 69
 
 \subsection{Measured Accelerator Speed and Memory Savings}
 
-Figure~\ref{fig:hw} reports both multi-seed learning trajectories and direct Apple M6 MPS step-latency and peak driver-memory measurements. Eliminating the teacher from the training loop cuts step latency by $1.57\times$ for ResNet-56 ($20.4$ vs.\ $32.0$\,ms/step; $1.82\times$--$1.93\times$ full-epoch speedup including data/eval), \textbf{$3.25\times$ latency and $4.36\times$ peak memory} for ResNet-32$\times$4 ($20.4$\,ms / $316.4$\,MB vs.\ $66.3$\,ms / $1{,}380.5$\,MB), and \textbf{$6.61\times$ latency and $2.26\times$ peak memory} for ViT-B/16 ($40.5$\,ms / $1{,}108$\,MB vs.\ $267.6$\,ms / $2{,}508$\,MB).
+Figure~\ref{fig:hw} reports both 5-seed learning trajectories and direct Apple M6 MPS step-latency and peak driver-memory measurements across vision and language teachers. Eliminating the teacher from the training loop cuts step latency by $1.57\times$ for ResNet-56 ($20.4$ vs.\ $32.0$\,ms/step; $1.84\times$--$2.07\times$ full-epoch speedup over Online KD/SP), \textbf{$3.25\times$ latency and $4.36\times$ peak memory} for ResNet-32$\times$4 ($20.4$\,ms / $316.4$\,MB vs.\ $66.3$\,ms / $1{,}380.5$\,MB), \textbf{$5.18\times$ latency and $1.47\times$ peak memory} for 335M \texttt{BGE-large} ($68.1$\,ms / $2{,}166$\,MB vs.\ $352.7$\,ms / $3{,}190$\,MB, saving $>1$\,GB), and \textbf{$6.61\times$ latency and $2.26\times$ peak memory} for ViT-B/16 ($40.5$\,ms / $1{,}108$\,MB vs.\ $267.6$\,ms / $2{,}508$\,MB).
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\linewidth]{fig_training_curves.png}
-\caption{(a) 3-seed CIFAR-100 test accuracy trajectories showing SimHash-CSD ($r=64$, $391$\,KB) tracking Online SP and Online KD throughout training. (b) Measured Apple M6 MPS step latency and peak driver memory across teacher scales.}
+\caption{(a) 5-seed CIFAR-100 test accuracy trajectories showing SimHash-CSD ($r=64$, $391$\,KB) tracking Online SP and Online KD throughout training. (b) Measured Apple M6 MPS step latency and peak driver memory across vision and language teacher scales.}
 \label{fig:hw}
 \end{figure}
 
 \subsection{Quantitative Feature-Inversion Privacy Audit}
 
-Rather than making informal privacy claims, we rigorously audit directional feature invertibility on held-out ResNet-56 features ($80\%/20\%$ split) against two attackers trained on known $(\hat{\phi}_T, \tilde{f}_T)$ pairs: (1) an optimal regularized \textbf{Linear Ridge attacker} and (2) a \textbf{non-linear 2-layer MLP attacker} (Table~\ref{tab:privacy}, Figure~\ref{fig:privacy}).
+To quantify directional feature invertibility, we evaluate held-out ResNet-56 features ($80\%/20\%$ split) against two attackers trained on known $(\hat{\phi}_T, \tilde{f}_T)$ pairs: (1)~an optimal regularized \textbf{Linear Ridge attacker} and (2)~a \textbf{non-linear 2-layer MLP attacker} (Table~\ref{tab:privacy}, Figure~\ref{fig:privacy}).
 
 \begin{table}[htbp]
 \centering
@@ -491,11 +537,11 @@ This audit yields three clear conclusions: (1) overcomplete continuous projectio
 \label{sec:limitations}
 % ============================================================================
 
-We highlight three honest limitations to guide future work:
+We note three limitations that define the scope of our current results:
 \begin{enumerate}
-    \item \textbf{Scale:} All experiments were conducted locally on a single Apple M6 workstation using CIFAR-100 and STL-10. Because SimHash-CSD's storage scales linearly with dataset size ($8N$ bytes at $r=64$, i.e., $\sim 9.8$\,MB for all $1.28$\,M ImageNet-1K images---still $9\times$--$34\times$ smaller than ResNet-50 or ViT-B/16!), validating SimHash-CSD on ImageNet-1K and LLM hidden-state distillation is a compelling next step.
-    \item \textbf{Offline compute amortization:} SimHash-CSD moves teacher compute offline ($8$ views $\times N$ forwards once: $62$\,s for ResNet-56 on M6) rather than eliminating it entirely, paying off strongly whenever training runs for many epochs ($200$ epochs $= 25\times$ more teacher forwards in Online KD) or when multiple students are distilled from the same sketch table.
-    \item \textbf{Task-granularity alignment:} As our zero-shot ImageNet ViT-B/16 diagnostic demonstrated, offline relational sketches reflect the teacher's semantic clustering; distilling from foundation models onto coarse downstream tasks requires light task adaptation or class-conditional filtering.
+    \item \textbf{Vision dataset scale:} While our NLP benchmark validates SimHash-CSD on a 335M-parameter ($1.25$\,GB) headless Transformer, our vision experiments were conducted locally on CIFAR-100 and STL-10. Because sketch storage scales linearly with dataset size ($8N$ bytes at $r=64$, i.e., $9.8$\,MB for $1.28$\,M ImageNet-1K images vs.\ $97$--$330$\,MB for ResNet-50/ViT-B/16), evaluating SimHash-CSD on ImageNet-1K (where 1,000-class batches have sparse same-class pairs and may benefit from SimHash-LSH micro-cluster batching) remains an important next step.
+    \item \textbf{Offline compute amortization:} SimHash-CSD moves teacher inference offline ($8$ views $\times N$ forwards once: $62$\,s for ResNet-56 on M6) rather than eliminating it, paying off when training runs for many epochs ($200$ epochs $= 25\times$ more teacher forwards in Online KD) or when distilling multiple student architectures from one sketch table.
+    \item \textbf{Teacher clustering geometry:} As our STL-10 ViT-B/16 measurements demonstrate, offline relational distillation depends on teacher embedding geometry: both fragmented out-of-domain features ($\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=3.05$) and over-collapsed adapted features ($\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=0.155$) transfer less effectively than balanced task-aligned representations ($0.384$).
 \end{enumerate}
 
 % ============================================================================
@@ -503,7 +549,7 @@ We highlight three honest limitations to guide future work:
 \label{sec:conclusion}
 % ============================================================================
 
-We introduced \textbf{SimHash-CSD}, a teacher-free relational knowledge distillation framework that compresses centered teacher feature geometry into 1-bit QR-orthogonal SimHash sketches (just 8 bytes/image at $r=64$) and reconstructs intra-batch cosine similarities during student training via Charikar's angular estimator. Grounded in orthogonal variance reduction and a 3-seed verified bit-budget advantage over multi-bit JL sketches ($+1.62$\,pp, $p=0.0073$ at 20\% less storage than INT8), SimHash-CSD eliminates online teacher inference, requires zero extra student parameters or teacher logits, and generalizes seamlessly across arbitrary architecture and channel mismatches. Across multi-seed CIFAR-100 and STL-10 benchmarks, SimHash-CSD matches the full-precision online relational oracle within $0.01$\,pp and Online Hinton KD within $0.04$--$0.05$\,pp at $8.6\times$--$85.5\times$ smaller transfer storage and $1.8\times$--$3.7\times$ faster training, ties Online DIST on MobileNetV2 at $74.5\times$ smaller storage, outperforms Online KD and Online DKD under severe capacity gaps, and transfers $+2.96$\,pp better than compressed offline logits.
+We introduced \textbf{SimHash-CSD}, a teacher-free relational knowledge distillation framework that compresses centered teacher feature geometry into 1-bit QR-orthogonal SimHash sketches and reconstructs intra-batch cosine similarities during student training via Charikar's angular estimator. Analytically, Theorem~\ref{thm:bitbudget} characterizes the exact bit-budget regime where 1-bit SimHash achieves lower worst-case pairwise variance than noiseless multi-bit continuous JL projections, which holds empirically across both CIFAR-100 ($+1.62$\,pp over INT8 across 3 seeds, $p=0.0073$) and 1,024-dimensional \texttt{BGE-large} sentence embeddings ($+1.88$ STS-B Spearman). By eliminating online teacher inference and requiring neither extra student parameters nor teacher logits, SimHash-CSD cuts per-step training latency by $1.7\times$--$5.2\times$, transfers across heterogeneous vision and language architectures, and recovers $97\%$ of dense FP32 relational performance on a $1.25$\,GB headless Transformer in $1.53$\,MB of binary sketches.
 
 \bibliographystyle{unsrtnat}
 \bibliography{references}
@@ -536,7 +582,7 @@ When $r \ge C$, the set of matrices $\mathbf{R}\in\mathbb{R}^{C\times r}$ with $
 \end{equation}
 \end{proof}
 
-\subsection{Proof of Theorem~\ref{thm:simhash} (Charikar Variance, Positive-Pair SNR, and Orthogonal Reduction)}
+\subsection{Proof of Lemma~\ref{lem:simhash} (Charikar Variance, Positive-Pair SNR, and Orthogonal Reduction)}
 
 \begin{proof}
 Fix two centered unit vectors $u = \tilde{f}_i, v = \tilde{f}_j \in \mathbb{S}^{C_T-1}$ with angle $\theta = \arccos(u^\top v) \in [0,\pi]$. For each hyperplane column $w_k$ ($k=1,\dots,r$), define the sign-agreement indicator $Z_k = \operatorname{sign}(u^\top w_k)\operatorname{sign}(v^\top w_k) \in \{-1, +1\}$, so $\hat{\rho} = \frac{1}{r} b_i^\top b_j = \frac{1}{r}\sum_{k=1}^r Z_k$.
@@ -564,24 +610,36 @@ When $r \le C_T$ and $\mathbf{R}$ is drawn from the Haar measure on the Stiefel 
 Because $w_1 \perp w_2$, the event that $w_1$ separates $(u,v)$ (requiring $w_1$ to lie nearly orthogonal to $\frac{u+v}{2}$ and aligned with $u-v$) geometrically constrains $w_2$ away from the same separating wedge; as proved in~\citet{choromanski2017unreasonable} (Theorem~1, angular orthogonal random features), $\operatorname{Cov}(Z_1, Z_2) < 0$ for all $\theta \in (0, \pi)$, hence $\operatorname{Var}(\hat{\rho}_{\text{orth}}) < \operatorname{Var}(\hat{\rho}_{\text{iid}})$ strictly. Stacking independent QR blocks when $r > C_T$ preserves this reduction within every block of size $C_T$.
 \end{proof}
 
-\subsection{Proof of Proposition~\ref{prop:bitbudget} (Bit-Budget Advantage of 1-Bit SimHash)}
+\subsection{Proof of Theorem~\ref{thm:bitbudget} (General Bit-Budget Dominance of 1-Bit SimHash)}
 
 \begin{proof}
-Fix a per-sample storage budget of $B$ bits with $B \le b\,C_T$ (ignoring the additional per-row quantization scale overhead of $16$ bits/sample required by continuous INT8 quantization, which only widens 1-bit SimHash's advantage).
+Fix feature dimension $C_T \ge 10$, per-sample storage budget $B$ bits, and continuous bit precision $b \ge 3$ with $r_b = \lfloor B/b \rfloor < C_T$.
 
-\paragraph{(1) Subspace-truncation floor for $b$-bit continuous JL sketches.}
-A $b$-bit continuous orthogonal sketch retains $r_b = \lfloor B/b \rfloor < C_T$ orthonormal columns $\mathbf{Q} \in \mathbb{R}^{C_T \times r_b}$, defining the rank-$r_b$ orthogonal projector $\mathbf{P}_\parallel = \mathbf{Q}\mathbf{Q}^\top$. Even in the idealized limit of \emph{zero quantization error} ($b \to \infty$ at fixed $r_b$), the projected inner product $\hat{c}_{\text{cont}} = \frac{C_T}{r_b} u^\top \mathbf{P}_\parallel v$ satisfies $\mathbb{E}[\hat{c}_{\text{cont}}] = u^\top v = c$, with exact second-moment variance over Haar-random $\mathbf{Q}$ (from standard Weingarten / zonal-polynomial integration on $O(C_T)$):
+\paragraph{(1) Subspace-truncation lower bound for $b$-bit continuous JL sketches.}
+A $b$-bit continuous orthogonal sketch retains $r_b \le B/b$ orthonormal columns $\mathbf{Q} \in \mathbb{R}^{C_T \times r_b}$, defining the rank-$r_b$ projector $\mathbf{P}_\parallel = \mathbf{Q}\mathbf{Q}^\top$. Even in the noiseless limit (zero rounding error on the retained coordinates and zero scale-storage overhead), the unbiased inner-product estimator $\hat{c}_{\mathrm{cont}} = \frac{C_T}{r_b} u^\top \mathbf{P}_\parallel v$ has exact second-moment variance over Haar-random $\mathbf{Q}$ on $O(C_T)$:
 \begin{equation}
-    \operatorname{Var}(\hat{c}_{\text{cont}}) = \frac{C_T - r_b}{r_b\,(C_T - 1)}\cdot\frac{C_T(1 + c^2) - 2c^2}{C_T + 2}
-    = \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\frac{C_T}{C_T - 1}\cdot\frac{C_T(1 + c^2) - 2c^2}{C_T + 2}.
+    \operatorname{Var}(\hat{c}_{\mathrm{cont}})
+    = \frac{C_T - r_b}{r_b\,(C_T - 1)}\cdot\frac{C_T(1 + c^2) - 2c^2}{C_T + 2}
+    = \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\frac{C_T}{C_T - 1}\cdot\frac{C_T(1 + c^2) - 2c^2}{C_T + 2},
 \end{equation}
-In particular, for near-orthogonal pairs ($c \approx 0$), $\operatorname{Var}(\hat{c}_{\text{cont}}) \approx \frac{1 - r_b/C_T}{r_b}$. Crucially, this error is \emph{purely structural subspace truncation}: no amount of bit precision $b$ on the kept $r_b$ coordinates can recover information discarded in the $(C_T - r_b)$-dimensional orthogonal complement.
+where $c = u^\top v$. Evaluating at the near-orthogonal regime $c = 0$ and using $\frac{C_T}{C_T - 1} > 1$ together with $r_b \le B/b$ yields the lower bound
+\begin{equation}
+    V_{\mathrm{cont}}(B, b)
+    = \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\frac{C_T^2}{(C_T - 1)(C_T + 2)}
+    > \left(\frac{b}{B} - \frac{1}{C_T}\right)\frac{C_T}{C_T + 2}.
+\end{equation}
 
-\paragraph{(2) Full-subspace coverage of 1-bit SimHash.}
-Allocating $b=1$ bit per hyperplane grants $r_1 = B$ orthogonal directions spanning up to $100\%$ of $\mathbb{R}^{C_T}$ (zero subspace truncation when $B \ge C_T$), leaving only the bounded Charikar rounding variance $\operatorname{Var}(\hat{G}_{ij}) \le \frac{\pi^2}{4B}\sin^2\theta_{ij}$ (further reduced by QR orthogonality per Theorem~\ref{thm:simhash}).
+\paragraph{(2) Upper bound for 1-bit SimHash and closed-form dominance threshold.}
+Allocating $1$ bit per hyperplane gives $r_1 = B$ directions. By Lemma~\ref{lem:simhash}, the worst-case delta-method variance of i.i.d.\ SimHash occurs at $\theta = \pi/2$ ($c=0$), with $V_{\mathrm{1bit}}(B) \le \frac{\pi^2}{4B}$ (and strictly less under QR orthogonality). Comparing the two bounds, $V_{\mathrm{1bit}}(B) < V_{\mathrm{cont}}(B, b)$ is guaranteed whenever
+\begin{equation}
+    \frac{\pi^2}{4B} \le \left(\frac{b}{B} - \frac{1}{C_T}\right)\frac{C_T}{C_T + 2}
+    \iff \frac{\pi^2}{4}\!\left(1 + \frac{2}{C_T}\right) \le b - \frac{B}{C_T}
+    \iff B \le \left[b - \frac{\pi^2}{4}\!\left(1 + \frac{2}{C_T}\right)\right] C_T.
+\end{equation}
+Since $\frac{\pi^2}{4}(1 + \frac{2}{C_T}) \le \frac{\pi^2}{4}\cdot 1.2 \approx 2.961 < 3$ for all $C_T \ge 10$, the bracketed threshold is strictly positive for every $b \ge 3$.
 
-\paragraph{(3) Quantitative evaluation at $C_T = 64, B = 64$ bits/sample.}
-At $B = 64$, INT8 ($b=8$) is restricted to $r_8 = 8$ dimensions ($87.5\%$ of $\mathbb{R}^{64}$ discarded), giving irreducible truncation variance $\operatorname{Var}(\hat{c}_{\text{cont}}) \approx \frac{1 - 8/64}{8} = 0.1094$ (RMS error $\approx 0.331$). In contrast, 1-bit SimHash ($r_1 = 64$) has worst-case i.i.d.\ rounding variance $\le \frac{\pi^2}{4\cdot 64} = 0.0385$ (RMS $\le 0.196$)---a \textbf{$2.84\times$ variance reduction} before even accounting for QR-orthogonal covariance reduction and INT8's extra $16$-bit/sample scale overhead ($488.3$\,KB vs.\ $390.6$\,KB). This matches our empirical ResNet-56 measurements ($0.2678$ vs.\ $0.1165$ MAE, a $2.30\times$ reduction).
+\paragraph{(3) Concrete instantiations.}
+For INT8 ($b=8$), the threshold yields $B < 5.45\,C_T$ at $C_T=64$ (ResNet-56: $B < 349$ bits/image) and $B < 5.53\,C_T$ at $C_T=1024$ (\texttt{BGE-large}: $B < 5{,}659$ bits/sentence). Accounting for INT8's extra $16$-bit per-sample scale factor and QR-orthogonal covariance reduction strengthens this advantage further, consistent with our empirical results at both $C_T=64$ ($B=64$: $0.1165$ vs.\ $0.2678$ MAE, $+1.62$\,pp over 3 seeds) and $C_T=1024$ ($B=256$: $+1.88$ STS-B Spearman).
 \end{proof}
 
 \section{Exact Storage Accounting and Hyperparameter Protocol}
@@ -607,7 +665,8 @@ Direct-RP (multi-layer class) & $2 K r \cdot 4 + (C_2 + C_3) r \cdot 4\,\text{B}
 Optimizer & SGD (momentum $0.9$, weight decay $5\times 10^{-4}$) & Cosine LR decay; $\text{lr}=0.1$ (ResNet), $0.05$ (VGG-8 / MobileNetV2) \\
 Batch size / Precision & $B=128$ (C100), $B=64$ (STL-10) & Apple M6 MPS, bfloat16 AMP, torch.compile \\
 SimHash-CSD Loss & $\tau=0.15$, $\lambda=5.0$, EMA $0.9$, $N_a=8$ views & Linear warmup over first $10\%$ epochs \\
-Online Baselines & Hinton KD ($\alpha=0.9, T=4$); FitNet ($\beta=10$) & DIST ($\beta=2, \gamma=2, T=4$); DKD ($\alpha=1, \beta=8, T=4$) \\
+Online Baselines & Hinton KD ($\alpha=0.9$ or $0.5, T=4$); FitNet ($\beta=10$) & RKD ($\lambda_d=25,\lambda_a=50$); DIST ($\beta=2,\gamma=2$); DKD ($\alpha=1,\beta=8$) \\
+NLP Distillation & BGE-large ($C_T=1024$) $\to$ BERT-mini ($C_S=256$) & AdamW ($\text{lr}=3\times 10^{-4}$), 5 ep, $B=128$, $\tau=0.07$, 50k NLI \\
 \bottomrule
 \end{tabular}}
 \end{table}

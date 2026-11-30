@@ -582,6 +582,38 @@ def dist_loss_fn(
     return beta * inter_loss + gamma * intra_loss
 
 
+def rkd_loss_fn(
+    s_feat: torch.Tensor,
+    t_feat: torch.Tensor,
+    w_dist: float = 25.0,
+    w_angle: float = 50.0,
+) -> torch.Tensor:
+    """Relational Knowledge Distillation (Park et al., CVPR 2019): Distance + Angle."""
+    # Distance-wise potential
+    with torch.no_grad():
+        t_d = torch.cdist(t_feat, t_feat, p=2)
+        t_mask = t_d > 0
+        t_d = t_d / (t_d[t_mask].mean() + 1e-8)
+
+    s_d = torch.cdist(s_feat, s_feat, p=2)
+    s_mask = s_d > 0
+    s_d = s_d / (s_d[s_mask].mean() + 1e-8)
+    loss_d = F.smooth_l1_loss(s_d, t_d)
+
+    # Angle-wise potential (triplet cosines)
+    with torch.no_grad():
+        td = t_feat.unsqueeze(0) - t_feat.unsqueeze(1)  # (B, B, C_T)
+        norm_td = F.normalize(td, p=2, dim=2)
+        t_angle = torch.bmm(norm_td, norm_td.transpose(1, 2)).view(-1)
+
+    sd = s_feat.unsqueeze(0) - s_feat.unsqueeze(1)  # (B, B, C_S)
+    norm_sd = F.normalize(sd, p=2, dim=2)
+    s_angle = torch.bmm(norm_sd, norm_sd.transpose(1, 2)).view(-1)
+    loss_a = F.smooth_l1_loss(s_angle, t_angle)
+
+    return w_dist * loss_d + w_angle * loss_a
+
+
 def csd_jl_relational_loss(
     s_feat_norm: torch.Tensor,
     t_sketch: torch.Tensor,
@@ -589,6 +621,8 @@ def csd_jl_relational_loss(
     tau: float = 0.15,
     kl_weight: float = 1.0,
     mse_weight: float = 1.0,
+    corr_weight: float = 0.0,
+    snr_weight: bool = False,
     s_queue: torch.Tensor | None = None,
     t_queue: torch.Tensor | None = None,
 ) -> torch.Tensor:
@@ -596,9 +630,9 @@ def csd_jl_relational_loss(
 
     Aligns the student's pairwise cosine similarity matrix G_S against the teacher's
     JL-reconstructed pairwise cosine matrix G_T directly from compact offline sketches.
-    When ``s_queue`` and ``t_queue`` are provided (FIFO Relational Queue), expands the
-    relational matrix from (B, B) to (B, B + Q) for ~17x denser semantic supervision
-    with zero extra disk storage and zero extra student parameters.
+    Supports optional Pearson-correlation Gram matching (``corr_weight``) and Lemma-1
+    inverse-variance SNR weighting (``snr_weight``) to downweight high-variance
+    orthogonal negatives.
     """
     B = s_feat_norm.size(0)
     if s_queue is not None and t_queue is not None and s_queue.size(0) > 0:
@@ -636,8 +670,24 @@ def csd_jl_relational_loss(
 
     if mse_weight > 0.0:
         valid = ~self_mask
-        mse_loss = F.mse_loss(G_S[valid], G_T[valid])
+        if snr_weight:
+            # Lemma-1 SNR weight: variance proportional to (1 - G_T^2), so emphasize high-|G_T| pairs
+            w = (0.25 + G_T[valid].pow(2)).detach()
+            w = w / (w.mean() + 1e-8)
+            mse_loss = (w * (G_S[valid] - G_T[valid]).pow(2)).mean()
+        else:
+            mse_loss = F.mse_loss(G_S[valid], G_T[valid])
         total = total + mse_weight * mse_loss
+
+    if corr_weight > 0.0:
+        # Row-wise Pearson correlation on off-diagonal Gram entries (scale-invariant)
+        valid = ~self_mask
+        g_s_off = G_S[valid].view(B, M - 1)
+        g_t_off = G_T[valid].view(B, M - 1)
+        gs_c = g_s_off - g_s_off.mean(dim=1, keepdim=True)
+        gt_c = g_t_off - g_t_off.mean(dim=1, keepdim=True)
+        corr_loss = (1.0 - F.cosine_similarity(gs_c, gt_c, dim=1, eps=1e-8)).mean()
+        total = total + corr_weight * corr_loss
 
     return total
 

@@ -23,6 +23,7 @@ from csd_core import (
     make_random_matrix,
     pack_sparse_topk,
     quantize_fingerprints,
+    rkd_loss_fn,
     unpack_sparse_topk,
 )
 from data import augment_cifar_batch
@@ -168,4 +169,20 @@ def test_dist_loss_gradients():
     assert s.grad is not None and torch.isfinite(loss) and loss.item() > 0.0
     loss_same = dist_loss_fn(t, t, T=4.0, beta=2.0, gamma=2.0)
     assert loss_same.item() < 1e-5
+
+
+def test_rkd_and_snr_corr_losses():
+    torch.manual_seed(14)
+    s = torch.randn(16, 64, requires_grad=True)
+    t = torch.randn(16, 256)  # cross-arch RKD
+    l_rkd = rkd_loss_fn(s, t)
+    l_rkd.backward()
+    assert s.grad is not None and torch.isfinite(l_rkd) and l_rkd.item() > 0.0
+
+    s2 = F.normalize(torch.randn(16, 64), dim=1).requires_grad_(True)
+    t_signs = torch.sign(torch.randn(16, 64))
+    t_signs[t_signs == 0] = 1.0
+    l_snr = csd_jl_relational_loss(s2, t_signs, is_1bit=True, mse_weight=1.0, snr_weight=True, corr_weight=0.5)
+    l_snr.backward()
+    assert s2.grad is not None and torch.isfinite(l_snr) and l_snr.item() > 0.0
 

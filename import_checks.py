@@ -20,6 +20,8 @@ MODULES = [
     "stl10_bench",
     "vit_and_ensemble_bench",
     "tier_b_bench",
+    "tier_c_local_bench",
+    "nlp_embedding_bench",
     "plot_csd_pp",
     "generate_method_diagram",
     "generate_all_figures",

@@ -110,7 +110,7 @@ def plot_privacy_and_jl_audit(audit_rows: list[dict[str, Any]], out_path: str) -
 def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teacher_acc: float | None = None) -> None:
     """Horizontal bar chart with multi-seed mean +/- std error bars, color-coded by regime."""
     _apply_style()
-    fig, ax = plt.subplots(figsize=(10.0, 5.4))
+    fig, ax = plt.subplots(figsize=(10.4, 6.2))
 
     labels = [r["label"] for r in summary_rows]
     means = [r["mean_std"] for r in summary_rows]
@@ -136,10 +136,10 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
         ax.axvline(teacher_acc, color="#2ca02c", linestyle="--", linewidth=1.5, label=f"Teacher ResNet-56 ({teacher_acc:.2f}%)")
 
     xmin = max(60.0, min(means) - 1.5)
-    xmax = max(max(means) + 2.7, (teacher_acc + 1.5) if teacher_acc else max(means) + 2.7)
+    xmax = max(max(means) + 2.9, (teacher_acc + 1.5) if teacher_acc else max(means) + 2.9)
     ax.set_xlim(xmin, xmax)
     ax.set_xlabel("CIFAR-100 Top-1 Test Accuracy (%, Standard Eval)")
-    ax.set_title("ResNet-56 → ResNet-20 Distillation on CIFAR-100 (200 Epochs, 3-Seed Mean ± Std)", pad=36)
+    ax.set_title("ResNet-56 → ResNet-20 Distillation on CIFAR-100 (200 Epochs, 3–5 Seeds; † = 5 Seeds)", pad=48)
 
     for bar, m, s, r in zip(bars, means, stds, summary_rows):
         txt = f"{m:.2f} ± {s:.2f}%" if s > 0 else f"{m:.2f}%"
@@ -158,7 +158,7 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
     ]
     if teacher_acc is not None:
         handles.append(plt.Line2D([0], [0], color="#2ca02c", linestyle="--", lw=1.5, label=f"Teacher ({teacher_acc:.2f}%)"))
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.13), ncol=3, fontsize=8.2, frameon=True)
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.125), ncol=3, fontsize=8.2, frameon=True)
 
     plt.tight_layout()
     _save_fig(out_path)
@@ -167,10 +167,10 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
 def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_acc: float, kd_acc: float | None = None) -> None:
     """Accuracy vs. Transfer Storage (log KB) Pareto scatter plot."""
     _apply_style()
-    fig, ax = plt.subplots(figsize=(9.2, 5.2))
+    fig, ax = plt.subplots(figsize=(9.5, 5.4))
 
     cat_style = {
-        "online": ("#ff7f0e", "D", 95, "Online KD / FitNet / SP (Full Teacher)"),
+        "online": ("#ff7f0e", "D", 95, "Online Teacher KD (3.29 MB)"),
         "offline_baseline": ("#9467bd", "s", 80, "Offline Sparse Logit KD"),
         "csd_old": ("#d62728", "X", 100, "Direct-RP (Pointwise Baseline)"),
         "csd_new": ("#1f77b4", "o", 105, "SimHash-CSD (Ours, 1-bit)"),
@@ -186,7 +186,14 @@ def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_a
         plotted_cats.add(cat)
         ax.scatter(kb, acc, color=color, marker=marker, s=size, zorder=4, edgecolors="#222222", linewidths=0.7, label=lbl)
         dx, dy = p.get("offset", (6, 6))
-        ax.annotate(p["label"], (kb, acc), textcoords="offset points", xytext=(dx, dy), fontsize=8.5, fontweight="bold" if cat == "csd_new" else "normal")
+        ann_kw: dict[str, Any] = dict(
+            textcoords="offset points", xytext=(dx, dy),
+            fontsize=8.3, fontweight="bold" if cat == "csd_new" else "normal",
+            ha=p.get("ha", "left"),
+        )
+        if p.get("arrow"):
+            ann_kw["arrowprops"] = dict(arrowstyle="-", color="#666666", lw=0.8)
+        ax.annotate(p["label"], (kb, acc), **ann_kw)
 
     # Draw Pareto frontier through CSD++ points
     ours = sorted([p for p in points if p["category"] == "csd_new"], key=lambda x: x["storage_bytes"])
@@ -199,15 +206,15 @@ def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_a
 
     ax.axhline(baseline_acc, color="#7f7f7f", linestyle=":", linewidth=1.4, label=f"Student-only Baseline ({baseline_acc:.2f}%)")
     if kd_acc is not None:
-        ax.axhline(kd_acc, color="#ff7f0e", linestyle="--", linewidth=1.2, alpha=0.65, label=f"Online KD ({kd_acc:.2f}%)")
+        ax.axhline(kd_acc, color="#ff7f0e", linestyle="--", linewidth=1.2, alpha=0.65, label=f"Online KD / SP ({kd_acc:.2f}%)")
 
     ax.set_xscale("log")
     all_accs = [p["acc"] for p in points] + [baseline_acc]
-    ax.set_ylim(min(all_accs) - 0.18, max(all_accs) + 0.25)
+    ax.set_ylim(min(all_accs) - 0.18, max(all_accs) + 0.28)
     ax.set_xlabel("Transferred Teacher Artifact Storage (KB, log scale)")
     ax.set_ylabel("CIFAR-100 Top-1 Accuracy (%)")
-    ax.set_title("Accuracy vs. Transfer Storage Pareto Frontier (ResNet-56 → ResNet-20, 3 Seeds)")
-    ax.legend(loc="lower right", fontsize=8.3)
+    ax.set_title("Accuracy vs. Transfer Storage Pareto Frontier (ResNet-56 → ResNet-20, 3–5 Seeds)")
+    ax.legend(loc="lower center", bbox_to_anchor=(0.45, 0.03), fontsize=8.2)
 
     plt.tight_layout()
     _save_fig(out_path)

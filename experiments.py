@@ -54,6 +54,7 @@ from csd_core import (
     dkd_loss_fn,
     extract_teacher_features,
     make_random_matrix,
+    rkd_loss_fn,
     unpack_sparse_topk,
 )
 from data import get_fast_cifar100_loaders
@@ -286,6 +287,9 @@ def train_student(
     lam_anchor: float = 2.0,
     rel_kl_weight: float = 1.0,
     rel_mse_weight: float = 1.0,
+    rel_corr_weight: float = 0.0,
+    rel_snr_weight: bool = False,
+    lsh_batch_bits: int = 0,
     gram_weight: float = 0.5,
     l2_weight: float = 0.2,
     tau_rel: float = 0.15,
@@ -331,7 +335,7 @@ def train_student(
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online"):
+    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online", "rkd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -451,6 +455,8 @@ def train_student(
             elif method == "csd_rel":
                 sja = artifacts["sample_jl_artifacts"]
                 fp_l3_table = dequantize_fingerprints(sja["l3"], device=device)
+                if lsh_batch_bits > 0 and is_1bit:
+                    train_loader.set_lsh_batching(fp_l3_table, bits=lsh_batch_bits, cluster_k=4)
                 if use_multi_layer:
                     fp_l2_table = dequantize_fingerprints(sja["l2"], device=device)
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_multi"]
@@ -650,6 +656,18 @@ def train_student(
                 dkd = dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
                 loss = ce + warm_scale * dkd
 
+            elif method == "rkd_online":
+                assert online_teacher is not None and f_l3_f is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        _, t_fmap = online_teacher(x, return_features=True)
+                    t_pooled = F.adaptive_avg_pool2d(t_fmap.float(), (1, 1)).flatten(1)
+                ce = F.cross_entropy(logits_f, y)
+                loss = ce + rkd_loss_fn(f_l3_f, t_pooled, w_dist=25.0, w_angle=50.0)
+
             elif method == "fitnet_online":
                 assert online_teacher is not None and f_l3_f is not None
                 with torch.no_grad():
@@ -766,6 +784,7 @@ def train_student(
                 l_rel = csd_jl_relational_loss(
                     s3_norm, fp_l3_table[idx], is_1bit=is_1bit, tau=tau_rel,
                     kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
+                    corr_weight=rel_corr_weight, snr_weight=rel_snr_weight,
                     s_queue=sq, t_queue=tq,
                 )
                 if rel_queue_l3 is not None:

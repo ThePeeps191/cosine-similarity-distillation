@@ -34,12 +34,16 @@ def _load(name: str) -> Any:
 
 def _clean_label(tag: str, default: str) -> str:
     overrides = {
+        "baseline": "Student-only (CE) †",
         "csd_v41_class": "Direct-RP (pointwise)",
-        "sp_online": "Online SP (Oracle)",
-        "kd_online": "Online KD (Hinton)",
+        "rkd_online": "Online RKD (Park 2019)",
+        "dist_online": "Online DIST (Huang 2022)",
+        "dkd_online": "Online DKD (Zhao 2022)",
+        "sp_online": "Online SP (Oracle) †",
+        "kd_online": "Online KD (Hinton) †",
         "fitnet_online": "Online FitNet",
         "offline_sparse_kd": "Offline Sparse-12 Logits",
-        "simhash_r64": "SimHash-CSD (r=64, 1-bit)",
+        "simhash_r64": "SimHash-CSD (r=64, 1-bit) †",
         "simhash_r128": "SimHash-CSD (r=128, 1-bit)",
         "simhash_hybrid": "SimHash-CSD + Sparse-12",
         "simhash_dkd": "SimHash-CSD + Offline DKD",
@@ -97,21 +101,22 @@ def plot_generalization_grid(out_path: str) -> None:
     ax = axes[1, 0]
     lt = {r["tag"]: r for r in _load("summary_large_teacher_e100.json")}
     b1 = {r["tag"]: r for r in _load("summary_b1_capgap_sota_e100.json")}
-    lt_all = {**lt, **b1}
-    order_c = ["lt_baseline", "lt_kd_online", "lt_dkd_online", "lt_dist_online", "lt_offline_sparse_kd", "lt_simhash_r64", "lt_simhash_r128"]
-    lbls_c = ["Baseline\n(R20)", "Online\nKD\n(28.4MB)", "Online\nDKD\n(28.4MB)", "Online\nDIST\n(28.4MB)", "Offline\nSparse-12\n(1.34MB)", "SimHash\nr=64\n(391KB)", "SimHash\nr=128\n(781KB)"]
+    s4 = {r["tag"]: r for r in _load("summary_stage4_kd_audit_e100.json")["winner_3seed"]}
+    lt_all = {**lt, **b1, **s4}
+    order_c = ["lt_baseline", "lt_kd_online", "lt_kd_a05_t4", "lt_dkd_online", "lt_dist_online", "lt_offline_sparse_kd", "lt_simhash_r64", "lt_simhash_r128"]
+    lbls_c = ["Base\n(R20)", "KD\nα=0.9", "KD\nα=0.5", "Online\nDKD", "Online\nDIST", "Offline\nSp-12", "SimHash\nr=64", "SimHash\nr=128"]
     means_c = [lt_all[k]["mean_std"] for k in order_c]
     stds_c = [lt_all[k]["std_std"] for k in order_c]
-    cols_c = ["#7f7f7f", "#ff7f0e", "#fd8d3c", "#ffbb78", "#9467bd", "#1f77b4", "#08306b"]
+    cols_c = ["#7f7f7f", "#ff7f0e", "#e6550d", "#fd8d3c", "#ffbb78", "#9467bd", "#1f77b4", "#08306b"]
     x = np.arange(len(lbls_c))
-    bars = ax.bar(x, means_c, yerr=stds_c, width=0.58, color=cols_c, capsize=3.2, edgecolor="#222222", linewidth=0.5)
+    bars = ax.bar(x, means_c, yerr=stds_c, width=0.60, color=cols_c, capsize=3.0, edgecolor="#222222", linewidth=0.5)
     ax.axhline(means_c[0], color="#7f7f7f", linestyle=":", linewidth=1.2)
-    ax.set_xticks(x); ax.set_xticklabels(lbls_c, fontsize=7.5)
+    ax.set_xticks(x); ax.set_xticklabels(lbls_c, fontsize=7.4)
     ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(c) High-Capacity-Gap: ResNet-32×4 → ResNet-20\n(Beats Online KD & DKD; 3.7× Faster than DIST)")
-    ax.set_ylim(66.2, 70.3)
+    ax.set_title("(c) High-Capacity-Gap: ResNet-32×4 → ResNet-20\n(Beats Tuned KD & DKD; 3.7× Faster than DIST)")
+    ax.set_ylim(66.2, 70.4)
     for b, m, s in zip(bars, means_c, stds_c):
-        ax.text(b.get_x() + b.get_width() / 2, m + s + 0.08, f"{m:.2f}", ha="center", va="bottom", fontsize=7.7, fontweight="bold")
+        ax.text(b.get_x() + b.get_width() / 2, m + s + 0.08, f"{m:.2f}", ha="center", va="bottom", fontsize=7.4, fontweight="bold")
 
     # --- Panel (d): Second Dataset STL-10 (64x64) ResNet-56 (81.30%) -> ResNet-20 ---
     ax = axes[1, 1]
@@ -138,20 +143,20 @@ def plot_generalization_grid(out_path: str) -> None:
 
 
 def plot_training_curves_and_hardware(main_rows: list[dict[str, Any]], out_path: str) -> None:
-    """Two-panel figure: (a) 3-seed test accuracy curves (200 ep), (b) Apple M6 MPS speed & VRAM savings."""
+    """Two-panel figure: (a) 5-seed test accuracy curves (200 ep), (b) Apple M6 MPS speed & VRAM savings."""
     _apply_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 4.5), gridspec_kw={"width_ratios": [1.35, 1.05]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.8, 4.9), gridspec_kw={"width_ratios": [1.28, 1.12]})
 
     curve_specs = [
-        ("baseline", "Student-only (CE)", "#7f7f7f", "--"),
+        ("baseline", "Student-only (CE, 5 seeds)", "#7f7f7f", "--"),
         ("csd_v41_class", "Direct-RP (148 KB)", "#d62728", ":"),
-        ("kd_online", "Online KD (3.29 MB)", "#ff7f0e", "-."),
-        ("sp_online", "Online SP Oracle (3.29 MB)", "#2ca02c", "--"),
-        ("simhash_r64", "SimHash-CSD r=64 (391 KB)", "#1f77b4", "-"),
+        ("kd_online", "Online KD (3.29 MB, 5 seeds)", "#ff7f0e", "-."),
+        ("sp_online", "Online SP Oracle (3.29 MB, 5 seeds)", "#2ca02c", "--"),
+        ("simhash_r64", "SimHash-CSD r=64 (391 KB, 5 seeds)", "#1f77b4", "-"),
     ]
     for tag, label, color, ls in curve_specs:
         curves = []
-        for seed in [42, 123, 456]:
+        for seed in [42, 123, 456, 789, 1024]:
             p = os.path.join(RESULTS_DIR, f"{tag}_resnet20_s{seed}_e200_history.json")
             if os.path.exists(p):
                 curves.append(json.load(open(p))["val_acc"])
@@ -166,22 +171,31 @@ def plot_training_curves_and_hardware(main_rows: list[dict[str, Any]], out_path:
 
     ax1.set_xlabel("Training Epoch")
     ax1.set_ylabel("CIFAR-100 Top-1 Test Accuracy (%)")
-    ax1.set_title("(a) Test Accuracy Trajectories (3-Seed Mean ± Std)")
+    ax1.set_title("(a) Test Accuracy Trajectories (5-Seed Mean ± Std)")
     ax1.set_xlim(1, 200)
     ax1.set_ylim(42, 72.2)
-    ax1.legend(loc="lower right", fontsize=8.3)
+    ax1.legend(loc="lower right", fontsize=8.0)
 
-    # Panel (b): Measured Apple M6 MPS step latency & memory across teacher scales
+    # Panel (b): Measured Apple M6 MPS step latency & memory across vision and language teacher scales
     hw = _load("hardware_profile_m6.json")
+    nlp_hw = _load("summary_nlp_bge_large_stsb.json")["hw_profile"]
     labels_hw = [
-        "SimHash-CSD\n(R20 only, C100)",
+        "SimHash-CSD\n(R20, C100)",
         "Online KD\n(R56 + R20)",
         "Online KD\n(R32×4 + R20)",
         "SimHash-CSD\n(R20, STL-10)",
         "Online ViT-B/16\n(+ R20, STL-10)",
+        "SimHash-CSD\n(BERT-mini, NLP)",
+        "Online BGE-large\n(335M + BERT-mini)",
     ]
-    ms_vals = [d["ms_per_step"] for d in hw]
-    mem_vals = [d["driver_mem_mb"] for d in hw]
+    ms_vals = [d["ms_per_step"] for d in hw] + [
+        nlp_hw["simhash_csd"]["ms_per_step"],
+        nlp_hw["online_bge_large"]["ms_per_step"],
+    ]
+    mem_vals = [d["driver_mem_mb"] for d in hw] + [
+        nlp_hw["simhash_csd"]["driver_mem_mb"],
+        nlp_hw["online_bge_large"]["driver_mem_mb"],
+    ]
     y = np.arange(len(labels_hw))
     h = 0.36
     bars1 = ax2.barh(y - h / 2, ms_vals, height=h, color="#1f77b4", label="Step Latency (ms)", edgecolor="#222222", linewidth=0.5)
@@ -189,19 +203,19 @@ def plot_training_curves_and_hardware(main_rows: list[dict[str, Any]], out_path:
     bars2 = ax2_top.barh(y + h / 2, mem_vals, height=h, color="#ff7f0e", alpha=0.85, label="MPS Driver Mem (MB)", edgecolor="#222222", linewidth=0.5)
     ax2_top.spines["right"].set_visible(False)
 
-    ax2.set_yticks(y); ax2.set_yticklabels(labels_hw, fontsize=8.2)
+    ax2.set_yticks(y); ax2.set_yticklabels(labels_hw, fontsize=7.9)
     ax2.invert_yaxis()
-    ax2.set_xlabel("Step Latency (ms/batch, lower = faster)", color="#1f77b4", fontsize=9.2)
-    ax2_top.set_xlabel("Peak MPS Driver Memory (MB, lower = lighter)", color="#c95a00", fontsize=9.2)
+    ax2.set_xlabel("Step Latency (ms/batch, lower = faster)", color="#1f77b4", fontsize=9.0)
+    ax2_top.set_xlabel("Peak MPS Driver Memory (MB, lower = lighter)", color="#c95a00", fontsize=9.0)
     ax2.set_xlim(0, max(ms_vals) * 1.28)
     ax2_top.set_xlim(0, max(mem_vals) * 1.28)
     ax2.set_title("(b) Hardware Latency & Memory (Apple M6 MPS)", pad=24)
     ax2.grid(False)
 
     for b, v in zip(bars1, ms_vals):
-        ax2.text(v + 3.5, b.get_y() + b.get_height() / 2, f"{v:.1f}ms", va="center", fontsize=7.6, color="#08306b", fontweight="bold")
+        ax2.text(v + 4.5, b.get_y() + b.get_height() / 2, f"{v:.1f}ms", va="center", fontsize=7.4, color="#08306b", fontweight="bold")
     for b, v in zip(bars2, mem_vals):
-        ax2_top.text(v + 35, b.get_y() + b.get_height() / 2, f"{v:.0f}MB", va="center", fontsize=7.6, color="#a84a00", fontweight="bold")
+        ax2_top.text(v + 45, b.get_y() + b.get_height() / 2, f"{v:.0f}MB", va="center", fontsize=7.4, color="#a84a00", fontweight="bold")
 
     plt.tight_layout()
     _save_fig(out_path)
@@ -244,7 +258,7 @@ def plot_bit_budget_ablation(out_path: str) -> None:
 
     # Highlight iso-storage Bit-Budget win arrow (3-seed verified: +1.62pp, p=0.0073)
     ax1.annotate(
-        "+1.62pp (3-seed, p=0.007)\nat 20% less storage!",
+        "+1.62pp (3-seed, p=0.007)\nat 20% less storage",
         xy=(sh_kb[2] + 8, sh_acc[2] - 0.08),
         xytext=(sh_kb[2] * 1.15, i8_acc[0] + 0.62),
         arrowprops=dict(arrowstyle="->", color="#2ca02c", lw=1.5),
@@ -290,43 +304,49 @@ def main() -> None:
     os.makedirs(PAPER_DIR, exist_ok=True)
     teacher_acc = _load("teacher_resnet56_s42_history.json")["best_acc"]
 
-    # Combine main + nextgen summaries for Table 1 figures
+    # Combine main + nextgen + extra modern baselines + 5-seed TOST headline rows
     main_raw = _load("summary_main_e200.json")
     next_raw = _load("summary_nextgen_e200.json")
-    all_by_tag = {r["tag"]: dict(r) for r in (main_raw + next_raw)}
+    extra_raw = _load("summary_table1_extra_baselines_e200.json")
+    seeds5_raw = _load("summary_table1_5seed_tost_e200.json")["rows"]
+    all_by_tag = {r["tag"]: dict(r) for r in (main_raw + next_raw + extra_raw + seeds5_raw)}
     for t, r in all_by_tag.items():
         r["label"] = _clean_label(t, r["label"])
 
     order = [
         "baseline", "label_smooth", "csd_v41_class", "offline_sparse_kd",
         "simhash_r64", "simhash_r128", "simhash_hybrid", "simhash_dkd",
-        "sp_online", "kd_online", "fitnet_online",
+        "rkd_online", "dist_online", "dkd_online", "sp_online", "kd_online", "fitnet_online",
     ]
     main_rows = [all_by_tag[t] for t in order if t in all_by_tag]
 
-    # 1. Main comparison bar chart (200 ep, 3 seeds)
+    # 1. Main comparison bar chart (200 ep, 3-5 seeds)
     for d in (RESULTS_DIR, PAPER_DIR):
         plot_main_benchmark(main_rows, os.path.join(d, "fig_main_comparison.png"), teacher_acc=teacher_acc)
 
-    # 2. Accuracy vs Storage Pareto Frontier (200 ep, 3 seeds)
-    pareto_offsets = {
-        "csd_v41_class": (10, -2),
-        "simhash_r64": (-55, 11),
-        "simhash_r128": (-42, 11),
-        "offline_sparse_kd": (10, -10),
-        "sp_online": (-108, -18),
-        "kd_online": (-108, 7),
-        "fitnet_online": (-92, -6),
-    }
+    # 2. Accuracy vs Storage Pareto Frontier (200 ep, 3-5 seeds)
+    pareto_specs = [
+        ("csd_v41_class", "Direct-RP (148 KB)", (10, -3), "left", False),
+        ("simhash_r64", "SimHash-CSD r=64\n(390.6 KB, 70.55%)", (0, 14), "center", False),
+        ("simhash_r128", "SimHash-CSD r=128\n(781.3 KB, 70.19%)", (0, 14), "center", False),
+        ("offline_sparse_kd", "Offline Sparse-12\n(1.34 MB, 70.00%)", (10, -8), "left", False),
+        ("fitnet_online", "Online FitNet (71.03%)", (-14, 0), "right", True),
+        ("sp_online", "Online SP & KD (70.56%)", (-16, 22), "right", True),
+        ("dkd_online", "Online DKD (70.50%)", (-16, -2), "right", True),
+        ("dist_online", "Online DIST (70.37%)", (-16, -22), "right", True),
+        ("rkd_online", "Online RKD (69.33%)", (-14, 0), "right", True),
+    ]
     pareto_pts = []
-    for tag in ["csd_v41_class", "simhash_r64", "simhash_r128", "offline_sparse_kd", "sp_online", "kd_online", "fitnet_online"]:
+    for tag, lbl, off, ha, arrow in pareto_specs:
         r = all_by_tag[tag]
         pareto_pts.append({
-            "label": f"{r['label']}\n({r['storage_str']})",
+            "label": lbl,
             "storage_bytes": r["storage_bytes"],
             "acc": r["mean_std"],
             "category": r["category"],
-            "offset": pareto_offsets.get(tag, (6, 6)),
+            "offset": off,
+            "ha": ha,
+            "arrow": arrow,
         })
     for d in (RESULTS_DIR, PAPER_DIR):
         plot_pareto_frontier(
