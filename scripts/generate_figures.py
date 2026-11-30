@@ -6,6 +6,12 @@ from the raw experiment JSONs under ``results/`` and written to both ``results/`
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import json
 import os
 from typing import Any
@@ -15,7 +21,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot_csd_pp import (
+from simhash_csd.plotting import (
     _apply_style,
     _save_fig,
     plot_main_benchmark,
@@ -373,7 +379,7 @@ def main() -> None:
         plot_training_curves_and_hardware(main_rows, os.path.join(d, "fig_training_curves.png"))
 
     # 7. Method Overview Diagram (Figure 1)
-    from generate_method_diagram import plot_method_overview
+    from scripts.generate_method_diagram import plot_method_overview
     plot_method_overview([
         os.path.join(RESULTS_DIR, "fig_method_overview.png"),
         os.path.join(PAPER_DIR, "fig_method_overview.png"),

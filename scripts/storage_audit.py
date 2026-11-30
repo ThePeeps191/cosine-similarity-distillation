@@ -10,10 +10,16 @@ Run:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import torch
-from csd_core import build_csd_artifacts
-from models import resnet20, resnet32x4, resnet56, vgg8_cifar
-from utils import count_parameters, format_bytes, get_model_size_bytes
+from simhash_csd.core import build_csd_artifacts
+from simhash_csd.models import resnet20, resnet32x4, resnet56, vgg8_cifar
+from simhash_csd.utils import count_parameters, format_bytes, get_model_size_bytes
 
 
 def main() -> None:

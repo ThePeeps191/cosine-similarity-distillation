@@ -20,6 +20,12 @@ Usage:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import argparse
 import json
 import os
@@ -28,9 +34,9 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from config import Config
-from experiments import prepare_teacher_cache
-from run_benchmark import _run_if_missing, run_multi_seed_stage, run_screening
+from simhash_csd.config import Config
+from simhash_csd.trainer import prepare_teacher_cache
+from scripts.run_cifar_benchmarks import _run_if_missing, run_multi_seed_stage, run_screening
 
 
 def tost_equivalence(a: list[float], b: list[float], delta: float = 0.5) -> dict[str, float]:

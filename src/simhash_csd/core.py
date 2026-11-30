@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from data import _load_raw_cifar100, augment_cifar_batch
+from simhash_csd.data import _load_raw_cifar100, augment_cifar_batch
 
 
 # ============================================================================
@@ -563,11 +563,13 @@ def dist_loss_fn(
     T: float = 4.0,
     beta: float = 2.0,
     gamma: float = 2.0,
+    scale_by_t2: bool = True,
 ) -> torch.Tensor:
     """DIST: Knowledge Distillation from a Stronger Teacher (Huang et al., NeurIPS 2022).
 
     Replaces KL divergence with inter-class and intra-class Pearson correlation
-    matching to resist teacher-student capacity-gap collapse.
+    matching to resist teacher-student capacity-gap collapse. Follows the official
+    implementation by scaling inter/intra losses by T^2.
     """
     y_s = F.softmax(student_logits / T, dim=1)
     y_t = F.softmax(teacher_logits / T, dim=1)
@@ -577,9 +579,90 @@ def dist_loss_fn(
         v_c = v - v.mean(dim=-1, keepdim=True)
         return (1.0 - F.cosine_similarity(u_c, v_c, dim=-1, eps=1e-8)).mean()
 
-    inter_loss = _pearson_loss(y_s, y_t)
-    intra_loss = _pearson_loss(y_s.T, y_t.T)
+    scale = (T * T) if scale_by_t2 else 1.0
+    inter_loss = scale * _pearson_loss(y_s, y_t)
+    intra_loss = scale * _pearson_loss(y_s.T, y_t.T)
     return beta * inter_loss + gamma * intra_loss
+
+
+class CRDLoss(nn.Module):
+    """Contrastive Representation Distillation (Tian et al., ICLR 2020).
+
+    Follows the official RepDistiller NCE objective with learnable 128-d L2-normalized
+    projections for student and teacher features and EMA-updated memory banks.
+    """
+
+    def __init__(
+        self,
+        s_dim: int,
+        t_dim: int,
+        n_data: int,
+        feat_dim: int = 128,
+        nce_k: int = 16384,
+        nce_t: float = 0.07,
+        nce_m: float = 0.5,
+    ) -> None:
+        super().__init__()
+        self.embed_s = nn.Linear(s_dim, feat_dim)
+        self.embed_t = nn.Linear(t_dim, feat_dim)
+        self.n_data = n_data
+        self.nce_k = min(nce_k, max(1, n_data - 1))
+        self.nce_t = nce_t
+        self.nce_m = nce_m
+
+        stdv = 1.0 / math.sqrt(feat_dim / 3.0)
+        self.register_buffer("memory_s", F.normalize(torch.empty(n_data, feat_dim).uniform_(-stdv, stdv), p=2, dim=1))
+        self.register_buffer("memory_t", F.normalize(torch.empty(n_data, feat_dim).uniform_(-stdv, stdv), p=2, dim=1))
+        self.register_buffer("Z_s", torch.tensor(-1.0))
+        self.register_buffer("Z_t", torch.tensor(-1.0))
+
+    def _nce_loss(self, logits: torch.Tensor, Z: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # logits: (B, 1 + K) scaled cosine similarities
+        exp_val = torch.exp(logits.clamp(max=40.0))
+        if Z.item() < 0:
+            Z = exp_val.mean().detach() * self.n_data
+        probs = exp_val / (Z + 1e-12)
+        Pn = 1.0 / float(self.n_data)
+        k_pn = self.nce_k * Pn
+        p_pos = probs[:, 0]
+        p_neg = probs[:, 1:]
+        log_d1 = torch.log((p_pos / (p_pos + k_pn + 1e-12)).clamp(min=1e-12))
+        log_d0 = torch.log((k_pn / (p_neg + k_pn + 1e-12)).clamp(min=1e-12)).sum(dim=1)
+        return -(log_d1 + log_d0).mean(), Z
+
+    def forward(self, f_s: torch.Tensor, f_t: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+        B = f_s.size(0)
+        device = f_s.device
+        q_s = F.normalize(self.embed_s(f_s), p=2, dim=1)
+        q_t = F.normalize(self.embed_t(f_t), p=2, dim=1)
+
+        # Sample K negative indices per sample (vectorized on device)
+        neg_idx = torch.randint(0, self.n_data, (B, self.nce_k), device=device)
+        all_idx = torch.cat([idx.unsqueeze(1), neg_idx], dim=1)  # (B, 1 + K)
+
+        # Student query vs Teacher memory bank & Teacher query vs Student memory bank
+        # Memory lookup via flat index for speed on MPS/CUDA
+        flat_idx = all_idx.reshape(-1)
+        wt = self.memory_t[flat_idx].view(B, 1 + self.nce_k, -1)
+        ws = self.memory_s[flat_idx].view(B, 1 + self.nce_k, -1)
+
+        out_s = torch.bmm(wt, q_s.unsqueeze(2)).squeeze(2) / self.nce_t
+        out_t = torch.bmm(ws, q_t.unsqueeze(2)).squeeze(2) / self.nce_t
+
+        loss_s, new_Zs = self._nce_loss(out_s, self.Z_s)
+        loss_t, new_Zt = self._nce_loss(out_t, self.Z_t)
+        if self.Z_s.item() < 0:
+            self.Z_s.copy_(new_Zs)
+            self.Z_t.copy_(new_Zt)
+
+        # EMA memory update
+        with torch.no_grad():
+            upd_s = F.normalize(self.nce_m * self.memory_s[idx] + (1.0 - self.nce_m) * q_s.detach(), p=2, dim=1)
+            upd_t = F.normalize(self.nce_m * self.memory_t[idx] + (1.0 - self.nce_m) * q_t.detach(), p=2, dim=1)
+            self.memory_s[idx] = upd_s
+            self.memory_t[idx] = upd_t
+
+        return loss_s + loss_t
 
 
 def rkd_loss_fn(

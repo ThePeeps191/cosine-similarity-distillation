@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch
 import torch.nn.functional as F
 
-from csd_core import (
+from simhash_csd.core import (
     ProjectorHead,
     SimHashRelationalQueue,
     audit_privacy_inversion,
@@ -26,8 +26,8 @@ from csd_core import (
     rkd_loss_fn,
     unpack_sparse_topk,
 )
-from data import augment_cifar_batch
-from models import get_model, mobilenetv2_cifar, resnet8x4, resnet20, resnet56
+from simhash_csd.data import augment_cifar_batch
+from simhash_csd.models import get_model, mobilenetv2_cifar, resnet8x4, resnet20, resnet56
 
 
 def test_orthogonal_random_matrix_seed_reproducibility():
@@ -185,4 +185,25 @@ def test_rkd_and_snr_corr_losses():
     l_snr = csd_jl_relational_loss(s2, t_signs, is_1bit=True, mse_weight=1.0, snr_weight=True, corr_weight=0.5)
     l_snr.backward()
     assert s2.grad is not None and torch.isfinite(l_snr) and l_snr.item() > 0.0
+
+
+def test_crd_loss_and_dist_t2_scaling():
+    from simhash_csd.core import CRDLoss
+
+    torch.manual_seed(15)
+    crd = CRDLoss(s_dim=64, t_dim=64, n_data=200, feat_dim=32, nce_k=64)
+    s_f = torch.randn(16, 64, requires_grad=True)
+    t_f = torch.randn(16, 64)
+    idx = torch.arange(16)
+    mem_before = crd.memory_s[idx].clone()
+    l_crd = crd(s_f, t_f, idx)
+    l_crd.backward()
+    assert s_f.grad is not None and torch.isfinite(l_crd) and l_crd.item() > 0.0
+    assert not torch.allclose(mem_before, crd.memory_s[idx])
+
+    s_log = torch.randn(16, 100)
+    t_log = torch.randn(16, 100)
+    l_t2 = dist_loss_fn(s_log, t_log, T=4.0, beta=2.0, gamma=2.0, scale_by_t2=True)
+    l_raw = dist_loss_fn(s_log, t_log, T=4.0, beta=2.0, gamma=2.0, scale_by_t2=False)
+    assert torch.allclose(l_t2, l_raw * 16.0, atol=1e-5)
 

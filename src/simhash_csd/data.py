@@ -17,7 +17,7 @@ import torchvision.transforms as T
 from torch.utils.data import DataLoader, Dataset
 
 if TYPE_CHECKING:
-    from config import Config
+    from simhash_csd.config import Config
 
 
 def _train_transform(config: Config) -> T.Compose:
@@ -232,6 +232,7 @@ def get_fast_cifar100_loaders(
     return_index: bool = False,
     val_fraction: float = 0.0,
     split_seed: int = 0,
+    batch_size: int | None = None,
 ) -> tuple[FastCIFAR100TensorLoader, FastCIFAR100TensorLoader] | tuple[FastCIFAR100TensorLoader, FastCIFAR100TensorLoader, FastCIFAR100TensorLoader]:
     """Return fast in-memory CIFAR-100 loaders.
 
@@ -239,6 +240,7 @@ def get_fast_cifar100_loaders(
     ``(train_loader, val_loader, test_loader)`` using a deterministic stratified split
     so hyperparameters can be tuned without touching the test set.
     """
+    bs = batch_size if batch_size is not None else config.batch_size
     train_imgs, train_labels = _load_raw_cifar100("./data", train=True)
     test_imgs, test_labels = _load_raw_cifar100("./data", train=False)
 
@@ -263,7 +265,7 @@ def get_fast_cifar100_loaders(
 
         train_loader = FastCIFAR100TensorLoader(
             train_imgs[tr_idx], train_labels[tr_idx], config.cifar_mean, config.cifar_std,
-            batch_size=config.batch_size, shuffle=True, augment=True,
+            batch_size=bs, shuffle=True, augment=True,
             return_index=return_index, device=config.device, original_indices=tr_idx,
         )
         val_loader = FastCIFAR100TensorLoader(
@@ -275,7 +277,7 @@ def get_fast_cifar100_loaders(
 
     train_loader = FastCIFAR100TensorLoader(
         train_imgs, train_labels, config.cifar_mean, config.cifar_std,
-        batch_size=config.batch_size, shuffle=True, augment=True,
+        batch_size=bs, shuffle=True, augment=True,
         return_index=return_index, device=config.device,
     )
     return train_loader, test_loader

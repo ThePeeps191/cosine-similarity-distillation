@@ -38,8 +38,9 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR, MultiStepLR
 
-from config import Config
-from csd_core import (
+from simhash_csd.config import Config
+from simhash_csd.core import (
+    CRDLoss,
     ProjectorHead,
     SimHashRelationalQueue,
     audit_privacy_inversion,
@@ -57,9 +58,9 @@ from csd_core import (
     rkd_loss_fn,
     unpack_sparse_topk,
 )
-from data import get_fast_cifar100_loaders
-from models import get_model
-from utils import (
+from simhash_csd.data import get_fast_cifar100_loaders
+from simhash_csd.models import get_model
+from simhash_csd.utils import (
     count_parameters,
     empty_cache,
     format_bytes,
@@ -117,9 +118,15 @@ def _maybe_compile(model: nn.Module, config: Config) -> nn.Module:
 
 
 def _build_scheduler(
-    optimizer: optim.Optimizer, epochs: int, config: Config,
+    optimizer: optim.Optimizer,
+    epochs: int,
+    config: Config,
+    lr_schedule: str | None = None,
 ) -> optim.lr_scheduler.LRScheduler:
-    if config.scheduler == "cosine":
+    sched_mode = lr_schedule or config.scheduler
+    if sched_mode == "crd_multistep":
+        return MultiStepLR(optimizer, milestones=[150, 180, 210], gamma=0.1)
+    if sched_mode == "cosine":
         return CosineAnnealingLR(optimizer, T_max=epochs, eta_min=0.0)
     return MultiStepLR(optimizer, milestones=config.milestones, gamma=config.gamma)
 
@@ -298,10 +305,14 @@ def train_student(
     kd_temp: float = 4.0,
     dkd_alpha: float = 1.0,
     dkd_beta: float = 4.0,
+    dist_scale_t2: bool = True,
+    crd_beta: float = 0.8,
     fitnet_beta: float = 10.0,
     queue_size: int = 0,
     warmup_epochs: int = 20,
     lr_override: float | None = None,
+    batch_size_override: int | None = None,
+    lr_schedule: str | None = None,
     val_fraction: float = 0.0,
     tag: str | None = None,
     save_ckpt: bool = True,
@@ -315,27 +326,31 @@ def train_student(
     needs_index = method in (
         "csd_v41_sample", "csd_rel", "csd_pp", "csd_sample_proj",
         "csd_anchor_sample", "offline_sparse_kd", "csd_hybrid", "csd_dkd_hybrid",
+        "crd_online",
     )
     if val_fraction > 0.0:
         train_loader, eval_loader, test_loader = get_fast_cifar100_loaders(
             config, return_index=needs_index, val_fraction=val_fraction, split_seed=seed,
+            batch_size=batch_size_override,
         )
     else:
         train_loader, test_loader = get_fast_cifar100_loaders(
             config, return_index=needs_index, val_fraction=0.0,
+            batch_size=batch_size_override,
         )
         eval_loader = test_loader
 
     raw_student = get_model(student_arch, num_classes=config.num_classes).to(device)
     s_l2_dim, s_l3_dim = raw_student.feature_dims
 
-    # Load online teacher ONLY for online methods (kd_online, fitnet_online)
+    # Load online teacher ONLY for online methods (kd_online, fitnet_online, etc.)
     online_teacher: nn.Module | None = None
+    crd_criterion: CRDLoss | None = None
     storage_bytes = 0
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online", "rkd_online"):
+    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -349,6 +364,10 @@ def train_student(
             if s_l3_dim != t_l3_dim:
                 fitnet_proj = nn.Linear(s_l3_dim, t_l3_dim, bias=False).to(device)
                 extra_modules.append(fitnet_proj)
+        elif method == "crd_online":
+            _, t_l3_dim = online_teacher.feature_dims
+            crd_criterion = CRDLoss(s_dim=s_l3_dim, t_dim=t_l3_dim, n_data=train_loader.n, feat_dim=128, nce_k=16384, nce_t=0.07, nce_m=0.5).to(device)
+            extra_modules.append(crd_criterion)
 
     # Prepare offline teacher-free artifacts (teacher NOT loaded!)
     artifacts: dict[str, Any] | None = None
@@ -517,7 +536,7 @@ def train_student(
         momentum=config.momentum,
         weight_decay=config.weight_decay,
     )
-    scheduler = _build_scheduler(optimizer, epochs, config)
+    scheduler = _build_scheduler(optimizer, epochs, config, lr_schedule=lr_schedule)
 
     # EMA feature means for stable centering across mini-batches
     ema_mean_l3 = torch.zeros(1, s_l3_dim, device=device)
@@ -641,7 +660,7 @@ def train_student(
                     ):
                         t_logits = online_teacher(x).float()
                 ce = F.cross_entropy(logits_f, y)
-                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0)
+                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0, scale_by_t2=dist_scale_t2)
                 loss = ce + dist
 
             elif method == "dkd_online":
@@ -655,6 +674,18 @@ def train_student(
                 ce = F.cross_entropy(logits_f, y)
                 dkd = dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
                 loss = ce + warm_scale * dkd
+
+            elif method == "crd_online":
+                assert online_teacher is not None and f_l3_f is not None and crd_criterion is not None and idx is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        _, t_fmap = online_teacher(x, return_features=True)
+                    t_pooled = F.adaptive_avg_pool2d(t_fmap.float(), (1, 1)).flatten(1)
+                ce = F.cross_entropy(logits_f, y)
+                loss = ce + crd_beta * crd_criterion(f_l3_f, t_pooled, idx)
 
             elif method == "rkd_online":
                 assert online_teacher is not None and f_l3_f is not None

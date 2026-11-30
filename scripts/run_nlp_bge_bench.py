@@ -16,6 +16,12 @@ Usage:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import argparse
 import json
 import math
@@ -31,8 +37,8 @@ import torch.nn.functional as F
 from datasets import load_dataset
 from transformers import AutoModel, AutoTokenizer
 
-from config import Config
-from csd_core import (
+from simhash_csd.config import Config
+from simhash_csd.core import (
     center_and_normalize,
     charikar_cosine_matrix,
     compute_pack_bytes,
@@ -41,7 +47,7 @@ from csd_core import (
     make_random_matrix,
     quantize_fingerprints,
 )
-from utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
+from simhash_csd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
 
 TEACHER_ID = "BAAI/bge-large-en-v1.5"
 STUDENT_ID = "google/bert_uncased_L-4_H-256_A-4"
@@ -283,8 +289,19 @@ def train_nlp_student(
     tau: float = 0.07,
     batch_size: int = 128,
 ) -> dict[str, Any]:
-    """Distill headless BGE-large (1024-d) into BERT-mini (256-d) via offline relational geometry."""
-    tag = f"nlp_{mode}_r{r}_{quant}" if mode != "fp32_oracle" else "nlp_fp32_oracle"
+    """Distill headless BGE-large (1024-d) into BERT-mini (256-d) under offline or online regimes.
+
+    Supported modes:
+      - ``fp32_oracle``   : Offline dense FP32 relational SP (195.3 MB cache)
+      - ``simhash``       : Offline 1-bit SimHash-CSD or INT8 JL relational distillation
+      - ``proj_mse``      : Standard sentence-encoder MSE distillation via learned linear projector (Reimers & Gurevych, 2020)
+      - ``proj_cos_mse``  : Learned linear projector MSE on L2-normalized teacher embeddings
+      - ``online_sp``     : Live online 335M BGE-large relational SP (forwards teacher every batch)
+    """
+    if mode in ("fp32_oracle", "proj_mse", "proj_cos_mse", "online_sp"):
+        tag = f"nlp_{mode}"
+    else:
+        tag = f"nlp_{mode}_r{r}_{quant}"
     out_json = os.path.join(config.results_dir, f"{tag}_s{seed}_e{epochs}.json")
     if os.path.exists(out_json):
         with open(out_json) as f:
@@ -298,10 +315,25 @@ def train_nlp_student(
     N, C_T = feats_raw.shape
     f_centered = center_and_normalize(feats_raw)
 
-    is_1bit = (quant == "1bit") and (mode != "fp32_oracle")
-    if mode == "fp32_oracle":
+    is_1bit = (quant == "1bit") and (mode == "simhash")
+    online_teacher: nn.Module | None = None
+    sketch_table: torch.Tensor | None = None
+    proj_head: nn.Module | None = None
+
+    if mode == "online_sp":
+        online_teacher = AutoModel.from_pretrained(TEACHER_ID).to(device).eval()
+        for p in online_teacher.parameters():
+            p.requires_grad = False
+        storage_bytes = int(cache["teacher_bytes"])
+    elif mode == "fp32_oracle":
         sketch_table = f_centered.to(device)
         storage_bytes = N * C_T * 4  # full fp32 feature cache
+    elif mode == "proj_mse":
+        sketch_table = feats_raw.to(device)
+        storage_bytes = N * C_T * 4
+    elif mode == "proj_cos_mse":
+        sketch_table = F.normalize(feats_raw, p=2, dim=1).to(device)
+        storage_bytes = N * C_T * 4
     else:
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         pack = quantize_fingerprints(f_centered @ R, mode=quant)
@@ -312,11 +344,17 @@ def train_nlp_student(
     attn_mask = cache["train_attention_mask"]
 
     student = AutoModel.from_pretrained(STUDENT_ID).to(device)
-    opt = torch.optim.AdamW(student.parameters(), lr=lr, weight_decay=0.01)
+    params = list(student.parameters())
+    if mode in ("proj_mse", "proj_cos_mse"):
+        proj_head = nn.Linear(student.config.hidden_size, C_T, bias=True).to(device)
+        params.extend(list(proj_head.parameters()))
+
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
     total_steps = epochs * ((N + batch_size - 1) // batch_size)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
 
     ema_s = torch.zeros(1, student.config.hidden_size, device=device)
+    ema_t = torch.zeros(1, C_T, device=device)
     ema_init = False
     best_sp = -100.0
     best_pr = -100.0
@@ -324,6 +362,8 @@ def train_nlp_student(
 
     for ep in range(1, epochs + 1):
         student.train()
+        if proj_head is not None:
+            proj_head.train()
         perm = torch.randperm(N)
         for start in range(0, N, batch_size):
             idx = perm[start : start + batch_size]
@@ -333,18 +373,47 @@ def train_nlp_student(
             with torch.autocast(device.type, dtype=config.amp_dtype, enabled=config.use_amp and device.type in ("cuda", "mps")):
                 h = student(input_ids=ids, attention_mask=msk).last_hidden_state
                 f_s = _mean_pool(h.float(), msk)
-            with torch.no_grad():
-                bm = f_s.mean(0, keepdim=True)
-                if not ema_init:
-                    ema_s.copy_(bm)
-                    ema_init = True
-                else:
-                    ema_s.mul_(0.9).add_(bm, alpha=0.1)
-            s_norm = center_and_normalize(f_s, ema_s)
-            t_batch = sketch_table[idx.to(device)]
-            loss = csd_jl_relational_loss(s_norm, t_batch, is_1bit=is_1bit, tau=tau, kl_weight=1.0, mse_weight=1.0)
+                if online_teacher is not None:
+                    with torch.no_grad():
+                        ht = _cls_pool(online_teacher(input_ids=ids, attention_mask=msk).last_hidden_state).float()
+
+            if mode == "proj_mse":
+                assert proj_head is not None and sketch_table is not None
+                t_batch = sketch_table[idx.to(device)]
+                loss = F.mse_loss(proj_head(f_s), t_batch)
+            elif mode == "proj_cos_mse":
+                assert proj_head is not None and sketch_table is not None
+                t_batch = sketch_table[idx.to(device)]
+                loss = F.mse_loss(F.normalize(proj_head(f_s), p=2, dim=1), t_batch)
+            elif mode == "online_sp":
+                with torch.no_grad():
+                    bm_s = f_s.mean(0, keepdim=True)
+                    bm_t = ht.mean(0, keepdim=True)
+                    if not ema_init:
+                        ema_s.copy_(bm_s)
+                        ema_t.copy_(bm_t)
+                        ema_init = True
+                    else:
+                        ema_s.mul_(0.9).add_(bm_s, alpha=0.1)
+                        ema_t.mul_(0.9).add_(bm_t, alpha=0.1)
+                s_norm = center_and_normalize(f_s, ema_s)
+                t_norm = center_and_normalize(ht, ema_t)
+                loss = csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=tau, kl_weight=1.0, mse_weight=1.0)
+            else:
+                assert sketch_table is not None
+                with torch.no_grad():
+                    bm = f_s.mean(0, keepdim=True)
+                    if not ema_init:
+                        ema_s.copy_(bm)
+                        ema_init = True
+                    else:
+                        ema_s.mul_(0.9).add_(bm, alpha=0.1)
+                s_norm = center_and_normalize(f_s, ema_s)
+                t_batch = sketch_table[idx.to(device)]
+                loss = csd_jl_relational_loss(s_norm, t_batch, is_1bit=is_1bit, tau=tau, kl_weight=1.0, mse_weight=1.0)
+
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
             sched.step()
 
@@ -365,7 +434,7 @@ def train_nlp_student(
     }
     with open(out_json, "w") as f:
         json.dump(res, f, indent=2)
-    del student, sketch_table
+    del student, sketch_table, online_teacher, proj_head
     empty_cache(device)
     return res
 
@@ -374,7 +443,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Headless Large Transformer Embedding Distillation (BGE-large -> BERT-mini)")
     parser.add_argument("--n-train", type=int, default=50000)
     parser.add_argument("--epochs", type=int, default=5)
-    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 456])
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 456, 789, 1024])
+    parser.add_argument("--online-seeds", type=int, nargs="+", default=[42, 123, 456])
     args = parser.parse_args()
 
     cfg = Config()
@@ -388,18 +458,21 @@ def main() -> None:
     print(f"[NLP Student Pretrained Baseline] {STUDENT_ID}: STS-B Spearman={base_sp:.2f}, Pearson={base_pr:.2f}", flush=True)
 
     specs = [
-        ("fp32_oracle", 1024, "fp32", "Offline Dense FP32 Oracle (195.3 MB)"),
-        ("simhash", 32, "int8", "Iso-Storage INT8 JL (r=32, 1.62 MB)"),
-        ("simhash", 128, "1bit", "SimHash-CSD (r=128, 1-bit, 781.3 KB)"),
-        ("simhash", 256, "1bit", "SimHash-CSD (r=256, 1-bit, 1.53 MB)"),
-        ("simhash", 512, "1bit", "SimHash-CSD (r=512, 1-bit, 3.05 MB)"),
+        ("online_sp", 1024, "fp32", "Online BGE-large Relational SP (1.25 GB live)", args.online_seeds),
+        ("proj_mse", 1024, "fp32", "Learned-Projector MSE (Reimers 2020, 195.3 MB)", args.seeds),
+        ("proj_cos_mse", 1024, "fp32", "Learned-Projector Cosine-MSE (195.3 MB)", args.seeds),
+        ("fp32_oracle", 1024, "fp32", "Offline Dense FP32 Oracle (195.3 MB)", args.seeds),
+        ("simhash", 32, "int8", "Iso-Storage INT8 JL (r=32, 1.62 MB)", args.seeds),
+        ("simhash", 128, "1bit", "SimHash-CSD (r=128, 1-bit, 781.3 KB)", args.seeds),
+        ("simhash", 256, "1bit", "SimHash-CSD (r=256, 1-bit, 1.53 MB)", args.seeds),
+        ("simhash", 512, "1bit", "SimHash-CSD (r=512, 1-bit, 3.05 MB)", args.seeds),
     ]
 
     summary_rows = []
-    for mode, r, quant, label in specs:
+    for mode, r, quant, label, run_seeds in specs:
         sps, prs, secs = [], [], []
         last_res = None
-        for seed in args.seeds:
+        for seed in run_seeds:
             res = train_nlp_student(cfg, cache, mode=mode, r=r, quant=quant, epochs=args.epochs, seed=seed)
             sps.append(res["best_spearman"])
             prs.append(res["best_pearson"])
@@ -407,7 +480,7 @@ def main() -> None:
             last_res = res
         assert last_res is not None
         summary_rows.append({
-            "tag": last_res["tag"], "label": label, "r": r, "quant": quant,
+            "tag": last_res["tag"], "label": label, "r": r, "quant": quant, "seeds": run_seeds,
             "mean_spearman": float(np.mean(sps)), "std_spearman": float(np.std(sps, ddof=1)) if len(sps) > 1 else 0.0,
             "mean_pearson": float(np.mean(prs)), "std_pearson": float(np.std(prs, ddof=1)) if len(prs) > 1 else 0.0,
             "per_seed_spearman": sps,
@@ -442,16 +515,16 @@ def main() -> None:
     with open(out_path, "w") as f:
         json.dump(out_summary, f, indent=2)
 
-    print("\n" + "=" * 102)
+    print("\n" + "=" * 108)
     print(f"NLP HEADLESS DISTILLATION: {TEACHER_ID} ({format_bytes(cache['teacher_bytes'])}) -> {STUDENT_ID}")
-    print("=" * 102)
+    print("=" * 108)
     print(f"Teacher Zero-Shot STS-B Spearman: {cache['teacher_stsb_spearman']:.2f} | Pretrained Student: {base_sp:.2f}")
     for row in summary_rows:
         print(
-            f"  {row['label']:<42s} | Spearman {row['mean_spearman']:5.2f} +/- {row['std_spearman']:4.2f} | "
-            f"{row['storage_str']:>9s} ({row['compression_vs_teacher']:6.0f}x vs T, {row['compression_vs_fp32_cache']:4.0f}x vs fp32) | {row['mean_sec_ep']:5.1f}s/ep"
+            f"  {row['label']:<48s} | n={len(row['seeds'])} | Spearman {row['mean_spearman']:5.2f} +/- {row['std_spearman']:4.2f} | "
+            f"{row['storage_str']:>9s} ({row['compression_vs_teacher']:6.0f}x vs T) | {row['mean_sec_ep']:5.1f}s/ep"
         )
-    print(f"\n[NLP Bit-Budget] 1-bit r=256 (1.53 MB) vs INT8 r=32 (1.62 MB): {out_summary['bitbudget_256_vs_int8_32_delta']:+.2f} Spearman (p={p_bb:.4f})")
+    print(f"\n[NLP Bit-Budget, n={len(s_1bit)}] 1-bit r=256 (1.53 MB) vs INT8 r=32 (1.62 MB): {out_summary['bitbudget_256_vs_int8_32_delta']:+.2f} Spearman (p={p_bb:.4f})")
 
 
 if __name__ == "__main__":

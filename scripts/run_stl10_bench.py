@@ -11,6 +11,12 @@ Two complementary evaluations:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import argparse
 import glob
 import json
@@ -28,8 +34,8 @@ import torchvision
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-from config import Config
-from csd_core import (
+from simhash_csd.config import Config
+from simhash_csd.core import (
     SimHashRelationalQueue,
     center_and_normalize,
     compute_pack_bytes,
@@ -39,9 +45,9 @@ from csd_core import (
     make_random_matrix,
     quantize_fingerprints,
 )
-from data import FastCIFAR100TensorLoader, augment_cifar_batch
-from models import get_model
-from utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
+from simhash_csd.data import FastCIFAR100TensorLoader, augment_cifar_batch
+from simhash_csd.models import get_model
+from simhash_csd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
 
 
 STL_MEAN = (0.4467, 0.4398, 0.4066)

@@ -8,7 +8,7 @@ import random
 import numpy as np
 import torch
 import torch.nn as nn
-from utils import set_seed, count_parameters, get_model_size_mb, get_tensor_size
+from simhash_csd.utils import set_seed, count_parameters, get_model_size_mb, get_tensor_size
 
 
 def test_set_seed_reproducibility():

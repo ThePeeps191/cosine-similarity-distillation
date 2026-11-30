@@ -16,13 +16,18 @@ Every step is idempotent and skips any run whose JSON history already exists.
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_SRC = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "src")
+if _SRC not in _sys.path:
+    _sys.path.insert(0, _SRC)
+
 import os
 import time
 
-from config import Config
-from experiments import prepare_teacher_cache, run_privacy_audit_cli, train_teacher_model
-from generate_all_figures import main as generate_figures
-from run_benchmark import (
+from simhash_csd.config import Config
+from simhash_csd.trainer import prepare_teacher_cache, run_privacy_audit_cli, train_teacher_model
+from scripts.generate_figures import main as generate_figures
+from scripts.run_cifar_benchmarks import (
     get_ablation_specs,
     get_cross_arch_specs,
     get_main_specs,

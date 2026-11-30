@@ -18,6 +18,12 @@ Usage:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import argparse
 import json
 import os
@@ -32,8 +38,8 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR
 
-from config import Config
-from csd_core import (
+from simhash_csd.config import Config
+from simhash_csd.core import (
     center_and_normalize,
     compute_pack_bytes,
     csd_jl_relational_loss,
@@ -41,12 +47,12 @@ from csd_core import (
     make_random_matrix,
     quantize_fingerprints,
 )
-from data import FastCIFAR100TensorLoader
-from models import get_model
-from run_benchmark import _run_if_missing, run_multi_seed_stage
-from stl10_bench import STL_MEAN, STL_STD, _eval_stl, _load_stl10_tensors
-from utils import empty_cache, format_bytes, set_seed, sync_device
-from vit_and_ensemble_bench import extract_vitb16_stl10
+from simhash_csd.data import FastCIFAR100TensorLoader
+from simhash_csd.models import get_model
+from scripts.run_cifar_benchmarks import _run_if_missing, run_multi_seed_stage
+from scripts.run_stl10_bench import STL_MEAN, STL_STD, _eval_stl, _load_stl10_tensors
+from simhash_csd.utils import empty_cache, format_bytes, set_seed, sync_device
+from scripts.run_vit_and_ensemble import extract_vitb16_stl10
 
 
 def _welch_p(a: list[float], b: list[float]) -> float:

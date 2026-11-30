@@ -11,6 +11,12 @@ Stages:
 
 from __future__ import annotations
 
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
 import argparse
 import json
 import os
@@ -18,21 +24,21 @@ from typing import Any
 
 import numpy as np
 
-from config import Config
-from experiments import (
+from simhash_csd.config import Config
+from simhash_csd.trainer import (
     prepare_teacher_cache,
     run_privacy_audit_cli,
     train_student,
     train_teacher_model,
 )
-from plot_csd_pp import (
+from simhash_csd.plotting import (
     plot_component_ablation,
     plot_cross_architecture,
     plot_main_benchmark,
     plot_pareto_frontier,
     plot_privacy_and_jl_audit,
 )
-from utils import format_bytes
+from simhash_csd.utils import format_bytes
 
 
 def _history_path(results_dir: str, tag: str, student: str, seed: int, epochs: int) -> str:
