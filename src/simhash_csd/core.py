@@ -631,23 +631,24 @@ class CRDLoss(nn.Module):
         return -(log_d1 + log_d0).mean(), Z
 
     def forward(self, f_s: torch.Tensor, f_t: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
-        B = f_s.size(0)
         device = f_s.device
         q_s = F.normalize(self.embed_s(f_s), p=2, dim=1)
         q_t = F.normalize(self.embed_t(f_t), p=2, dim=1)
 
-        # Sample K negative indices per sample (vectorized on device)
-        neg_idx = torch.randint(0, self.n_data, (B, self.nce_k), device=device)
-        all_idx = torch.cat([idx.unsqueeze(1), neg_idx], dim=1)  # (B, 1 + K)
+        # Exact per-sample positive logits + K uniform negative samples via fast GEMM
+        pos_t = self.memory_t[idx]
+        pos_s = self.memory_s[idx]
+        pos_out_s = (q_s * pos_t).sum(dim=1, keepdim=True) / self.nce_t
+        pos_out_t = (q_t * pos_s).sum(dim=1, keepdim=True) / self.nce_t
 
-        # Student query vs Teacher memory bank & Teacher query vs Student memory bank
-        # Memory lookup via flat index for speed on MPS/CUDA
-        flat_idx = all_idx.reshape(-1)
-        wt = self.memory_t[flat_idx].view(B, 1 + self.nce_k, -1)
-        ws = self.memory_s[flat_idx].view(B, 1 + self.nce_k, -1)
+        neg_idx = torch.randint(0, self.n_data, (self.nce_k,), device=device)
+        neg_t = self.memory_t[neg_idx]  # (K, feat_dim)
+        neg_s = self.memory_s[neg_idx]  # (K, feat_dim)
+        neg_out_s = (q_s @ neg_t.T) / self.nce_t
+        neg_out_t = (q_t @ neg_s.T) / self.nce_t
 
-        out_s = torch.bmm(wt, q_s.unsqueeze(2)).squeeze(2) / self.nce_t
-        out_t = torch.bmm(ws, q_t.unsqueeze(2)).squeeze(2) / self.nce_t
+        out_s = torch.cat([pos_out_s, neg_out_s], dim=1)
+        out_t = torch.cat([pos_out_t, neg_out_t], dim=1)
 
         loss_s, new_Zs = self._nce_loss(out_s, self.Z_s)
         loss_t, new_Zt = self._nce_loss(out_t, self.Z_t)

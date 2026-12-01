@@ -43,8 +43,9 @@ def _clean_label(tag: str, default: str) -> str:
         "baseline": "Student-only (CE) †",
         "csd_v41_class": "Direct-RP (pointwise)",
         "rkd_online": "Online RKD (Park 2019)",
-        "dist_online": "Online DIST (Huang 2022)",
-        "dkd_online": "Online DKD (Zhao 2022)",
+        "crd_online": "Online CRD (Tian 2020)",
+        "dist_online_t2": "Online DIST (Huang 2022)",
+        "dkd_online_b2": "Online DKD (Zhao 2022)",
         "sp_online": "Online SP (Oracle) †",
         "kd_online": "Online KD (Hinton) †",
         "fitnet_online": "Online FitNet",
@@ -310,19 +311,20 @@ def main() -> None:
     os.makedirs(PAPER_DIR, exist_ok=True)
     teacher_acc = _load("teacher_resnet56_s42_history.json")["best_acc"]
 
-    # Combine main + nextgen + extra modern baselines + 5-seed TOST headline rows
+    # Combine main + nextgen + extra/calibrated modern baselines + 5-seed TOST headline rows
     main_raw = _load("summary_main_e200.json")
     next_raw = _load("summary_nextgen_e200.json")
     extra_raw = _load("summary_table1_extra_baselines_e200.json")
+    calib_raw = _load("summary_table1_calibrated_e200.json")["online_baselines_3seed"]
     seeds5_raw = _load("summary_table1_5seed_tost_e200.json")["rows"]
-    all_by_tag = {r["tag"]: dict(r) for r in (main_raw + next_raw + extra_raw + seeds5_raw)}
+    all_by_tag = {r["tag"]: dict(r) for r in (main_raw + next_raw + extra_raw + calib_raw + seeds5_raw)}
     for t, r in all_by_tag.items():
         r["label"] = _clean_label(t, r["label"])
 
     order = [
         "baseline", "label_smooth", "csd_v41_class", "offline_sparse_kd",
         "simhash_r64", "simhash_r128", "simhash_hybrid", "simhash_dkd",
-        "rkd_online", "dist_online", "dkd_online", "sp_online", "kd_online", "fitnet_online",
+        "rkd_online", "crd_online", "sp_online", "kd_online", "dkd_online_b2", "fitnet_online", "dist_online_t2",
     ]
     main_rows = [all_by_tag[t] for t in order if t in all_by_tag]
 
@@ -336,11 +338,12 @@ def main() -> None:
         ("simhash_r64", "SimHash-CSD r=64\n(390.6 KB, 70.55%)", (0, 14), "center", False),
         ("simhash_r128", "SimHash-CSD r=128\n(781.3 KB, 70.19%)", (0, 14), "center", False),
         ("offline_sparse_kd", "Offline Sparse-12\n(1.34 MB, 70.00%)", (10, -8), "left", False),
-        ("fitnet_online", "Online FitNet (71.03%)", (-14, 0), "right", True),
-        ("sp_online", "Online SP & KD (70.56%)", (-16, 22), "right", True),
-        ("dkd_online", "Online DKD (70.50%)", (-16, -2), "right", True),
-        ("dist_online", "Online DIST (70.37%)", (-16, -22), "right", True),
-        ("rkd_online", "Online RKD (69.33%)", (-14, 0), "right", True),
+        ("dist_online_t2", "Online DIST (71.39%)", (-16, 4), "right", True),
+        ("fitnet_online", "Online FitNet (71.03%)", (-16, 10), "right", True),
+        ("dkd_online_b2", "Online DKD (70.91%)", (-16, -6), "right", True),
+        ("sp_online", "Online SP & KD (70.56%)", (-16, -2), "right", True),
+        ("crd_online", "Online CRD (70.11%)", (-16, -2), "right", True),
+        ("rkd_online", "Online RKD (69.33%)", (-16, 0), "right", True),
     ]
     pareto_pts = []
     for tag, lbl, off, ha, arrow in pareto_specs:

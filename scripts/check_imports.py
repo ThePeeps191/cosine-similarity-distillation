@@ -26,6 +26,7 @@ MODULES = [
     "simhash_csd.plotting",
     "scripts.run_cifar_benchmarks",
     "scripts.run_crd_protocol",
+    "scripts.run_table1_upgrades",
     "scripts.run_nlp_bge_bench",
     "scripts.run_stl10_bench",
     "scripts.run_vit_and_ensemble",

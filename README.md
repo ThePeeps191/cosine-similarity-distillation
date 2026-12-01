@@ -12,7 +12,7 @@
 
 | Benchmark | Student-only | Online KD / DIST | Online SP / DKD / RKD | **SimHash-CSD (Ours, 1-bit)** | Storage Compression | Speedup |
 |---|---|---|---|---|---|---|
-| **CIFAR-100 (5 seeds)** (`ResNet-56 -> ResNet-20`, 200 ep) | 69.04 ± 0.46% | 70.56 ± 0.29% *(KD)* / 70.37% *(DIST)* | 70.56% *(SP)* / 70.50% *(DKD)* / 69.33% *(RKD)* | **70.55 ± 0.23%** *(TOST equiv. to SP `p=0.0051` & KD `p=0.0100`)* | **390.6 KB** (**8.6×** smaller) | **1.84–2.07×** |
+| **CIFAR-100 (5 seeds)** (`ResNet-56 -> ResNet-20`, 200 ep) | 69.04 ± 0.46% | 70.56% *(KD)* / 70.91% *(DKD)* / 71.39% *(DIST)* | 70.56% *(SP)* / 70.11% *(CRD)* / 69.33% *(RKD)* | **70.55 ± 0.23%** *(TOST equiv. to SP `p=0.0051` & KD `p=0.0100`; beats CRD `+0.43pp`, `p=0.012`)* | **390.6 KB** (**8.6×** smaller) | **1.84–2.29×** |
 | **Headless NLP (5 seeds)** (`335M BGE-large [1.25 GB] -> 11.2M BERT-mini`) | 54.46 *(STS-B ρ)* | 61.03 *(Proj-MSE)* / 64.15 *(Cos-MSE)* | 68.63 *(Online SP)* / 68.99 *(FP32 Oracle)* | **68.90 ± 1.01** *(99.4% of FP32 gain; +1.82 vs INT8, paired `p=0.023`)* | **1.53 MB** (**838×** vs teacher; **128×** vs FP32) | **6.63×** (`>1 GB` mem saved) |
 | **Cross-Arch 1** (`ResNet-56 [C=64] -> VGG-8 [C=512]`, 100 ep) | 70.95 ± 0.13% | 74.18 ± 0.30% *(KD)* | - | **73.29 ± 0.08%** *(+2.34pp, surpasses teacher)* | **781.3 KB** (**4.3×** smaller) | **1.70×** |
 | **Cross-Arch 2** (`ResNet-32x4 [28.4 MB] -> MobileNetV2`, 100 ep) | 71.15 ± 0.30% | 72.74% *(KD)* / 72.39% *(DIST)* | - | **72.39 ± 0.29%** *(+1.24pp, matches DIST)* | **390.6 KB** (**74.5×** smaller) | **2.28×** |
@@ -23,7 +23,7 @@
 ### Core Findings
 - **Uniform Non-Asymptotic Bit-Budget Dominance (Theorem 1):** For any `b`-bit continuous orthogonal sketch (`b >= 3`), the exact non-asymptotic pairwise MSE of 1-bit SimHash is strictly lower than that of noiseless `b`-bit continuous projection uniformly across all pairs of unit vectors whenever `B <= [b - (pi^2/4)(1 + 2/C_T)] C_T`. Empirically, 1-bit SimHash outperforms iso-storage INT8 sketches across both vision (`+1.62pp` over 3 seeds on CIFAR-100, `p = 0.0073`, at 20% less storage) and language (`+1.82` STS-B Spearman across 5 matched seeds on 1024-d `BGE-large` embeddings, paired `p = 0.023`).
 - **Cross-Modal Headless Foundation-Model Distillation:** On 335M `BAAI/bge-large-en-v1.5` (`1.25 GB`, `C_T=1024`, zero classification head) distilled into 11.2M `BERT-mini` (`C_S=256`), `1.53 MB` of 1-bit sketches recovers **99.4%** of the `195.3 MB` FP32 oracle's gain (`54.46 -> 68.90 ± 1.01` STS-B Spearman), matches live Online `BGE-large` Relational SP (`68.63 ± 0.53`) at **6.63× faster epoch speed** and **>1 GB lower memory**, and beats learned-projector sentence-encoder MSE baselines (`61.03` / `64.15`) by **+4.74 to +7.87 Spearman** (`p < 1e-4`).
-- **Formal 5-Seed Statistical Equivalence to Online SP & Online KD:** Across 5 seeds (`42, 123, 456, 789, 1024`), `r=64` SimHash-CSD (`70.55 ± 0.23%`, `+1.51pp` over baseline, `p = 0.0006`) passes Two One-Sided Tests (TOST, pre-specified margin `±0.50pp`) for equivalence to both full-precision Online SP (`70.56 ± 0.23%`, 95% CI `[-0.35, +0.33]pp`, **TOST `p = 0.0051`**, `2.07×` faster) and Online Hinton KD (`70.56 ± 0.29%`, 95% CI `[-0.40, +0.38]pp`, **TOST `p = 0.0100`**, `1.84×` faster).
+- **Formal 5-Seed Statistical Equivalence to Online SP & Online KD:** Across 5 seeds (`42, 123, 456, 789, 1024`), `r=64` SimHash-CSD (`70.55 ± 0.23%`, `+1.51pp` over baseline, `p = 0.0006`) passes Two One-Sided Tests (TOST, pre-specified margin `±0.50pp`) for equivalence to both full-precision Online SP (`70.56 ± 0.23%`, 95% CI `[-0.35, +0.33]pp`, **TOST `p = 0.0051`**, `2.07×` faster) and Online Hinton KD (`70.56 ± 0.29%`, 95% CI `[-0.40, +0.38]pp`, **TOST `p = 0.0100`**, `1.84×` faster), while outperforming Online RKD (`69.33%`, `+1.22pp`) and Online CRD (`70.11%`, `+0.43pp`, `p = 0.012`, `2.29×` faster).
 - **Architecture-Agnostic & Logit-Free:** Requires zero learnable projectors (`0` extra params) and handles arbitrary channel mismatches (`C=64 -> C=512`, `C=256 -> C=64`, `C=768 -> C=64`, `C=1024 -> C=256`).
 - **Quantitative Feature-Inversion & Embedding-Collapse Audits:** Benchmarks both closed-form Ridge and non-linear 2-layer MLP attackers across 18 `(r, quantization)` configurations, and reports measured `NC1` collapse metrics (`Tr(Sigma_W)/Tr(Sigma_B)`) on zero-shot vs. task-adapted ViT-B/16.
 
@@ -112,7 +112,8 @@ cosine-similarity-distillation/
 │       └── utils.py                     # Multi-backend seeding, memory cleanup, exact byte accounting
 ├── scripts/
 │   ├── run_cifar_benchmarks.py          # Resumable multi-stage CIFAR-100 benchmark orchestrator
-│   ├── run_crd_protocol.py              # Standard CRD-protocol benchmark (240 ep, BS=64, lr=0.05 step decay)
+│   ├── run_crd_protocol.py              # Standard CRD-protocol pilot benchmark (240 ep, BS=64, lr=0.05 step decay)
+│   ├── run_table1_upgrades.py           # Calibrated Table 1 Online DKD (beta=2), DIST (T^2), CRD (K=16k) & SimHash-Corr
 │   ├── run_nlp_bge_bench.py             # Headless NLP distillation: 335M BGE-large (1.25 GB) -> 11.2M BERT-mini
 │   ├── run_stl10_bench.py               # STL-10 (64x64) benchmark and CIFAR-100 -> STL-10 transfer probing
 │   ├── run_vit_and_ensemble.py          # Headless ViT-B/16 diagnostic, multi-teacher ensembles, MPS profiler
