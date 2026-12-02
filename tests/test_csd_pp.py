@@ -207,3 +207,109 @@ def test_crd_loss_and_dist_t2_scaling():
     l_raw = dist_loss_fn(s_log, t_log, T=4.0, beta=2.0, gamma=2.0, scale_by_t2=False)
     assert torch.allclose(l_t2, l_raw * 16.0, atol=1e-5)
 
+
+def test_zero_byte_prototype_dist_loss():
+    from simhash_csd.core import build_zero_byte_sketch_prototypes, simhash_prototype_dist_loss
+
+    torch.manual_seed(16)
+    sketches = torch.sign(torch.randn(200, 64))
+    sketches[sketches == 0] = 1.0
+    labels = torch.arange(200) % 10
+    t_protos = build_zero_byte_sketch_prototypes(sketches, labels, num_classes=10)
+    assert t_protos.shape == (10, 64)
+    assert torch.allclose(t_protos.norm(dim=1), torch.ones(10), atol=1e-5)
+
+    s_feat = F.normalize(torch.randn(16, 32), dim=1).requires_grad_(True)
+    s_w = torch.randn(10, 32, requires_grad=True)
+    loss_cls = simhash_prototype_dist_loss(s_feat, s_w, sketches[:16], t_protos)
+    loss_cls.backward()
+    assert s_feat.grad is not None and s_w.grad is not None and torch.isfinite(loss_cls)
+
+    s_log = torch.randn(16, 10, requires_grad=True)
+    loss_log = simhash_prototype_dist_loss(
+        s_feat.detach(), s_w.detach(), sketches[:16], t_protos,
+        s_logits=s_log, labels=labels[:16], tau_p=0.20,
+        kl_weight=0.0, dist_weight=16.0, gram_weight=0.0,
+        dkd_alpha=1.0, dkd_beta=2.0,
+    )
+    loss_log.backward()
+    assert s_log.grad is not None and torch.isfinite(loss_log)
+
+
+def test_itq_knn_denoising_and_rel_head():
+    from simhash_csd.core import ResidualRelHead, denoise_1bit_sketches, make_itq_matrix
+
+    torch.manual_seed(17)
+    # Anisotropic low-rank features (3 clusters in R^32)
+    centers = F.normalize(torch.randn(5, 32), dim=1)
+    y = torch.arange(300) % 5
+    u = F.normalize(centers[y] + 0.25 * torch.randn(300, 32), dim=1)
+
+    for r in (16, 32, 48):
+        R_itq = make_itq_matrix(u, r=r, seed=42, n_iter=10)
+        assert R_itq.shape == (32, r)
+        assert torch.allclose(R_itq.norm(dim=0), torch.ones(r), atol=1e-4)
+        if r <= 32:
+            gram = R_itq.T @ R_itq
+            assert torch.allclose(gram, torch.eye(r), atol=1e-4)
+
+    R = make_itq_matrix(u, r=32, seed=42, n_iter=10)
+    B_bin = torch.where(u @ R >= 0, 1.0, -1.0)
+    train_idx = torch.arange(250)
+    B_den = denoise_1bit_sketches(B_bin, k=16, tau=0.10, chunk_size=64, train_indices=train_idx)
+    assert B_den.shape == B_bin.shape
+    assert torch.allclose(B_den.norm(dim=1), torch.ones(300), atol=1e-5)
+
+    head = ResidualRelHead(64)
+    x = F.normalize(torch.randn(16, 64), dim=1).requires_grad_(True)
+    y_out = head(x)
+    assert torch.allclose(y_out, x, atol=1e-5)  # zero-init starts at exact identity
+    y_out.pow(2).sum().backward()
+    assert x.grad is not None and head.fc2.weight.grad is not None
+
+
+def test_bussgang_projector_and_losses():
+    from simhash_csd.core import BussgangProjector, bussgang_1bit_loss
+
+    torch.manual_seed(18)
+    for in_dim, out_dim in ((64, 64), (64, 128), (512, 64)):
+        proj = BussgangProjector(in_dim, out_dim)
+        assert proj.orth_penalty().item() < 1e-10
+        x = F.normalize(torch.randn(16, in_dim), dim=1).requires_grad_(True)
+        b = torch.sign(torch.randn(16, out_dim))
+        b[b == 0] = 1.0
+        for mode in ("orth_cos", "orth_mse", "linear_mse", "linear_cos", "orth_bce"):
+            x.grad = None
+            proj.zero_grad()
+            loss = bussgang_1bit_loss(proj, x, b, mode=mode, orth_weight=1.0)
+            loss.backward()
+            assert torch.isfinite(loss) and x.grad is not None and proj.linear.weight.grad is not None
+
+
+def test_pca_rand_orth_energy_and_bussgang_alpha():
+    from simhash_csd.core import BussgangProjector, bussgang_1bit_loss, make_pca_rand_orth_matrix
+
+    torch.manual_seed(19)
+    # Create low-rank features in R^64 (energy concentrated in top-8 dims)
+    base = torch.randn(400, 8)
+    basis, _ = torch.linalg.qr(torch.randn(64, 8))
+    u = F.normalize(base @ basis.T + 0.05 * torch.randn(400, 64), dim=1)
+
+    R_sub, eta_sub = make_pca_rand_orth_matrix(u, r=16, seed=42)
+    assert R_sub.shape == (64, 16)
+    assert torch.allclose(R_sub.T @ R_sub, torch.eye(16), atol=1e-4)
+    assert eta_sub > 0.90  # captures almost all low-rank energy vs 16/64=0.25 random
+
+    R_full, eta_full = make_pca_rand_orth_matrix(u, r=64, seed=42)
+    assert R_full.shape == (64, 64) and abs(eta_full - 1.0) < 1e-6
+
+    proj = BussgangProjector(32, 16)
+    x = F.normalize(torch.randn(16, 32), dim=1).requires_grad_(True)
+    b = torch.where(u[:16] @ R_sub >= 0, 1.0, -1.0)
+    loss = bussgang_1bit_loss(proj, x, b, mode="orth_mse", bussgang_alpha=(2.0 / 3.14159265 * eta_sub) ** 0.5)
+    loss.backward()
+    assert torch.isfinite(loss) and x.grad is not None
+
+
+
+

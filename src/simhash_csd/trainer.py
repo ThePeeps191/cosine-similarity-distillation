@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 from typing import Any
@@ -40,22 +41,28 @@ from torch.optim.lr_scheduler import CosineAnnealingLR, MultiStepLR
 
 from simhash_csd.config import Config
 from simhash_csd.core import (
+    BussgangProjector,
     CRDLoss,
     ProjectorHead,
+    ResidualRelHead,
     SimHashRelationalQueue,
     audit_privacy_inversion,
     build_csd_artifacts,
+    build_zero_byte_sketch_prototypes,
+    bussgang_1bit_loss,
     center_and_normalize,
     compute_pack_bytes,
     csd_anchor_semantic_loss,
     csd_jl_relational_loss,
     csd_projected_cosine_loss,
+    denoise_1bit_sketches,
     dequantize_fingerprints,
     dist_loss_fn,
     dkd_loss_fn,
     extract_teacher_features,
     make_random_matrix,
     rkd_loss_fn,
+    simhash_prototype_dist_loss,
     unpack_sparse_topk,
 )
 from simhash_csd.data import get_fast_cifar100_loaders
@@ -297,6 +304,27 @@ def train_student(
     rel_corr_weight: float = 0.0,
     rel_snr_weight: bool = False,
     lsh_batch_bits: int = 0,
+    proto_mode: str = "none",  # "none", "ema", "classifier", "logits"
+    lam_proto: float = 0.0,
+    tau_proto: float = 0.20,
+    proto_t_temp: float = 4.0,
+    proto_kl_weight: float = 0.0,
+    proto_dist_weight: float = 16.0,
+    proto_gram_weight: float = 0.0,
+    proto_dkd_alpha: float = 0.0,
+    proto_dkd_beta: float = 0.0,
+    use_itq: bool = False,
+    use_pca_rand_orth: bool = False,
+    denoise_knn: int = 0,
+    denoise_tau: float = 0.10,
+    use_rel_head: bool = False,
+    bussgang_mode: str = "none",  # "none", "orth_cos", "orth_mse", "linear_mse", "linear_cos", "orth_bce"
+    lam_bussgang: float = 0.0,
+    bussgang_orth_weight: float = 1.0,
+    bussgang_unnorm: bool = False,
+    bussgang_auto_alpha: bool = False,
+    bussgang_multi_layer: bool = False,
+    bussgang_exact_orth: bool = False,
     gram_weight: float = 0.5,
     l2_weight: float = 0.2,
     tau_rel: float = 0.15,
@@ -325,8 +353,8 @@ def train_student(
 
     needs_index = method in (
         "csd_v41_sample", "csd_rel", "csd_pp", "csd_sample_proj",
-        "csd_anchor_sample", "offline_sparse_kd", "csd_hybrid", "csd_dkd_hybrid",
-        "crd_online",
+        "csd_anchor_sample", "offline_sparse_kd", "offline_dist_oracle",
+        "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
     if val_fraction > 0.0:
         train_loader, eval_loader, test_loader = get_fast_cifar100_loaders(
@@ -373,6 +401,11 @@ def train_student(
     artifacts: dict[str, Any] | None = None
     proj_l3: nn.Module | None = None
     proj_l2: nn.Module | None = None
+    rel_head_l3: nn.Module | None = None
+    bussgang_proj_l3: BussgangProjector | None = None
+    bussgang_proj_l2: BussgangProjector | None = None
+    bussgang_alpha_l3: float | None = None
+    bussgang_alpha_l2: float | None = None
     R3_shared: torch.Tensor | None = None
     R2_shared: torch.Tensor | None = None
     fp_l3_table: torch.Tensor | None = None
@@ -381,9 +414,10 @@ def train_student(
     anchor_profile_table: torch.Tensor | None = None
     offline_logits_table: torch.Tensor | None = None
     is_1bit = (quant == "1bit")
+    rel_is_1bit = is_1bit
 
     offline_methods = {
-        "offline_class_kd", "offline_sparse_kd",
+        "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
         "csd_v41_class", "csd_v41_sample",
         "csd_proto_random", "csd_proto", "csd_rel",
         "csd_sample_proj", "csd_anchor_sample", "csd_pp",
@@ -439,7 +473,8 @@ def train_student(
             artifacts = build_csd_artifacts(
                 teacher_data, num_classes=config.num_classes,
                 r=r, quant=quant, orthogonal=orthogonal, seed=seed,
-                top_m=top_m, center=center,
+                top_m=top_m, center=center, use_itq=use_itq,
+                use_pca_rand_orth=use_pca_rand_orth,
             )
 
             if method == "offline_class_kd":
@@ -449,6 +484,10 @@ def train_student(
             elif method == "offline_sparse_kd":
                 offline_logits_table = unpack_sparse_topk(artifacts["offline_sparse_logits"], device=device)
                 storage_bytes = artifacts["storage_bytes"]["offline_sparse_logits"]
+
+            elif method == "offline_dist_oracle":
+                offline_logits_table = teacher_data["logits"].float().to(device)
+                storage_bytes = compute_pack_bytes(teacher_data["logits"].float())
 
             elif method == "csd_proto":
                 ca = artifacts["class_artifacts"]
@@ -481,6 +520,19 @@ def train_student(
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_multi"]
                 else:
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_l3"]
+                if use_rel_head:
+                    rel_head_l3 = ResidualRelHead(s_l3_dim).to(device)
+                    extra_modules.append(rel_head_l3)
+                if bussgang_mode != "none" and lam_bussgang > 0.0:
+                    bussgang_proj_l3 = BussgangProjector(s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
+                    extra_modules.append(bussgang_proj_l3)
+                    if bussgang_auto_alpha:
+                        bussgang_alpha_l3 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l3", 1.0)))
+                    if bussgang_multi_layer and use_multi_layer and fp_l2_table is not None:
+                        bussgang_proj_l2 = BussgangProjector(s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
+                        extra_modules.append(bussgang_proj_l2)
+                        if bussgang_auto_alpha:
+                            bussgang_alpha_l2 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l2", 1.0)))
 
             elif method == "csd_sample_proj":
                 sja = artifacts["sample_jl_artifacts"]
@@ -552,6 +604,31 @@ def train_student(
     if queue_size > 0 and fp_l3_table is not None:
         rel_queue_l3 = SimHashRelationalQueue(queue_size, s_l3_dim, fp_l3_table.shape[1], device=device)
 
+    # Optional zero-byte global prototype sketches computed directly from raw 1-bit sketch table
+    t_proto_sketches: torch.Tensor | None = None
+    ema_s_centroids: torch.Tensor | None = None
+    ema_s_seen: torch.Tensor | None = None
+    if method == "csd_rel" and proto_mode != "none" and lam_proto > 0.0 and fp_l3_table is not None:
+        t_proto_sketches = build_zero_byte_sketch_prototypes(
+            fp_l3_table[train_loader.original_indices], train_loader.labels, config.num_classes,
+        )
+        if proto_mode == "ema":
+            ema_s_centroids = torch.zeros(config.num_classes, s_l3_dim, device=device)
+            ema_s_seen = torch.zeros(config.num_classes, dtype=torch.bool, device=device)
+
+    # Optional zero-byte unsupervised Hamming k-NN sketch denoising (computed once at startup)
+    if method == "csd_rel" and denoise_knn > 0 and is_1bit and fp_l3_table is not None:
+        fp_l3_table = denoise_1bit_sketches(
+            fp_l3_table, k=denoise_knn, tau=denoise_tau,
+            train_indices=train_loader.original_indices,
+        )
+        if fp_l2_table is not None:
+            fp_l2_table = denoise_1bit_sketches(
+                fp_l2_table, k=denoise_knn, tau=denoise_tau,
+                train_indices=train_loader.original_indices,
+            )
+        rel_is_1bit = False
+
     history: dict[str, Any] = {
         "method": method, "tag": tag or method,
         "student_arch": student_arch, "teacher_arch": teacher_arch,
@@ -596,7 +673,7 @@ def train_student(
                 device.type, dtype=config.amp_dtype,
                 enabled=config.use_amp and device.type in ("cuda", "mps"),
             ):
-                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd"):
+                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle"):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -761,6 +838,13 @@ def train_student(
                 ) * (kd_temp * kd_temp)
                 loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
 
+            elif method == "offline_dist_oracle":
+                assert offline_logits_table is not None and idx is not None
+                t_logits = offline_logits_table[idx]
+                ce = F.cross_entropy(logits_f, y)
+                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0, scale_by_t2=dist_scale_t2)
+                loss = ce + dist
+
             elif method in ("csd_v41_class", "csd_v41_sample"):
                 assert f_l3_f is not None and R3_shared is not None and fp_l3_table is not None
                 ce = F.cross_entropy(logits_f, y)
@@ -811,23 +895,90 @@ def train_student(
                 assert f_l3_f is not None and fp_l3_table is not None and idx is not None
                 ce = F.cross_entropy(logits_f, y)
                 s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None) if center else F.normalize(f_l3_f, p=2, dim=1)
-                sq, tq = rel_queue_l3.get() if (rel_queue_l3 is not None and epoch > 5) else (None, None)
-                l_rel = csd_jl_relational_loss(
-                    s3_norm, fp_l3_table[idx], is_1bit=is_1bit, tau=tau_rel,
-                    kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
-                    corr_weight=rel_corr_weight, snr_weight=rel_snr_weight,
-                    s_queue=sq, t_queue=tq,
-                )
-                if rel_queue_l3 is not None:
-                    rel_queue_l3.enqueue(s3_norm, fp_l3_table[idx])
-                if use_multi_layer and f_l2_f is not None and fp_l2_table is not None:
-                    s2_norm = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
-                    l_rel2 = csd_jl_relational_loss(
-                        s2_norm, fp_l2_table[idx], is_1bit=is_1bit, tau=tau_rel,
+                s3_rel = rel_head_l3(s3_norm) if rel_head_l3 is not None else s3_norm
+                loss = ce
+                if lam_rel > 0.0:
+                    sq, tq = rel_queue_l3.get() if (rel_queue_l3 is not None and epoch > 5) else (None, None)
+                    l_rel = csd_jl_relational_loss(
+                        s3_rel, fp_l3_table[idx], is_1bit=rel_is_1bit, tau=tau_rel,
                         kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
+                        corr_weight=rel_corr_weight, snr_weight=rel_snr_weight,
+                        s_queue=sq, t_queue=tq,
                     )
-                    l_rel = l_rel + l2_weight * l_rel2
-                loss = ce + (warm_scale * lam_rel) * l_rel
+                    if rel_queue_l3 is not None:
+                        rel_queue_l3.enqueue(s3_rel, fp_l3_table[idx])
+                    if use_multi_layer and f_l2_f is not None and fp_l2_table is not None:
+                        s2_norm = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
+                        l_rel2 = csd_jl_relational_loss(
+                            s2_norm, fp_l2_table[idx], is_1bit=rel_is_1bit, tau=tau_rel,
+                            kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
+                        )
+                        l_rel = l_rel + l2_weight * l_rel2
+                    loss = loss + (warm_scale * lam_rel) * l_rel
+
+                if bussgang_proj_l3 is not None and lam_bussgang > 0.0:
+                    s_bg = (f_l3_f - ema_mean_l3) if (bussgang_unnorm and center) else (f_l3_f if bussgang_unnorm else s3_norm)
+                    l_bg = bussgang_1bit_loss(
+                        bussgang_proj_l3, s_bg, fp_l3_table[idx],
+                        mode=bussgang_mode, orth_weight=bussgang_orth_weight,
+                        bussgang_alpha=bussgang_alpha_l3,
+                    )
+                    if bussgang_proj_l2 is not None and f_l2_f is not None and fp_l2_table is not None:
+                        s2_norm_bg = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
+                        l_bg2 = bussgang_1bit_loss(
+                            bussgang_proj_l2, s2_norm_bg, fp_l2_table[idx],
+                            mode=bussgang_mode, orth_weight=bussgang_orth_weight,
+                            bussgang_alpha=bussgang_alpha_l2,
+                        )
+                        l_bg = l_bg + l2_weight * l_bg2
+                    loss = loss + (warm_scale * lam_bussgang) * l_bg
+
+                if t_proto_sketches is not None and lam_proto > 0.0:
+                    if proto_mode == "ema" and ema_s_centroids is not None and ema_s_seen is not None:
+                        with torch.no_grad():
+                            # Fully vectorized class centroid update (zero per-class GPU sync)
+                            c_sum = torch.zeros_like(ema_s_centroids)
+                            c_cnt = torch.zeros(config.num_classes, device=device, dtype=torch.float32)
+                            c_sum.index_add_(0, y, s3_norm.detach())
+                            c_cnt.index_add_(0, y, torch.ones(y.size(0), device=device, dtype=torch.float32))
+                            present = c_cnt > 0
+                            c_mean = c_sum / c_cnt.clamp(min=1.0).unsqueeze(1)
+                            first_seen = present & (~ema_s_seen)
+                            upd_seen = present & ema_s_seen
+                            ema_s_centroids = torch.where(first_seen.unsqueeze(1), c_mean, ema_s_centroids)
+                            ema_s_centroids = torch.where(
+                                upd_seen.unsqueeze(1),
+                                0.9 * ema_s_centroids + 0.1 * c_mean,
+                                ema_s_centroids,
+                            )
+                            ema_s_seen = ema_s_seen | present
+                        if epoch > 2:
+                            l_proto = simhash_prototype_dist_loss(
+                                s3_norm, ema_s_centroids, fp_l3_table[idx], t_proto_sketches,
+                                s_logits=None, labels=y, tau_p=tau_proto, t_temp=proto_t_temp,
+                                kl_weight=proto_kl_weight, dist_weight=proto_dist_weight,
+                                gram_weight=0.0,
+                            )
+                            loss = loss + (warm_scale * lam_proto) * l_proto
+                    elif proto_mode == "classifier":
+                        w_s = _get_classifier_weight(raw_student).float()
+                        l_proto = simhash_prototype_dist_loss(
+                            s3_norm, w_s, fp_l3_table[idx], t_proto_sketches,
+                            s_logits=None, labels=y, tau_p=tau_proto, t_temp=proto_t_temp,
+                            kl_weight=proto_kl_weight, dist_weight=proto_dist_weight,
+                            gram_weight=proto_gram_weight,
+                        )
+                        loss = loss + (warm_scale * lam_proto) * l_proto
+                    elif proto_mode == "logits":
+                        w_s = _get_classifier_weight(raw_student).float() if proto_gram_weight > 0.0 else None
+                        l_proto = simhash_prototype_dist_loss(
+                            s3_norm, w_s, fp_l3_table[idx], t_proto_sketches,
+                            s_logits=logits_f, labels=y, tau_p=tau_proto, t_temp=proto_t_temp,
+                            kl_weight=proto_kl_weight, dist_weight=proto_dist_weight,
+                            gram_weight=proto_gram_weight,
+                            dkd_alpha=proto_dkd_alpha, dkd_beta=proto_dkd_beta,
+                        )
+                        loss = loss + (warm_scale * lam_proto) * l_proto
 
             elif method == "csd_sample_proj":
                 assert f_l3_f is not None and fp_l3_table is not None and idx is not None
