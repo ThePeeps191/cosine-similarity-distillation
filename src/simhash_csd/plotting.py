@@ -121,6 +121,7 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
         "baseline": "#7f7f7f",
         "online": "#ff7f0e",
         "offline_baseline": "#9467bd",
+        "oracle": "#2ca02c",
         "csd_old": "#d62728",
         "csd_new": "#1f77b4",
     }
@@ -156,9 +157,11 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
         Patch(facecolor=cat_colors["csd_old"], label="Direct-RP (Pointwise)"),
         Patch(facecolor=cat_colors["csd_new"], label="SimHash-CSD (Ours)"),
     ]
+    if any(c == "oracle" for c in cats):
+        handles.append(Patch(facecolor=cat_colors["oracle"], label="FP32-Dual Oracle"))
     if teacher_acc is not None:
         handles.append(plt.Line2D([0], [0], color="#2ca02c", linestyle="--", lw=1.5, label=f"Teacher ({teacher_acc:.2f}%)"))
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.125), ncol=3, fontsize=8.2, frameon=True)
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.135), ncol=3, fontsize=8.0, frameon=True)
 
     plt.tight_layout()
     _save_fig(out_path)
@@ -172,6 +175,7 @@ def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_a
     cat_style = {
         "online": ("#ff7f0e", "D", 95, "Online Teacher KD (3.29 MB)"),
         "offline_baseline": ("#9467bd", "s", 80, "Offline Sparse Logit KD"),
+        "oracle": ("#2ca02c", "*", 175, "FP32-Dual Oracle (12.2 MB)"),
         "csd_old": ("#d62728", "X", 100, "Direct-RP (Pointwise Baseline)"),
         "csd_new": ("#1f77b4", "o", 105, "SimHash-CSD (Ours, 1-bit)"),
     }
@@ -214,7 +218,7 @@ def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_a
     ax.set_xlabel("Transferred Teacher Artifact Storage (KB, log scale)")
     ax.set_ylabel("CIFAR-100 Top-1 Accuracy (%)")
     ax.set_title("Accuracy vs. Transfer Storage Pareto Frontier (ResNet-56 → ResNet-20, 3–5 Seeds)")
-    ax.legend(loc="lower center", bbox_to_anchor=(0.45, 0.03), fontsize=8.2)
+    ax.legend(loc="lower left", bbox_to_anchor=(0.02, 0.14), fontsize=8.0)
 
     plt.tight_layout()
     _save_fig(out_path)

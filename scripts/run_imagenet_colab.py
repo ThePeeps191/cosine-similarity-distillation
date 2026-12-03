@@ -304,7 +304,8 @@ def train_imagenet_student(
                 l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=0.15, kl_weight=1.0, mse_weight=1.0)
                 loss = ce + warm * lam_rel * l_rel
                 if bg_proj is not None and lam_bg > 0.0:
-                    l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_mse", orth_weight=1.0, bussgang_alpha=alpha_bg)
+                    # Scale-free Stiefel cosine (strict 5k-val winner; avoids r < C_S norm mismatch!)
+                    l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_cos", orth_weight=1.0)
                     loss = loss + warm * lam_bg * l_bg
 
             loss.backward()
