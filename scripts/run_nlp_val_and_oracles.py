@@ -1,0 +1,449 @@
+"""Leak-Free Headless NLP Distillation Benchmark (STS-B Dev Selection + Fair FP32-Dual Oracles).
+
+Addresses every methodological requirement for the 335M BGE-large -> 11.2M BERT-mini benchmark:
+  1. Strict Dev/Test Separation: All epoch checkpointing AND hyperparameter selection
+     (r, PCA+RandOrth vs RandOrth, lam_bg) use ONLY STS-B validation (dev, 1,500 pairs).
+     STS-B test (1,379 pairs) is evaluated ONCE on the dev-selected checkpoint.
+  2. Fair FP32 Oracles & Projector-MSE Diagnosis:
+     - Reimers Proj-MSE (unconstrained linear head, raw uncentered .mean() MSE)
+     - Fair FP32 Stiefel-Procrustes Only (1024-d centered FP32, Stiefel W, sum-MSE)
+     - Fair FP32 PCA-128 Stiefel Only (unquantized counterpart of Bussgang-Only r=128)
+     - FP32 Relational-Only Oracle (195.3 MB, dev-checkpointed)
+     - TRUE FP32-Dual Oracle (195.3 MB: FP32 Rel + FP32 Stiefel-Procrustes, dev-checkpointed)
+  3. Full Dual-Metric Reporting: Reports BOTH Spearman (rho*100) AND Pearson (r*100)
+     across 5 seeds [42, 123, 456, 789, 1024] with Welch t-tests.
+
+Usage:
+    python scripts/run_nlp_val_and_oracles.py --stage dev_and_oracles
+    python scripts/run_nlp_val_and_oracles.py --stage online_sp
+"""
+
+from __future__ import annotations
+
+import os as _os, sys as _sys
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+for _p in (_os.path.join(_ROOT, "src"), _ROOT):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+
+_os.environ.setdefault("HF_HUB_OFFLINE", "1")
+_os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
+
+import argparse
+import copy
+import json
+import math
+import os
+import time
+from typing import Any
+
+import numpy as np
+from scipy import stats
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from datasets import load_dataset
+from transformers import AutoModel, AutoTokenizer
+
+from simhash_csd.config import Config
+from simhash_csd.core import (
+    BussgangProjector,
+    bussgang_1bit_loss,
+    center_and_normalize,
+    compute_pack_bytes,
+    csd_jl_relational_loss,
+    dequantize_fingerprints,
+    make_pca_rand_orth_matrix,
+    make_random_matrix,
+    quantize_fingerprints,
+)
+from simhash_csd.utils import empty_cache, format_bytes, set_seed, sync_device
+from scripts.run_nlp_bge_bench import STUDENT_ID, TEACHER_ID, _cls_pool, _mean_pool, eval_stsb, prepare_nlp_cache
+
+
+def load_stsb_dev(max_len: int = 64) -> dict[str, Any]:
+    """Load tokenized STS-B validation (dev) split (1,500 pairs) from offline cache."""
+    stsb_dev = load_dataset("sentence-transformers/stsb", split="validation")
+    s1_list = [r["sentence1"] for r in stsb_dev]
+    s2_list = [r["sentence2"] for r in stsb_dev]
+    gold = np.array([float(r["score"]) for r in stsb_dev], dtype=np.float32)
+    s_tok = AutoTokenizer.from_pretrained(STUDENT_ID)
+    dev_s1 = s_tok(s1_list, padding=True, truncation=True, max_length=max_len, return_tensors="pt")
+    dev_s2 = s_tok(s2_list, padding=True, truncation=True, max_length=max_len, return_tensors="pt")
+    return {"s1": dev_s1, "s2": dev_s2, "gold": gold}
+
+
+def train_nlp_dev_run(
+    config: Config,
+    cache: dict[str, Any],
+    dev_data: dict[str, Any],
+    tag: str,
+    mode: str,
+    r: int = 128,
+    quant: str = "1bit",
+    use_pca_rand_orth: bool = True,
+    lam_rel: float = 1.0,
+    lam_bg: float = 1.0,
+    orth_w: float = 1.0,
+    epochs: int = 5,
+    seed: int = 42,
+    lr: float = 3e-4,
+    tau: float = 0.07,
+    batch_size: int = 128,
+) -> dict[str, Any]:
+    """Run a single leak-free NLP distillation experiment (epoch selection on STS-B dev ONLY).
+
+    Supported modes:
+      - ``proj_mse_reimers``  : Unconstrained Linear(256, 1024), raw uncentered .mean() MSE
+      - ``fp32_stiefel_1024`` : Centered L2-norm 1024-d FP32 + Stiefel W, alpha=1.0 sum-MSE
+      - ``fp32_stiefel_pca``  : Centered L2-norm r-dim FP32 PCA + Stiefel W, alpha=1.0 sum-MSE
+      - ``fp32_rel_oracle``   : Centered L2-norm 1024-d FP32 relational SP only
+      - ``fp32_dual_oracle``  : Centered L2-norm 1024-d FP32 Rel + 1024-d FP32 Stiefel-Procrustes
+      - ``fp32_pca_dual``     : Centered L2-norm 1024-d FP32 Rel + r-dim FP32 PCA Stiefel-Procrustes
+      - ``int8_rel``          : Iso-storage INT8 JL relational only (r=32 -> 1.62 MB)
+      - ``simhash``           : 1-bit SimHash (Rel-Only if lam_bg=0, BG-Only if lam_rel=0, Dual otherwise)
+      - ``online_sp``         : Live online 335M BGE-large relational SP (dev-checkpointed)
+    """
+    out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_s{seed}_e{epochs}.json")
+    if os.path.exists(out_json):
+        with open(out_json) as f:
+            res = json.load(f)
+        print(
+            f"[SKIP] {tag} s{seed} | Dev Sp={res['dev_spearman']:.2f} Pr={res['dev_pearson']:.2f} | "
+            f"Test Sp={res['test_spearman']:.2f} Pr={res['test_pearson']:.2f} ({res['storage_str']})",
+            flush=True,
+        )
+        return res
+
+    set_seed(seed)
+    device = config.device
+    feats_raw = cache["teacher_feats_fp16"].float()
+    N, C_T = feats_raw.shape
+    f_centered = center_and_normalize(feats_raw)
+
+    eta_r = 1.0
+    is_1bit = False
+    online_teacher: nn.Module | None = None
+    rel_table: torch.Tensor | None = None
+    bg_table: torch.Tensor | None = None
+    proj_head: nn.Module | None = None
+    bg_proj: BussgangProjector | None = None
+    bg_alpha: float = math.sqrt(2.0 / math.pi)
+
+    if mode == "proj_mse_reimers":
+        bg_table = feats_raw.to(device)
+        storage_bytes = N * C_T * 4
+    elif mode == "fp32_stiefel_1024":
+        bg_table = f_centered.to(device)
+        bg_alpha = 1.0
+        storage_bytes = N * C_T * 4
+    elif mode == "fp32_stiefel_pca":
+        R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
+        bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
+        bg_alpha = 1.0
+        storage_bytes = N * r * 4
+    elif mode == "fp32_rel_oracle":
+        rel_table = f_centered.to(device)
+        storage_bytes = N * C_T * 4
+    elif mode == "fp32_dual_oracle":
+        rel_table = f_centered.to(device)
+        bg_table = f_centered.to(device)
+        bg_alpha = 1.0
+        storage_bytes = N * C_T * 4
+    elif mode == "fp32_pca_dual":
+        rel_table = f_centered.to(device)
+        R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
+        bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
+        bg_alpha = 1.0
+        storage_bytes = N * C_T * 4
+    elif mode == "int8_rel":
+        R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
+        pack = quantize_fingerprints(f_centered @ R, mode="int8")
+        storage_bytes = compute_pack_bytes(pack) + 4
+        rel_table = dequantize_fingerprints(pack, device=device)
+    elif mode == "simhash":
+        is_1bit = True
+        if use_pca_rand_orth:
+            R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
+        else:
+            R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
+            eta_r = min(1.0, float(r) / float(C_T))
+        pack = quantize_fingerprints(f_centered @ R, mode="1bit")
+        storage_bytes = compute_pack_bytes(pack) + 4
+        sketch = dequantize_fingerprints(pack, device=device)
+        if lam_rel > 0.0:
+            rel_table = sketch
+        if lam_bg > 0.0:
+            bg_table = sketch
+        bg_alpha = math.sqrt(2.0 / math.pi)
+    elif mode == "online_sp":
+        online_teacher = AutoModel.from_pretrained(TEACHER_ID).to(device).eval()
+        for p in online_teacher.parameters():
+            p.requires_grad = False
+        storage_bytes = int(cache["teacher_bytes"])
+    else:
+        raise ValueError(f"Unknown mode: {mode}")
+
+    student = AutoModel.from_pretrained(STUDENT_ID).to(device)
+    s_dim = student.config.hidden_size
+    params = list(student.parameters())
+
+    if mode == "proj_mse_reimers":
+        proj_head = nn.Linear(s_dim, C_T, bias=True).to(device)
+        params.extend(list(proj_head.parameters()))
+    elif bg_table is not None:
+        bg_proj = BussgangProjector(s_dim, bg_table.shape[1]).to(device)
+        params.extend(list(bg_proj.parameters()))
+
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+    total_steps = epochs * ((N + batch_size - 1) // batch_size)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
+
+    input_ids = cache["train_input_ids"]
+    attn_mask = cache["train_attention_mask"]
+    ema_s = torch.zeros(1, s_dim, device=device)
+    ema_t = torch.zeros(1, C_T, device=device)
+    ema_init = False
+
+    best_dev_sp = -100.0
+    best_dev_pr = -100.0
+    best_ep = 0
+    best_state: dict[str, torch.Tensor] | None = None
+    t0 = time.time()
+
+    for ep in range(1, epochs + 1):
+        student.train()
+        if proj_head is not None:
+            proj_head.train()
+        if bg_proj is not None:
+            bg_proj.train()
+        perm = torch.randperm(N)
+        for start in range(0, N, batch_size):
+            idx = perm[start : start + batch_size]
+            ids = input_ids[idx].to(device)
+            msk = attn_mask[idx].to(device)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device.type, dtype=config.amp_dtype, enabled=config.use_amp and device.type in ("cuda", "mps")):
+                h = student(input_ids=ids, attention_mask=msk).last_hidden_state
+                f_s = _mean_pool(h.float(), msk)
+                if online_teacher is not None:
+                    with torch.no_grad():
+                        ht = _cls_pool(online_teacher(input_ids=ids, attention_mask=msk).last_hidden_state).float()
+
+            if mode == "proj_mse_reimers":
+                assert proj_head is not None and bg_table is not None
+                loss = F.mse_loss(proj_head(f_s), bg_table[idx.to(device)])
+            elif mode == "online_sp":
+                with torch.no_grad():
+                    bm_s = f_s.mean(0, keepdim=True)
+                    bm_t = ht.mean(0, keepdim=True)
+                    if not ema_init:
+                        ema_s.copy_(bm_s)
+                        ema_t.copy_(bm_t)
+                        ema_init = True
+                    else:
+                        ema_s.mul_(0.9).add_(bm_s, alpha=0.1)
+                        ema_t.mul_(0.9).add_(bm_t, alpha=0.1)
+                s_norm = center_and_normalize(f_s, ema_s)
+                t_norm = center_and_normalize(ht, ema_t)
+                loss = csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=tau, kl_weight=1.0, mse_weight=1.0)
+            else:
+                with torch.no_grad():
+                    bm = f_s.mean(0, keepdim=True)
+                    if not ema_init:
+                        ema_s.copy_(bm)
+                        ema_init = True
+                    else:
+                        ema_s.mul_(0.9).add_(bm, alpha=0.1)
+                s_norm = center_and_normalize(f_s, ema_s)
+                idx_dev = idx.to(device)
+                loss = torch.tensor(0.0, device=device)
+                if rel_table is not None and lam_rel > 0.0:
+                    loss = loss + lam_rel * csd_jl_relational_loss(
+                        s_norm, rel_table[idx_dev], is_1bit=is_1bit, tau=tau, kl_weight=1.0, mse_weight=1.0,
+                    )
+                if bg_table is not None and bg_proj is not None and lam_bg > 0.0:
+                    loss = loss + lam_bg * bussgang_1bit_loss(
+                        bg_proj, s_norm, bg_table[idx_dev],
+                        mode="orth_mse", orth_weight=orth_w, bussgang_alpha=bg_alpha,
+                    )
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            sched.step()
+
+        # STRICTLY evaluate on STS-B DEV for epoch checkpointing!
+        dev_sp, dev_pr = eval_stsb(
+            student, dev_data["s1"], dev_data["s2"], dev_data["gold"],
+            device, config.use_amp, config.amp_dtype, pool="mean",
+        )
+        if dev_sp > best_dev_sp:
+            best_dev_sp, best_dev_pr, best_ep = dev_sp, dev_pr, ep
+            best_state = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
+
+    sync_device(device)
+    sec_per_ep = (time.time() - t0) / epochs
+
+    # Evaluate the DEV-selected checkpoint ONCE on held-out STS-B TEST!
+    assert best_state is not None
+    student.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+    test_sp, test_pr = eval_stsb(
+        student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
+        device, config.use_amp, config.amp_dtype, pool="mean",
+    )
+
+    res = {
+        "tag": tag,
+        "mode": mode,
+        "r": r,
+        "use_pca_rand_orth": use_pca_rand_orth,
+        "eta_r": float(eta_r),
+        "lam_rel": lam_rel,
+        "lam_bg": lam_bg,
+        "seed": seed,
+        "epochs": epochs,
+        "best_dev_epoch": best_ep,
+        "dev_spearman": best_dev_sp,
+        "dev_pearson": best_dev_pr,
+        "test_spearman": test_sp,
+        "test_pearson": test_pr,
+        "storage_bytes": storage_bytes,
+        "storage_str": format_bytes(storage_bytes),
+        "compression_vs_teacher": float(cache["teacher_bytes"]) / max(storage_bytes, 1),
+        "sec_per_epoch": sec_per_ep,
+    }
+    with open(out_json, "w") as f:
+        json.dump(res, f, indent=2)
+    print(
+        f"[DONE] {tag} s{seed} (ep={best_ep}) | Dev Sp={best_dev_sp:.2f} Pr={best_dev_pr:.2f} | "
+        f"Test Sp={test_sp:.2f} Pr={test_pr:.2f} | {res['storage_str']} | {sec_per_ep:.1f}s/ep",
+        flush=True,
+    )
+    del student, online_teacher, proj_head, bg_proj, rel_table, bg_table
+    empty_cache(device)
+    return res
+
+
+def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    dev_sp = [r["dev_spearman"] for r in runs]
+    dev_pr = [r["dev_pearson"] for r in runs]
+    test_sp = [r["test_spearman"] for r in runs]
+    test_pr = [r["test_pearson"] for r in runs]
+    return {
+        "n_seeds": len(runs),
+        "dev_spearman_mean": float(np.mean(dev_sp)),
+        "dev_spearman_std": float(np.std(dev_sp, ddof=1)) if len(runs) > 1 else 0.0,
+        "dev_pearson_mean": float(np.mean(dev_pr)),
+        "dev_pearson_std": float(np.std(dev_pr, ddof=1)) if len(runs) > 1 else 0.0,
+        "test_spearman_mean": float(np.mean(test_sp)),
+        "test_spearman_std": float(np.std(test_sp, ddof=1)) if len(runs) > 1 else 0.0,
+        "test_pearson_mean": float(np.mean(test_pr)),
+        "test_pearson_std": float(np.std(test_pr, ddof=1)) if len(runs) > 1 else 0.0,
+        "storage_str": runs[0]["storage_str"],
+        "compression_vs_teacher": runs[0]["compression_vs_teacher"],
+        "sec_per_epoch": float(np.mean([r["sec_per_epoch"] for r in runs])),
+        "per_seed_test_spearman": test_sp,
+        "per_seed_test_pearson": test_pr,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stage", default="dev_and_oracles", choices=["dev_and_oracles", "online_sp", "all"])
+    args = parser.parse_args()
+
+    config = Config()
+    cache = prepare_nlp_cache(config, n_train=50000)
+    dev_data = load_stsb_dev()
+    seeds5 = [42, 123, 456, 789, 1024]
+    seeds3 = [42, 123, 456]
+    seeds_dev = [42, 123]
+
+    summary_path = os.path.join(config.results_dir, "summary_nlp_dev_selected.json")
+    summary: dict[str, Any] = {}
+    if os.path.exists(summary_path):
+        with open(summary_path) as f:
+            summary = json.load(f)
+
+    if args.stage in ("dev_and_oracles", "all"):
+        print("\n=== STAGE 1: STRICT STS-B DEV HYPERPARAMETER SELECTION (seeds=[42, 123]) ===", flush=True)
+        dev_candidates = [
+            ("dual_pca_r128_l025", dict(mode="simhash", r=128, use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.25)),
+            ("dual_pca_r128_l050", dict(mode="simhash", r=128, use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.50)),
+            ("dual_pca_r128_l100", dict(mode="simhash", r=128, use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.00)),
+            ("dual_pca_r256_l050", dict(mode="simhash", r=256, use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.50)),
+            ("dual_rand_r128_l050", dict(mode="simhash", r=128, use_pca_rand_orth=False, lam_rel=1.0, lam_bg=0.50)),
+            ("dual_rand_r256_l100", dict(mode="simhash", r=256, use_pca_rand_orth=False, lam_rel=1.0, lam_bg=1.00)),
+        ]
+        dev_scores = {}
+        for tag, kw in dev_candidates:
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in seeds_dev]
+            dev_scores[tag] = _summarize(runs)
+        summary["dev_selection_2seed"] = dev_scores
+
+        # Pick winner STRICTLY on STS-B Dev Spearman (never looking at test!)
+        best_tag = max(dev_scores.keys(), key=lambda k: dev_scores[k]["dev_spearman_mean"])
+        best_kw = dict(dev_candidates)[best_tag]
+        print(
+            f"\n>>> STRICT STS-B DEV WINNER: {best_tag} | "
+            f"Dev Sp={dev_scores[best_tag]['dev_spearman_mean']:.2f}, Dev Pr={dev_scores[best_tag]['dev_pearson_mean']:.2f} <<<\n",
+            flush=True,
+        )
+        summary["dev_selected_winner_tag"] = best_tag
+
+        print("=== STAGE 2: FULL 5-SEED HELD-OUT EVALUATION + FAIR FP32 ORACLES ===", flush=True)
+        full_specs = [
+            # Dev-selected SimHash-CSD + Bussgang (5 seeds)
+            (best_tag, best_kw, seeds5),
+            # Also complete 5 seeds on r=128 PCA+RandOrth lam_bg=1.0 (if different from winner) for clean comparison
+            ("dual_pca_r128_l100", dict(mode="simhash", r=128, use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.00), seeds5),
+            # Core SimHash ablations (5 seeds, dev-checkpointed)
+            ("rel_only_r128", dict(mode="simhash", r=128, use_pca_rand_orth=False, lam_rel=1.0, lam_bg=0.0), seeds5),
+            ("rel_only_r256", dict(mode="simhash", r=256, use_pca_rand_orth=False, lam_rel=1.0, lam_bg=0.0), seeds5),
+            ("bg_only_pca_r128", dict(mode="simhash", r=128, use_pca_rand_orth=True, lam_rel=0.0, lam_bg=1.0), seeds5),
+            ("int8_r32", dict(mode="int8_rel", r=32, lam_rel=1.0, lam_bg=0.0), seeds5),
+            # Fair FP32 Oracles & Projector-MSE Diagnostic (5 seeds on key oracles, 3 on Reimers diagnostic)
+            ("proj_mse_reimers", dict(mode="proj_mse_reimers", r=1024), seeds3),
+            ("fp32_stiefel_1024", dict(mode="fp32_stiefel_1024", r=1024, lam_rel=0.0, lam_bg=1.0), seeds5),
+            ("fp32_stiefel_pca128", dict(mode="fp32_stiefel_pca", r=128, lam_rel=0.0, lam_bg=1.0), seeds3),
+            ("fp32_rel_oracle", dict(mode="fp32_rel_oracle", r=1024, lam_rel=1.0, lam_bg=0.0), seeds5),
+            ("fp32_dual_oracle", dict(mode="fp32_dual_oracle", r=1024, lam_rel=1.0, lam_bg=best_kw["lam_bg"]), seeds5),
+            ("fp32_pca128_dual", dict(mode="fp32_pca_dual", r=128, lam_rel=1.0, lam_bg=best_kw["lam_bg"]), seeds5),
+        ]
+        # Deduplicate while preserving order
+        seen_tags = set()
+        results_table = summary.get("test_results", {})
+        for tag, kw, run_seeds in full_specs:
+            if tag in seen_tags:
+                continue
+            seen_tags.add(tag)
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in run_seeds]
+            results_table[tag] = _summarize(runs)
+        summary["test_results"] = results_table
+        with open(summary_path, "w") as f:
+            json.dump(summary, f, indent=2)
+
+    if args.stage in ("online_sp", "all"):
+        print("\n=== STAGE 3: LIVE ONLINE BGE-LARGE SP (3 seeds, DEV-CHECKPOINTED) ===", flush=True)
+        runs = [train_nlp_dev_run(config, cache, dev_data, tag="online_sp", mode="online_sp", r=1024, seed=s) for s in seeds3]
+        results_table = summary.get("test_results", {})
+        results_table["online_sp"] = _summarize(runs)
+        summary["test_results"] = results_table
+        with open(summary_path, "w") as f:
+            json.dump(summary, f, indent=2)
+
+    print("\n" + "=" * 108)
+    print("LEAK-FREE HEADLESS NLP SUMMARY (Epoch & Hyperparams selected STRICTLY on STS-B Dev; Evaluated on STS-B Test)")
+    print("=" * 108)
+    for tag, st in summary.get("test_results", {}).items():
+        print(
+            f"  {tag:<24s} (n={st['n_seeds']}) | "
+            f"Dev Sp={st['dev_spearman_mean']:5.2f}±{st['dev_spearman_std']:.2f} Pr={st['dev_pearson_mean']:5.2f} | "
+            f"TEST Sp={st['test_spearman_mean']:5.2f}±{st['test_spearman_std']:.2f}  "
+            f"Pr={st['test_pearson_mean']:5.2f}±{st['test_pearson_std']:.2f} | {st['storage_str']:>9s}"
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -537,33 +537,25 @@ def build_csd_artifacts(
     center: bool = True,
     use_itq: bool = False,
     use_pca_rand_orth: bool = False,
+    train_indices: torch.Tensor | None = None,
 ) -> dict[str, Any]:
     """Construct compact, teacher-free CSD++ artifacts from extracted teacher representations.
 
-    Produces:
-    1. ``class_proto`` (ultra-compact ~20-50 KB):
-       - Per-class centered prototype JL sketches (l2 & l3)
-       - K x K class-prototype cosine Gram matrix G_T^class
-       - K x K empirical class-averaged semantic cosine profile S_bar_T
-    2. ``sample_jl`` (compact per-sample JL sketches):
-       - Per-sample centered JL sketches (l3, and optionally l2) at (r, quant)
-    3. ``sample_anchor`` (compact per-sample prototype-anchored dark knowledge):
-       - Sparse top-m cosine similarities of each sample against teacher's K class prototypes
-    4. ``offline_class_logits`` (fair ultra-compact baseline, ~20-40 KB):
-       - Class-averaged teacher logits (K x K)
-    5. ``offline_sparse_logits`` (fair per-sample baseline at same byte budget):
-       - Sparse top-m per-sample teacher logits
+    When ``train_indices`` is provided (e.g. during held-out validation splits),
+    global feature means and PCA subspaces are fit strictly on ``train_indices``
+    so there is zero validation leakage.
     """
     f_l2 = teacher_data["l2"].float()
     f_l3 = teacher_data["l3"].float()
     logits = teacher_data["logits"].float()
     labels = teacher_data["labels"].long()
     W_T = teacher_data["classifier_weight"].float()
+    fit_idx = train_indices.cpu().long() if train_indices is not None else None
 
     # Center features to remove positive-orthant ReLU cone anisotropy
     if center:
-        mean_l2 = f_l2.mean(dim=0, keepdim=True)
-        mean_l3 = f_l3.mean(dim=0, keepdim=True)
+        mean_l2 = (f_l2[fit_idx] if fit_idx is not None else f_l2).mean(dim=0, keepdim=True)
+        mean_l3 = (f_l3[fit_idx] if fit_idx is not None else f_l3).mean(dim=0, keepdim=True)
         c_l2 = F.normalize(f_l2 - mean_l2, p=2, dim=1)
         c_l3 = F.normalize(f_l3 - mean_l3, p=2, dim=1)
     else:
@@ -573,12 +565,14 @@ def build_csd_artifacts(
     # Projection matrices: seed-generated orthogonal JL (4B), PCA+RandOrth (0B), or PCA+ITQ (0B)
     energy_l3 = min(1.0, float(r) / float(f_l3.shape[1]))
     energy_l2 = min(1.0, float(r) / float(f_l2.shape[1]))
+    c_l3_fit = c_l3[fit_idx] if fit_idx is not None else c_l3
+    c_l2_fit = c_l2[fit_idx] if fit_idx is not None else c_l2
     if use_pca_rand_orth:
-        R3, energy_l3 = make_pca_rand_orth_matrix(c_l3, r, seed=seed)
-        R2, energy_l2 = make_pca_rand_orth_matrix(c_l2, r, seed=seed + 1)
+        R3, energy_l3 = make_pca_rand_orth_matrix(c_l3_fit, r, seed=seed)
+        R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r, seed=seed + 1)
     elif use_itq:
-        R3 = make_itq_matrix(c_l3, r, seed=seed)
-        R2 = make_itq_matrix(c_l2, r, seed=seed + 1)
+        R3 = make_itq_matrix(c_l3_fit, r, seed=seed)
+        R2 = make_itq_matrix(c_l2_fit, r, seed=seed + 1)
     else:
         R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
         R2 = make_random_matrix(f_l2.shape[1], r, seed=seed + 1, orthogonal=orthogonal)

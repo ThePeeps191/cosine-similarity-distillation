@@ -323,6 +323,7 @@ def train_student(
     bussgang_orth_weight: float = 1.0,
     bussgang_unnorm: bool = False,
     bussgang_auto_alpha: bool = False,
+    bussgang_alpha_override: float | None = None,
     bussgang_multi_layer: bool = False,
     bussgang_exact_orth: bool = False,
     gram_weight: float = 0.5,
@@ -342,6 +343,7 @@ def train_student(
     batch_size_override: int | None = None,
     lr_schedule: str | None = None,
     val_fraction: float = 0.0,
+    val_split_seed: int | None = None,
     tag: str | None = None,
     save_ckpt: bool = True,
 ) -> dict[str, Any]:
@@ -357,8 +359,9 @@ def train_student(
         "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
     if val_fraction > 0.0:
+        s_split = val_split_seed if val_split_seed is not None else seed
         train_loader, eval_loader, test_loader = get_fast_cifar100_loaders(
-            config, return_index=needs_index, val_fraction=val_fraction, split_seed=seed,
+            config, return_index=needs_index, val_fraction=val_fraction, split_seed=s_split,
             batch_size=batch_size_override,
         )
     else:
@@ -378,7 +381,7 @@ def train_student(
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
+    if method in ("kd_online", "fitnet_online", "sp_online", "sp_dual_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -396,6 +399,10 @@ def train_student(
             _, t_l3_dim = online_teacher.feature_dims
             crd_criterion = CRDLoss(s_dim=s_l3_dim, t_dim=t_l3_dim, n_data=train_loader.n, feat_dim=128, nce_k=16384, nce_t=0.07, nce_m=0.5).to(device)
             extra_modules.append(crd_criterion)
+        elif method == "sp_dual_online":
+            _, t_l3_dim = online_teacher.feature_dims
+            bussgang_proj_online = BussgangProjector(s_l3_dim, t_l3_dim, exact_orth=bussgang_exact_orth).to(device)
+            extra_modules.append(bussgang_proj_online)
 
     # Prepare offline teacher-free artifacts (teacher NOT loaded!)
     artifacts: dict[str, Any] | None = None
@@ -470,11 +477,13 @@ def train_student(
 
         else:
             assert teacher_data is not None
+            tr_idx_fit = train_loader.original_indices if val_fraction > 0.0 else None
             artifacts = build_csd_artifacts(
                 teacher_data, num_classes=config.num_classes,
                 r=r, quant=quant, orthogonal=orthogonal, seed=seed,
                 top_m=top_m, center=center, use_itq=use_itq,
                 use_pca_rand_orth=use_pca_rand_orth,
+                train_indices=tr_idx_fit,
             )
 
             if method == "offline_class_kd":
@@ -526,12 +535,16 @@ def train_student(
                 if bussgang_mode != "none" and lam_bussgang > 0.0:
                     bussgang_proj_l3 = BussgangProjector(s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
                     extra_modules.append(bussgang_proj_l3)
-                    if bussgang_auto_alpha:
+                    if bussgang_alpha_override is not None:
+                        bussgang_alpha_l3 = float(bussgang_alpha_override)
+                    elif bussgang_auto_alpha:
                         bussgang_alpha_l3 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l3", 1.0)))
                     if bussgang_multi_layer and use_multi_layer and fp_l2_table is not None:
                         bussgang_proj_l2 = BussgangProjector(s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
                         extra_modules.append(bussgang_proj_l2)
-                        if bussgang_auto_alpha:
+                        if bussgang_alpha_override is not None:
+                            bussgang_alpha_l2 = float(bussgang_alpha_override)
+                        elif bussgang_auto_alpha:
                             bussgang_alpha_l2 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l2", 1.0)))
 
             elif method == "csd_sample_proj":
@@ -594,7 +607,7 @@ def train_student(
     ema_mean_l3 = torch.zeros(1, s_l3_dim, device=device)
     ema_mean_l2 = torch.zeros(1, s_l2_dim, device=device)
     ema_t_mean_l3 = None
-    if online_teacher is not None and method == "sp_online":
+    if online_teacher is not None and method in ("sp_online", "sp_dual_online"):
         ema_t_mean_l3 = torch.zeros(1, online_teacher.feature_dims[1], device=device)
     ema_initialized = False
     ema_momentum = 0.9
@@ -789,8 +802,9 @@ def train_student(
                 s_aligned = extra_modules[0](f_l3_f) if extra_modules else f_l3_f
                 loss = ce + fitnet_beta * F.mse_loss(s_aligned, t_pooled)
 
-            elif method == "sp_online":
-                # Online Similarity-Preserving KD (full-precision teacher oracle for SimHash-CSD)
+            elif method in ("sp_online", "sp_dual_online"):
+                # Online Similarity-Preserving KD (full-precision teacher oracle for SimHash-CSD;
+                # sp_dual_online adds live FP32 Stiefel-Procrustes recovery with alpha=1.0)
                 assert online_teacher is not None and f_l3_f is not None
                 with torch.no_grad():
                     with torch.autocast(
@@ -815,6 +829,16 @@ def train_student(
                     kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
                 )
                 loss = ce + (warm_scale * lam_rel) * l_rel
+                if method == "sp_dual_online" and lam_bussgang > 0.0:
+                    bg_proj_on = extra_modules[0]
+                    assert isinstance(bg_proj_on, BussgangProjector)
+                    bg_mode_on = bussgang_mode if bussgang_mode != "none" else "orth_mse"
+                    l_bg = bussgang_1bit_loss(
+                        bg_proj_on, s3_norm, t_norm,
+                        mode=bg_mode_on, orth_weight=bussgang_orth_weight,
+                        bussgang_alpha=1.0,
+                    )
+                    loss = loss + (warm_scale * lam_bussgang) * l_bg
 
             elif method == "offline_class_kd":
                 assert offline_logits_table is not None
