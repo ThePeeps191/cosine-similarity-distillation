@@ -12,7 +12,8 @@
 
 | Benchmark | Student-only | Online Logit / Feature KD | Online Relational / FP32 Oracles | **SimHash-CSD + Bussgang (Ours, 1-bit)** | Storage Compression | Speedup |
 |---|---|---|---|---|---|---|
-| **CIFAR-100 (Fresh 5 seeds, val-selected)** (`ResNet-56 -> ResNet-20`, 200 ep) | 69.04 ± 0.46% | 70.56% *(KD)* / 70.91% *(DKD)* / 71.03% *(FitNet)* / 71.39% *(DIST)* | 70.56% *(SP)* / 71.30% *(Off. FP32-Dual)* / 71.32% *(Onl. FP32-Dual)* | **71.00 ± 0.25%** *(val-selected `orth_cos`; 10-seed Dual **71.04 ± 0.22%** vs Rel-Only `70.36%`, `p=0.0001`; 240-ep CRD **70.98 ± 0.39%**)* | **390.6 KB** (**8.6×** vs teacher; **32×** vs FP32) | **1.76–2.21×** |
+| **CIFAR-100 (Fresh 5 seeds, val-selected)** (`ResNet-56 -> ResNet-20`, 200 ep) | 69.04 ± 0.46% | 70.56% *(KD)* / 70.91% *(DKD)* / 71.03% *(FitNet)* / 71.39% *(DIST)* | 70.56% *(SP)* / 71.30% *(Off. FP32-Dual)* / 71.32% *(Onl. FP32-Dual)* | **71.00 ± 0.25%** *(val-selected `orth_cos`; 10-seed Dual **71.04 ± 0.22%** vs Rel-Only `70.36%`, `p=0.0001`)* | **390.6 KB** (**8.6×** vs teacher; **32×** vs FP32) | **1.76–2.21×** |
+| **CIFAR-100 Standard 240-ep CRD Protocol (3 seeds)** (`BS=64, lr=0.05, MultiStep [150,180,210]`) | 69.31 ± 0.27% | 70.24% *(KD)* / 71.15% *(DIST)* / 71.25% *(DKD β=2)* | 70.08% *(CRD)* / 70.41% *(SP)* | **70.98 ± 0.39%** *(Last **70.61%**, TTA **70.65%**; beats Rel-Only `70.20%`, CRD `p=0.036`, KD `Last p=0.025`, SP)* | **390.6 KB** (**8.6×** smaller) | **1.76–2.22×** |
 | **Headless NLP (5 seeds, STS-B dev-selected)** (`335M BGE-large [1.25 GB] -> 11.2M BERT-mini`) | 54.46 *(Sp)* / 56.55 *(Pr)* | 60.82 *(Proj-MSE)* / 60.44 *(FP32-Stiefel-1024)* | 68.43 / 70.17 *(Online SP)* / 71.84 / 71.78 *(FP32 PCA-Dual)* | **70.43 ± 0.67 Sp / 70.57 ± 0.62 Pr** *(beats Online SP `+2.00 Sp p=0.0021`, INT8 `+2.87 Sp p=0.0114 / +2.34 Pr p=0.0162`, 92% of FP32 PCA-Dual)* | **1.53 MB** (**838×** vs teacher; **128×** vs FP32) | **7.45×** (`>1 GB` mem saved) |
 | **Cross-Arch 1** (`ResNet-56 [C=64] -> VGG-8 [C=512]`, 100 ep) | 70.95 ± 0.13% | 74.18 ± 0.30% *(KD)* | - | **73.63 ± 0.09%** *(val-selected `orth_cos`, TTA **73.69%**, +2.68pp, beats Rel-Only `+0.49pp p=0.013`)* | **390.6 KB** (**8.6×** smaller) | **1.66×** |
 | **Cross-Arch 2** (`ResNet-32x4 [28.4 MB] -> MobileNetV2`, 100 ep) | 71.15 ± 0.30% | 72.74% *(KD)* / 72.39% *(DIST)* | - | **72.75 ± 0.15%** *(val-selected `orth_cos`, TTA **72.42%**, beats Online DIST `+0.36pp p=0.036` & matches KD)* | **390.6 KB** (**74.5×** smaller) | **2.23×** |
@@ -129,9 +130,9 @@ cosine-similarity-distillation/
 │   ├── storage_audit.py                 # Exact byte-accurate storage audit across all methods
 │   └── check_imports.py                 # Verifies all library and script imports
 ├── paper/
-│   ├── template.pdf                     # Compiled 22-page preprint PDF (Algorithm 1 and Appendix proofs of Theorems 1 & 2)
-│   ├── template.tex                     # Full LaTeX paper (Prop. 1, Lemma 1, Theorems 1 & 2, 7 figures, 7 tables)
-│   ├── references.bib                   # Complete bibliography (26 references)
+│   ├── template.pdf                     # Compiled 24-page preprint PDF (Algorithm 1 and Appendix proofs of Theorem 1, Corollary 1, Proposition 2)
+│   ├── template.tex                     # Full LaTeX paper (Prop. 1 & 2, Lemma 1, Theorem 1, Corollary 1, 7 figures, 8 tables)
+│   ├── references.bib                   # Complete bibliography (27 references)
 │   └── fig_*.png                        # 7 generated 300-dpi publication figures
 └── tests/                               # 42 unit tests covering math, bit-packing, PCA+RandOrth, Bussgang-Procrustes, privacy
 ```
