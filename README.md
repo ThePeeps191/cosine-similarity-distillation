@@ -4,7 +4,7 @@
 [![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](paper/template.pdf)
 [![Tests](https://img.shields.io/badge/pytest-42%20passed-brightgreen.svg)](tests/)
 
-**SimHash-CSD** eliminates the teacher model from the student training loop by compressing centered teacher intermediate representations into compact **1-bit orthonormal SimHash sketches** (8 bytes/image at `r=64`, or 16 bytes/sentence at `r=128`) in a single offline pass using QR-orthogonal blocks (or variance-preserving `PCA+RandOrth` when `r < C_T`). During student training, the **exact same 1-bit sketch table** drives a **dual-geometry objective**: (1) **Charikar relational Gram alignment** shaping batch-local pairwise angles, and (2) a training-only **Stiefel-regularized Bussgang-Procrustes linear head** (discarded at inference) minimizing `sqrt(2/pi)`-calibrated squared error against `b_i / sqrt(r)` to recover the continuous teacher subspace across samples. This requires **zero online teacher forwards**, **zero teacher GPU memory**, **zero extra inference parameters**, and **zero teacher logits**.
+**SimHash-CSD** eliminates the teacher model from the student training loop by compressing centered teacher intermediate representations into compact **1-bit orthonormal SimHash sketches** (8 bytes/image at `r=64`, or 16 to 32 bytes/sentence at `r=128` to `256`) in a single offline pass using QR-orthogonal blocks (or variance-preserving `PCA+RandOrth` when `r < C_T`). During student training, the **exact same 1-bit sketch table** drives a **dual-geometry objective**: (1) **Charikar relational Gram alignment** shaping batch-local pairwise angles, and (2) a training-only **Stiefel-regularized Bussgang-Procrustes linear head** (discarded at inference) using scale-free cosine alignment (`orth_cos`, selected on 5k CIFAR-100 validation with zero `alpha*` constant) or `sqrt(2/pi)`-calibrated MSE (`orth_mse`) against `b_i` to recover the continuous teacher subspace across samples. This requires **zero online teacher forwards**, **zero teacher GPU memory**, **zero extra inference parameters**, and **zero teacher logits**.
 
 ---
 
@@ -41,7 +41,7 @@ f_S_centered = F.normalize(f_S - ema_mean_S, p=2, dim=1)
 G_S          = f_S_centered @ f_S_centered.T                              # (B, B) student cosine Gram
 G_T_hat      = torch.sin((math.pi / 2.0) * (B_signs @ B_signs.T) / r)     # Branch A: Charikar angular estimator
 L_rel        = tau * KL(softmax(G_T_hat_off / tau) || softmax(G_S_off / tau)) + MSE(G_S_off, G_T_hat_off)
-L_bp         = ((math.sqrt(2.0 / math.pi) * (f_S_centered @ W) - B_signs / math.sqrt(r)) ** 2).sum(dim=1).mean()
+L_bp         = (1.0 - F.cosine_similarity(f_S_centered @ W, B_signs, dim=1)).mean()
 L_bp        += gamma * stiefel_orth_penalty(W)                            # Branch B: W (C_S x r) discarded at test time
 loss         = CE(logits, labels) + lam_rel * L_rel + lam_bp * L_bp
 ```

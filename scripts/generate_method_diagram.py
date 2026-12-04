@@ -123,8 +123,8 @@ def plot_method_overview(out_paths: list[str]) -> None:
 
     _box(ax, 8.15, 3.44, 3.10, 1.12,
          "Bit-Packed Sketch Table",
-         "8 B/img at $r=64$ (390.6 KB CIFAR-100)\n16 B/sent at $r=128$ (781 KB BGE-large)",
-         facecolor="#DBEAFE", edgecolor="#1D4ED8", title_color="#1E3A8A", lw=2.0)
+         "8 B/img at $r=64$ (390.6 KB CIFAR-100)\n16-32 B/sent at $r=128$-$256$ (0.78-1.53 MB NLP)",
+         facecolor="#DBEAFE", edgecolor="#1D4ED8", title_color="#1E3A8A", lw=2.0, sub_size=7.0)
 
     _arrow(ax, 2.32, 4.00, 2.68, 4.00, color="#475569")
     _arrow(ax, 4.80, 4.00, 5.16, 4.00, color="#475569")
@@ -161,7 +161,7 @@ def plot_method_overview(out_paths: list[str]) -> None:
     ax.add_patch(p2_bg)
     ax.text(
         0.35, 2.53,
-        "PHASE 2: Dual-Geometry Teacher-Free Student Training (Any $C_S \\neq C_T$, 0 Extra Inference Params, 1.8x-8.4x Faster)",
+        "PHASE 2: Dual-Geometry Teacher-Free Student Training (Any $C_S \\neq C_T$, 0 Extra Inference Params, 1.8x-7.5x Faster)",
         fontsize=9.1, fontweight="bold", color="#065F46", va="center", zorder=4,
     )
 
@@ -180,8 +180,8 @@ def plot_method_overview(out_paths: list[str]) -> None:
     # Bottom branch: Bussgang-Procrustes 1-bit recovery (training-only!)
     _box(ax, 2.75, 0.28, 2.45, 0.94,
          "Branch B: Bussgang-Procrustes",
-         "Training-only $\\mathbf{W} \\in \\mathbb{R}^{C_S\\times r}$ (discarded)\n$\\|\\alpha^* \\tilde{f}_S\\mathbf{W} - b_i/\\sqrt{r}\\|_2^2 + \\gamma\\|\\mathbf{W}^\\top\\mathbf{W}-\\mathbf{I}\\|_F^2$",
-         facecolor="#F5F3FF", edgecolor="#7C3AED", title_color="#5B21B6", sub_size=6.9)
+         "Training-only $\\mathbf{W} \\in \\mathbb{R}^{C_S\\times r}$ (discarded)\n$1 - \\cos(\\tilde{f}_S\\mathbf{W}, b_i)$ (or $\\alpha^*$-MSE) $+ \\gamma\\mathcal{R}_{\\mathrm{Stiefel}}(\\mathbf{W})$",
+         facecolor="#F5F3FF", edgecolor="#7C3AED", title_color="#5B21B6", sub_size=6.6)
 
     # Joint objective box
     _box(ax, 5.65, 0.72, 2.30, 1.38,
