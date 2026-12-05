@@ -85,11 +85,13 @@ def train_nlp_dev_run(
     lam_rel: float = 1.0,
     lam_bg: float = 1.0,
     orth_w: float = 1.0,
+    bg_loss_mode: str = "orth_mse",
     epochs: int = 5,
     seed: int = 42,
     lr: float = 3e-4,
     tau: float = 0.07,
     batch_size: int = 128,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Run a single leak-free NLP distillation experiment (epoch selection on STS-B dev ONLY).
 
@@ -105,7 +107,7 @@ def train_nlp_dev_run(
       - ``online_sp``         : Live online 335M BGE-large relational SP (dev-checkpointed)
     """
     out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_s{seed}_e{epochs}.json")
-    if os.path.exists(out_json):
+    if os.path.exists(out_json) and not overwrite:
         with open(out_json) as f:
             res = json.load(f)
         print(
@@ -265,7 +267,7 @@ def train_nlp_dev_run(
                 if bg_table is not None and bg_proj is not None and lam_bg > 0.0:
                     loss = loss + lam_bg * bussgang_1bit_loss(
                         bg_proj, s_norm, bg_table[idx_dev],
-                        mode="orth_mse", orth_weight=orth_w, bussgang_alpha=bg_alpha,
+                        mode=bg_loss_mode, orth_weight=orth_w, bussgang_alpha=bg_alpha,
                     )
 
             loss.backward()

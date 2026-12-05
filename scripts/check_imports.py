@@ -42,6 +42,7 @@ MODULES = [
     "scripts.run_nlp_val_and_oracles",
     "scripts.run_cifar_val_and_fresh",
     "scripts.run_post_push_autonomous",
+    "scripts.run_final_verification_runs",
     "scripts.run_imagenet_colab",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",

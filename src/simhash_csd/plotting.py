@@ -139,8 +139,8 @@ def plot_main_benchmark(summary_rows: list[dict[str, Any]], out_path: str, teach
     xmin = max(60.0, min(means) - 1.5)
     xmax = max(max(means) + 2.9, (teacher_acc + 1.5) if teacher_acc else max(means) + 2.9)
     ax.set_xlim(xmin, xmax)
-    ax.set_xlabel("CIFAR-100 Top-1 Test Accuracy (%, Standard Eval)")
-    ax.set_title("ResNet-56 → ResNet-20 Distillation on CIFAR-100 (200 Epochs, 3–5 Seeds; † = 5 Seeds)", pad=48)
+    ax.set_xlabel("CIFAR-100 Final-Epoch Top-1 Test Accuracy (%, Zero Test Peeking)")
+    ax.set_title("ResNet-56 → ResNet-20 on CIFAR-100 (200 Epochs, Final-Epoch Top-1; ★ = Fresh-5)", pad=48)
 
     for bar, m, s, r in zip(bars, means, stds, summary_rows):
         txt = f"{m:.2f} ± {s:.2f}%" if s > 0 else f"{m:.2f}%"
@@ -210,14 +210,14 @@ def plot_pareto_frontier(points: list[dict[str, Any]], out_path: str, baseline_a
 
     ax.axhline(baseline_acc, color="#7f7f7f", linestyle=":", linewidth=1.4, label=f"Student-only Baseline ({baseline_acc:.2f}%)")
     if kd_acc is not None:
-        ax.axhline(kd_acc, color="#ff7f0e", linestyle="--", linewidth=1.2, alpha=0.65, label=f"Online KD / SP ({kd_acc:.2f}%)")
+        ax.axhline(kd_acc, color="#ff7f0e", linestyle="--", linewidth=1.2, alpha=0.65, label=f"Online KD Fresh-5 ({kd_acc:.2f}%)")
 
     ax.set_xscale("log")
     all_accs = [p["acc"] for p in points] + [baseline_acc]
     ax.set_ylim(min(all_accs) - 0.18, max(all_accs) + 0.28)
     ax.set_xlabel("Transferred Teacher Artifact Storage (KB, log scale)")
-    ax.set_ylabel("CIFAR-100 Top-1 Accuracy (%)")
-    ax.set_title("Accuracy vs. Transfer Storage Pareto Frontier (ResNet-56 → ResNet-20, 3–5 Seeds)")
+    ax.set_ylabel("CIFAR-100 Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title("Final-Epoch Accuracy vs. Transfer Storage Pareto Frontier (ResNet-56 → ResNet-20)")
     ax.legend(loc="lower left", bbox_to_anchor=(0.02, 0.14), fontsize=8.0)
 
     plt.tight_layout()

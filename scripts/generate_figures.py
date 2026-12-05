@@ -40,25 +40,23 @@ def _load(name: str) -> Any:
 
 def _clean_label(tag: str, default: str) -> str:
     overrides = {
-        "baseline": "Student-only (CE) †",
+        "baseline_fresh5": "Student-only (CE, Fresh-5) ★",
+        "label_smooth": "Label Smoothing (eps=0.1)",
         "csd_v41_class": "Direct-RP (pointwise)",
         "rkd_online": "Online RKD (Park 2019)",
         "crd_online": "Online CRD (Tian 2020)",
         "dist_online_t2": "Online DIST (Huang 2022)",
         "dkd_online_b2": "Online DKD (Zhao 2022)",
-        "sp_online": "Online SP (Oracle) †",
-        "kd_online": "Online KD (Hinton) †",
+        "sp_online_fresh5": "Online SP (Oracle, Fresh-5) ★",
+        "kd_online_fresh5": "Online KD (Hinton, Fresh-5) ★",
         "fitnet_online": "Online FitNet",
         "offline_sparse_kd": "Offline Sparse-12 Logits",
-        "simhash_r64": "SimHash Rel-Only (r=64) †",
+        "rel_only_fresh5": "SimHash Rel-Only (r=64, Fresh-5) ★",
         "simhash_bg_only_r64": "Bussgang-Only (r=64)",
-        "simhash_bg_r64": "Dual orth_mse (r=64, Orig-5) †",
-        "simhash_dual_fresh5": "Dual orth_cos (r=64, Fresh-5) †",
+        "simhash_bg_r64": "Dual orth_mse (r=64, Orig-5)",
+        "simhash_dual_fresh5": "Dual orth_cos (r=64, Fresh-5) ★",
         "fp32_dual_online": "Live Online FP32-Dual Oracle",
         "fp32_dual_offline": "Offline FP32-Dual Oracle",
-        "simhash_r128": "SimHash Rel-Only (r=128)",
-        "simhash_hybrid": "SimHash + Sparse-12",
-        "simhash_dkd": "SimHash + Offline DKD",
     }
     return overrides.get(tag, default)
 
@@ -154,7 +152,7 @@ def plot_generalization_grid(out_path: str) -> None:
     ax.axhline(81.30, color="#2ca02c", linestyle="--", linewidth=1.4, label="Teacher ResNet-56 (81.30%)")
     ax.set_xticks(x); ax.set_xticklabels(lbls_d, fontsize=7.6)
     ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(d) Second Dataset: STL-10 (64x64)\n(85.5x Compression, Beats Online KD, SP & Teacher)")
+    ax.set_title("(d) Second Dataset: STL-10 (64x64)\n(85.5x Compression, Beats KD & Teacher, Ties SP)")
     ax.set_ylim(78.5, 84.0)
     ax.legend(loc="lower right", fontsize=7.8)
     for b, m, s in zip(bars, means_d, stds_d):
@@ -313,7 +311,7 @@ def plot_bit_budget_ablation(out_path: str) -> None:
         ("Bussgang\nOnly", val_sel["val_bg_only"]["val_mean"], val_sel["val_bg_only"]["val_std"], "#93c5fd"),
         ("Dual Exact\nStiefel", val_sel["val_dual_l5_exact"]["val_mean"], val_sel["val_dual_l5_exact"]["val_std"], "#8b5cf6"),
         ("Dual MSE\n(alpha=1)", val_sel["val_dual_l5_a1"]["val_mean"], val_sel["val_dual_l5_a1"]["val_std"], "#6d28d9"),
-        ("Dual Cos\n(Val Win)", val_sel["val_dual_l5_cos"]["val_mean"], val_sel["val_dual_l5_cos"]["val_std"], "#4c1d95"),
+        ("Dual Cos\n(Selected)", val_sel["val_dual_l5_cos"]["val_mean"], val_sel["val_dual_l5_cos"]["val_std"], "#4c1d95"),
     ]
     x = np.arange(len(ab_rows))
     rel_val = val_sel["val_rel_only"]["val_mean"]
@@ -346,72 +344,86 @@ def main() -> None:
     seeds5_raw = _load("summary_table1_5seed_tost_e200.json")["rows"]
     bg_tbl1 = _load("summary_bussgang_table1_e200.json")
     fresh_tbl1 = _load("summary_cifar_fresh5_and_oracles.json")
+    matched_f5 = _load("summary_cifar_fresh5_matched.json")["methods"]
 
-    all_by_tag = {r["tag"]: dict(r) for r in (main_raw + next_raw + extra_raw + calib_raw + seeds5_raw)}
-    # Add Bussgang-Procrustes 5-seed Dual and 3-seed Bussgang-Only rows
-    for key, cat in (("dual_r64_5seed", "csd_new"), ("bussgang_only_3seed", "csd_new")):
-        r = bg_tbl1[key]
-        all_by_tag[r["tag"]] = {
-            "tag": r["tag"],
-            "label": r["label"],
-            "category": cat,
-            "mean_std": r["std_mean"],
-            "std_std": r["std_std"],
-            "mean_tta": r["tta_mean"],
-            "std_tta": r["tta_std"],
-            "storage_bytes": r["storage_bytes"],
-            "storage_str": r["storage_str"],
-            "mean_sec_ep": r["sec_per_epoch"],
+    # Plot Final-Epoch Top-1 (%) as primary zero-test-peeking metric (matching Table 1)
+    all_by_tag: dict[str, dict[str, Any]] = {}
+    for r in (main_raw + next_raw + extra_raw + calib_raw + seeds5_raw):
+        d = dict(r)
+        if "mean_last" in d:
+            d["mean_std"] = d["mean_last"]
+            d["std_std"] = d["std_last"]
+        all_by_tag[d["tag"]] = d
+
+    # Exact final-epoch stds for original 5-seed Dual MSE & 3-seed Bussgang-Only
+    for tag, seeds, cat, sbytes, sstr, se in [
+        ("simhash_bg_r64", [42, 123, 456, 789, 1024], "csd_new", 400004, "390.63 KB", bg_tbl1["dual_r64_5seed"]["sec_per_epoch"]),
+        ("simhash_bg_only_r64", [42, 123, 456], "csd_new", 400004, "390.63 KB", bg_tbl1["bussgang_only_3seed"]["sec_per_epoch"]),
+    ]:
+        lasts = [json.load(open(os.path.join(RESULTS_DIR, f"{tag}_resnet20_s{s}_e200_history.json")))["val_acc"][-1] for s in seeds]
+        all_by_tag[tag] = {
+            "tag": tag, "label": tag, "category": cat,
+            "mean_std": float(np.mean(lasts)), "std_std": float(np.std(lasts, ddof=1)),
+            "storage_bytes": sbytes, "storage_str": sstr, "mean_sec_ep": se,
         }
-    # Add fresh 5-seed val-selected orth_cos and fair FP32-Dual oracles
-    fresh_specs = [
-        ("valsel_dual_fresh5", "simhash_dual_fresh5", "csd_new", 400000),
+
+    # Matched fresh 5-seed cohort [2025..2029] (zero test peeking, Final-Epoch Top-1)
+    matched_specs = [
+        ("baseline", "baseline_fresh5", "baseline", 0),
+        ("sp_online", "sp_online_fresh5", "online", 3449000),
+        ("kd_online", "kd_online_fresh5", "online", 3449000),
+        ("rel_only_r64", "rel_only_fresh5", "csd_new", 400004),
+        ("valsel_dual_r64", "simhash_dual_fresh5", "csd_new", 400004),
+    ]
+    for src_key, tag, cat, sbytes in matched_specs:
+        r = matched_f5[src_key]
+        all_by_tag[tag] = {
+            "tag": tag, "label": tag, "category": cat,
+            "mean_std": r["last_mean"], "std_std": r["last_std"],
+            "storage_bytes": sbytes, "storage_str": r["storage_str"], "mean_sec_ep": r["sec_per_epoch"],
+        }
+
+    # Fair FP32-Dual Oracles (3 seeds, Final-Epoch Top-1)
+    for src_key, tag, cat, sbytes in [
         ("fp32_dual_offline_3seed", "fp32_dual_offline", "oracle", 12800000),
         ("fp32_dual_online_3seed", "fp32_dual_online", "oracle", 3449000),
-    ]
-    for src_key, tag, cat, sbytes in fresh_specs:
+    ]:
         r = fresh_tbl1[src_key]
         all_by_tag[tag] = {
-            "tag": tag,
-            "label": tag,
-            "category": cat,
-            "mean_std": r["std_mean"],
-            "std_std": r["std_std"],
-            "mean_tta": r["tta_mean"],
-            "std_tta": r["tta_std"],
-            "storage_bytes": sbytes,
-            "storage_str": r["storage_str"],
-            "mean_sec_ep": r["sec_per_epoch"],
+            "tag": tag, "label": tag, "category": cat,
+            "mean_std": r["last_mean"], "std_std": r["last_std"],
+            "storage_bytes": sbytes, "storage_str": r["storage_str"], "mean_sec_ep": r["sec_per_epoch"],
         }
 
     for t, r in all_by_tag.items():
         r["label"] = _clean_label(t, r["label"])
 
     order = [
-        "baseline", "label_smooth", "csd_v41_class", "offline_sparse_kd",
-        "simhash_bg_only_r64", "simhash_r64", "simhash_dual_fresh5", "simhash_bg_r64",
-        "rkd_online", "crd_online", "sp_online", "kd_online", "dkd_online_b2",
-        "fitnet_online", "fp32_dual_online", "dist_online_t2",
+        "baseline_fresh5", "label_smooth", "csd_v41_class", "offline_sparse_kd",
+        "rel_only_fresh5", "simhash_bg_only_r64", "simhash_bg_r64", "simhash_dual_fresh5",
+        "rkd_online", "crd_online", "sp_online_fresh5", "kd_online_fresh5",
+        "dkd_online_b2", "fitnet_online", "fp32_dual_online", "dist_online_t2",
     ]
     main_rows = [all_by_tag[t] for t in order if t in all_by_tag]
 
-    # 1. Main comparison bar chart (200 ep, 3-5 seeds)
+    # 1. Main comparison bar chart (200 ep, Final-Epoch Top-1)
     for d in (RESULTS_DIR, PAPER_DIR):
         plot_main_benchmark(main_rows, os.path.join(d, "fig_main_comparison.png"), teacher_acc=teacher_acc)
 
-    # 2. Accuracy vs Storage Pareto Frontier (200 ep, 3-5 seeds)
+    # 2. Final-Epoch Accuracy vs Storage Pareto Frontier (200 ep, 3-5 seeds)
     pareto_specs = [
         ("csd_v41_class", "Direct-RP (148 KB)", (10, -3), "left", False),
-        ("simhash_r64", "SimHash Rel-Only\n(390.6 KB, 70.55%)", (-8, -24), "center", False),
-        ("simhash_dual_fresh5", "Dual orth_cos Fresh-5\n(390.6 KB, 71.00%)", (0, 14), "center", False),
-        ("offline_sparse_kd", "Offline Sparse-12\n(1.34 MB, 70.00%)", (10, -8), "left", False),
-        ("fp32_dual_offline", "Offline FP32-Dual\n(12.2 MB, 71.30%)", (-10, 12), "right", True),
-        ("dist_online_t2", "Online DIST (71.39%)", (-16, 4), "right", True),
-        ("fitnet_online", "Online FitNet (71.03%)", (-16, 8), "right", True),
-        ("dkd_online_b2", "Online DKD (70.91%)", (-16, -6), "right", True),
-        ("sp_online", "Online SP & KD (70.56%)", (-16, -2), "right", True),
-        ("crd_online", "Online CRD (70.11%)", (-16, -2), "right", True),
-        ("rkd_online", "Online RKD (69.33%)", (12, 0), "left", True),
+        ("rel_only_fresh5", "SimHash Rel-Only\n(390.6 KB, 69.94%)", (12, -4), "left", False),
+        ("simhash_dual_fresh5", "Dual orth_cos Fresh-5\n(390.6 KB, 70.91%)", (0, 14), "center", False),
+        ("offline_sparse_kd", "Offline Sparse-12\n(1.34 MB, 69.88%)", (-6, -24), "center", False),
+        ("fp32_dual_offline", "Offline FP32-Dual\n(12.2 MB, 71.12%)", (-10, 12), "right", True),
+        ("dist_online_t2", "Online DIST (71.14%)", (-16, 4), "right", True),
+        ("fitnet_online", "Online FitNet (70.87%)", (-16, 6), "right", True),
+        ("dkd_online_b2", "Online DKD (70.74%)", (-16, -6), "right", True),
+        ("kd_online_fresh5", "Online KD Fresh-5 (70.39%)", (-16, 3), "right", True),
+        ("sp_online_fresh5", "Online SP Fresh-5 (70.20%)", (-16, -6), "right", True),
+        ("crd_online", "Online CRD (69.90%)", (12, 0), "left", True),
+        ("rkd_online", "Online RKD (69.27%)", (12, 0), "left", True),
     ]
     pareto_pts = []
     for tag, lbl, off, ha, arrow in pareto_specs:
@@ -428,8 +440,8 @@ def main() -> None:
     for d in (RESULTS_DIR, PAPER_DIR):
         plot_pareto_frontier(
             pareto_pts, os.path.join(d, "fig_pareto_storage.png"),
-            baseline_acc=all_by_tag["baseline"]["mean_std"],
-            kd_acc=all_by_tag["kd_online"]["mean_std"],
+            baseline_acc=all_by_tag["baseline_fresh5"]["mean_std"],
+            kd_acc=all_by_tag["kd_online_fresh5"]["mean_std"],
         )
 
     # 3. Privacy & JL Geometry Audit (Linear + MLP attackers)

@@ -45,16 +45,54 @@ def h_theta(theta: float) -> float:
     return theta * (math.pi - theta) / (s * s)
 
 
-def find_dominance_cos_threshold(rhs: float) -> float:
-    """Find c_max > 0 such that h(arccos(c)) < rhs for all |c| < c_max."""
+def find_dominance_cos_threshold(rhs: float, C_T: int | None = None) -> float:
+    """Find c_max > 0 such that h(arccos(c)) < rhs * kappa(C_T, c) for all |c| < c_max."""
     lo, hi = 0.0, 0.9999
     for _ in range(60):
         mid = 0.5 * (lo + hi)
-        if h_theta(math.acos(mid)) < rhs:
+        if C_T is not None:
+            kappa = (C_T / (C_T - 1.0)) * ((C_T / (C_T + 2.0)) * (mid * mid) + (1.0 - mid * mid))
+        else:
+            kappa = 1.0
+        if h_theta(math.acos(mid)) < rhs * kappa:
             lo = mid
         else:
             hi = mid
     return lo
+
+
+def _softmax_weighted_stats(
+    G_true: torch.Tensor,
+    G_1bit: torch.Tensor,
+    G_int8: torch.Tensor,
+    c_max: float,
+    tau: float,
+    batch_size: int = 128,
+) -> dict[str, float]:
+    """Compute exact mini-batch softmax-weighted dominance share and weighted MSE."""
+    n = G_true.shape[0]
+    n_batches = n // batch_size
+    shares, mse1_list, mse8_list = [], [], []
+    eye = torch.eye(batch_size, dtype=torch.bool)
+    for bi in range(n_batches):
+        sl = slice(bi * batch_size, (bi + 1) * batch_size)
+        gt = G_true[sl, sl]
+        g1 = G_1bit[sl, sl]
+        g8 = G_int8[sl, sl]
+        logits = gt.masked_fill(eye, -1e9) / tau
+        w = torch.softmax(logits, dim=1)  # exact row-wise KL target weights
+        in_zone = (gt.abs() < c_max).float()
+        shares.append(float((w * in_zone).sum(dim=1).mean()))
+        mse1_list.append(float((w * (g1 - gt) ** 2).sum(dim=1).mean()))
+        mse8_list.append(float((w * (g8 - gt) ** 2).sum(dim=1).mean()))
+    return {
+        "tau": tau,
+        "batch_size": batch_size,
+        "softmax_weight_in_dominance_zone": round(float(np.mean(shares)), 5),
+        "softmax_weighted_mse_1bit": round(float(np.mean(mse1_list)), 5),
+        "softmax_weighted_mse_int8": round(float(np.mean(mse8_list)), 5),
+        "softmax_weighted_mse_ratio_int8_over_1bit": round(float(np.mean(mse8_list) / max(np.mean(mse1_list), 1e-12)), 2),
+    }
 
 
 def verify_normalized_estimator_mc(C: int = 64, B: int = 64, b: int = 8, n_trials: int = 5000) -> list[dict]:
@@ -134,7 +172,7 @@ def check_real_pair_distributions() -> dict:
         G = u @ u.T
         mask = ~torch.eye(len(u), dtype=torch.bool)
         vals = G[mask].abs().numpy()
-        c_max = find_dominance_cos_threshold(8.0 - 64.0 / 64.0)
+        c_max = find_dominance_cos_threshold(8.0 - 64.0 / 64.0, C_T=64)
         frac_in = float((vals < c_max).mean())
         # Also measure actual empirical pairwise MAE: 1-bit r=64 vs INT8 r=8 (normalized)
         R64 = make_random_matrix(64, 64, seed=42, orthogonal=True)
@@ -143,6 +181,7 @@ def check_real_pair_distributions() -> dict:
         s8 = F.normalize(dequantize_fingerprints(quantize_fingerprints(u @ R8, mode="int8")), p=2, dim=1)
         G_1bit = charikar_cosine_matrix(s1)
         G_int8 = s8 @ s8.T
+        sw = _softmax_weighted_stats(G, G_1bit, G_int8, c_max=c_max, tau=0.15, batch_size=128)
         out["resnet56_c64_b64"] = {
             "rhs": 7.0,
             "c_max": round(c_max, 4),
@@ -152,6 +191,7 @@ def check_real_pair_distributions() -> dict:
             "emp_mse_int8_r8_norm": round(float(((G_int8[mask] - G[mask]) ** 2).mean()), 5),
             "emp_mae_1bit_r64": round(float((G_1bit[mask] - G[mask]).abs().mean()), 5),
             "emp_mae_int8_r8_norm": round(float((G_int8[mask] - G[mask]).abs().mean()), 5),
+            **sw,
         }
 
     # 2. ResNet-32x4 (C_T=256, r=64): PCA+RandOrth vs Haar RandOrth bias-variance check
@@ -188,18 +228,22 @@ def check_real_pair_distributions() -> dict:
         G_true = u @ u.T
         mask = ~torch.eye(len(u), dtype=torch.bool)
         vals = G_true[mask].abs().numpy()
-        c_max_128 = find_dominance_cos_threshold(8.0 - 128.0 / 1024.0)
-        c_max_256 = find_dominance_cos_threshold(8.0 - 256.0 / 1024.0)
+        c_max_128 = find_dominance_cos_threshold(8.0 - 128.0 / 1024.0, C_T=1024)
+        c_max_256 = find_dominance_cos_threshold(8.0 - 256.0 / 1024.0, C_T=1024)
 
         R_1bit_128 = make_random_matrix(1024, 128, seed=42, orthogonal=True)
         R_pca_128, eta_128 = make_pca_rand_orth_matrix(u_all, 128, seed=42)
+        R_pca_256, eta_256 = make_pca_rand_orth_matrix(u_all, 256, seed=42)
         R_int8_32 = make_random_matrix(1024, 32, seed=42, orthogonal=True)
         G_1bit = charikar_cosine_matrix(dequantize_fingerprints(quantize_fingerprints(u @ R_1bit_128, mode="1bit")))
         G_pca = charikar_cosine_matrix(dequantize_fingerprints(quantize_fingerprints(u @ R_pca_128, mode="1bit")))
+        G_pca_256 = charikar_cosine_matrix(dequantize_fingerprints(quantize_fingerprints(u @ R_pca_256, mode="1bit")))
         s8 = F.normalize(dequantize_fingerprints(quantize_fingerprints(u @ R_int8_32, mode="int8")), p=2, dim=1)
         G_int8 = s8 @ s8.T
         u_sub = F.normalize(u @ R_pca_128, p=2, dim=1)
         G_sub = u_sub @ u_sub.T
+        sw_128 = _softmax_weighted_stats(G_true, G_1bit, G_int8, c_max=c_max_128, tau=0.07, batch_size=128)
+        sw_256 = _softmax_weighted_stats(G_true, G_pca_256, G_int8, c_max=c_max_256, tau=0.07, batch_size=128)
 
         out["bge_large_c1024"] = {
             "c_max_B128": round(c_max_128, 4),
@@ -207,10 +251,14 @@ def check_real_pair_distributions() -> dict:
             "c_max_B256": round(c_max_256, 4),
             "frac_in_zone_B256": round(float((vals < c_max_256).mean()), 5),
             "eta_128_pca": round(eta_128, 4),
+            "eta_256_pca": round(eta_256, 4),
             "emp_mse_1bit_rand_r128": round(float(((G_1bit[mask] - G_true[mask]) ** 2).mean()), 5),
             "emp_mse_1bit_pca_r128": round(float(((G_pca[mask] - G_true[mask]) ** 2).mean()), 5),
+            "emp_mse_1bit_pca_r256": round(float(((G_pca_256[mask] - G_true[mask]) ** 2).mean()), 5),
             "emp_mse_int8_r32_norm": round(float(((G_int8[mask] - G_true[mask]) ** 2).mean()), 5),
             "pca_subspace_shift_mae": round(float((G_sub[mask] - G_true[mask]).abs().mean()), 5),
+            "softmax_B128_rand": sw_128,
+            "softmax_B256_pca": sw_256,
         }
     return out
 
