@@ -81,9 +81,12 @@ python scripts/run_tier_b.py --stage all
 python scripts/run_tier_c.py --stage all
 python scripts/run_nlp_bge_bench.py
 
-# 6. Single-shot ImageNet-1K (ResNet-34 -> ResNet-18, r=128 PCA+RandOrth Dual Bussgang) on Colab Pro A100
-python scripts/run_imagenet_colab.py --stage preflight --data-dir /content/imagenet
-python scripts/run_imagenet_colab.py --stage all --data-dir /content/imagenet --epochs 100
+# 6. Cloud GPU Pre-Flight (CIFAR-100 CUDA FP32/BF16 port check) & ImageNet-1K Suite (see docs/CLOUD_GPU_RUNBOOK.md)
+python scripts/run_cifar_cuda_port_check.py --work-dir /tmp/cuda_port_check --preset fast --compare-bf16
+python scripts/run_imagenet_colab.py --stage diagnose --data-dir /data/imagenet --work-dir /out/imagenet
+python scripts/run_imagenet_colab.py --stage profile_gpu --work-dir /out/imagenet --r 128 --batch-size 256
+python scripts/run_imagenet_colab.py --stage pilot --data-dir /data/imagenet --work-dir /out/imagenet
+python scripts/run_imagenet_colab.py --stage suite --data-dir /data/imagenet --work-dir /out/imagenet
 
 # 7. Regenerate all 7 publication-grade 300-dpi figures directly from results/*.json
 python scripts/generate_method_diagram.py
@@ -118,7 +121,8 @@ cosine-similarity-distillation/
 │   ├── run_nlp_bussgang.py              # 5-seed Dual Bussgang on 335M BGE-large -> 11.2M BERT-mini
 │   ├── run_stiefel_sweep.py             # Controlled Stiefel penalty, exact Newton-Schulz, and lambda_BP sweeps
 │   ├── run_bussgang_ablation.py         # 100-epoch Bussgang loss / scale / orthogonality ablations
-│   ├── run_imagenet_colab.py            # Production Colab Pro A100 ImageNet-1K runner (ResNet-34 -> ResNet-18, atomic checkpoints)
+│   ├── run_cifar_cuda_port_check.py     # Cloud-GPU pre-flight: Table 2 CIFAR-100 strict FP32 vs BF16 port verification
+│   ├── run_imagenet_colab.py            # Complete ImageNet-1K cloud-GPU suite (diagnostics, GPU profiler, crop-mismatch pilot, priority suite)
 │   ├── run_cifar_benchmarks.py          # Resumable multi-stage CIFAR-100 benchmark orchestrator
 │   ├── run_nlp_bge_bench.py             # Baseline headless NLP distillation benchmark (Online SP, FP32 Oracle, INT8, Reimers MSE)
 │   ├── run_stl10_bench.py               # STL-10 (64x64) benchmark and CIFAR-100 -> STL-10 transfer probing
@@ -129,12 +133,14 @@ cosine-similarity-distillation/
 │   ├── generate_method_diagram.py       # Generates Figure 1 two-phase architecture overview diagram
 │   ├── storage_audit.py                 # Exact byte-accurate storage audit across all methods
 │   └── check_imports.py                 # Verifies all library and script imports
+├── docs/
+│   └── CLOUD_GPU_RUNBOOK.md             # Step-by-step cloud NVIDIA GPU runbook (CIFAR port check + ImageNet-1K suite)
 ├── paper/
 │   ├── template.pdf                     # Compiled 25-page preprint PDF (Algorithm 1 and Appendix proofs of Propositions 1--3 and Theorem 1)
 │   ├── template.tex                     # Full LaTeX paper (Prop. 1--3, Lemma 1, Theorem 1, 7 figures, 8 tables)
 │   ├── references.bib                   # Complete bibliography (27 references)
 │   └── fig_*.png                        # 7 generated 300-dpi publication figures
-└── tests/                               # 42 unit tests covering math, bit-packing, PCA+RandOrth, Bussgang-Procrustes, privacy
+└── tests/                               # 49 unit tests covering math, bit-packing, PCA+RandOrth, Bussgang-Procrustes, privacy, cloud GPU suite
 ```
 
 ## License
