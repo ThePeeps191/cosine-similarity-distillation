@@ -209,12 +209,16 @@ def train_imagenet_student(
     work_dir: str,
     sketch_path: str,
     method: str = "simhash_bussgang",
-    epochs: int = 90,
+    epochs: int = 100,
     batch_size: int = 256,
     num_workers: int = 8,
     lr: float = 0.1,
+    tau_rel: float = 0.15,
     lam_rel: float = 5.0,
     lam_bg: float = 5.0,
+    kd_alpha: float = 0.5,
+    kd_temp: float = 1.0,
+    use_bf16: bool = False,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Phase 2: Teacher-free ResNet-18 training on ImageNet-1K with automatic Drive resume."""
@@ -239,13 +243,19 @@ def train_imagenet_student(
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers, pin_memory=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
 
-    if method != "baseline":
+    teacher = None
+    if method in ("simhash", "simhash_bussgang"):
         sk = torch.load(sketch_path, map_location="cpu", weights_only=False)
         packed_bits = sk["packed_bits"].to(device)  # ~19.6 MB packed uint8 directly in GPU VRAM!
         r = int(sk["r"])
         eta_r = float(sk["eta_r"])
         payload_bytes = int(sk["payload_bytes"])
         alpha_bg = math.sqrt((2.0 / math.pi) * eta_r)
+    elif method == "kd_online":
+        teacher = torchvision.models.resnet34(weights=torchvision.models.ResNet34_Weights.IMAGENET1K_V1).to(device, memory_format=torch.channels_last).eval()
+        for p in teacher.parameters():
+            p.requires_grad = False
+        packed_bits, r, eta_r, payload_bytes, alpha_bg = None, 0, 1.0, int(sum(p.numel() * p.element_size() for p in teacher.parameters())), math.sqrt(2.0 / math.pi)
     else:
         packed_bits, r, eta_r, payload_bytes, alpha_bg = None, 0, 1.0, 0, math.sqrt(2.0 / math.pi)
 
@@ -257,6 +267,7 @@ def train_imagenet_student(
 
     ckpt_path = os.path.join(work_dir, f"ckpt_{method}_r{r}_s{seed}.pt")
     start_ep, best_top1, best_top5 = 1, 0.0, 0.0
+    final_top1, final_top5 = 0.0, 0.0
     ema_s = torch.zeros(1, 512, device=device)
     ema_init = False
 
@@ -274,6 +285,7 @@ def train_imagenet_student(
         print(f"[Resume] Loaded {ckpt_path} at epoch {start_ep} (best Top-1={best_top1:.2f}%)", flush=True)
 
     t0 = time.time()
+    ep_times: list[float] = []
     for ep in range(start_ep, epochs + 1):
         student.train()
         if bg_proj is not None:
@@ -284,13 +296,25 @@ def train_imagenet_student(
             imgs = imgs.to(device, memory_format=torch.channels_last, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            with torch.autocast(device.type, dtype=torch.bfloat16 if device.type == "cuda" else torch.float32, enabled=(device.type == "cuda")):
+            amp_en = (device.type == "cuda") and use_bf16
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp_en):
                 logits, feat = _extract_penultimate(student, imgs)
+                if teacher is not None:
+                    with torch.no_grad():
+                        t_logits = teacher(imgs)
             logits_f, feat_f = logits.float(), feat.float()
             ce = F.cross_entropy(logits_f, targets)
 
             if method == "baseline":
                 loss = ce
+            elif method == "kd_online":
+                t_logits_f = t_logits.float()
+                kl = F.kl_div(
+                    F.log_softmax(logits_f / kd_temp, dim=1),
+                    F.softmax(t_logits_f / kd_temp, dim=1),
+                    reduction="batchmean",
+                ) * (kd_temp * kd_temp)
+                loss = (1.0 - kd_alpha) * ce + kd_alpha * kl
             else:
                 with torch.no_grad():
                     bm = feat_f.mean(0, keepdim=True)
@@ -301,7 +325,7 @@ def train_imagenet_student(
                         ema_s.mul_(0.9).add_(bm, alpha=0.1)
                 s_norm = center_and_normalize(feat_f, ema_s)
                 t_b = _unpack_batch_signs(packed_bits, idx, r, device)
-                l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=0.15, kl_weight=1.0, mse_weight=1.0)
+                l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
                 loss = ce + warm * lam_rel * l_rel
                 if bg_proj is not None and lam_bg > 0.0:
                     # Scale-free Stiefel cosine (strict 5k-val winner; avoids r < C_S norm mismatch!)
@@ -312,7 +336,10 @@ def train_imagenet_student(
             opt.step()
 
         sched.step()
+        ep_sec = time.time() - ep_t0
+        ep_times.append(ep_sec)
         top1, top5 = evaluate_imagenet(student, val_loader, device)
+        final_top1, final_top5 = top1, top5
         if top1 > best_top1:
             best_top1, best_top5 = top1, top5
         _atomic_torch_save({
@@ -322,11 +349,15 @@ def train_imagenet_student(
             "ema_s": ema_s, "ema_init": ema_init,
             "best_top1": best_top1, "best_top5": best_top5,
         }, ckpt_path)
-        print(f"[ImageNet {method} r={r}] Ep {ep:2d}/{epochs} | Top-1 {top1:.2f}% (Best {best_top1:.2f}%) | Top-5 {top5:.2f}% | {time.time()-ep_t0:.0f}s/ep", flush=True)
+        print(f"[ImageNet {method} r={r}] Ep {ep:2d}/{epochs} | Top-1 {top1:.2f}% (Best {best_top1:.2f}%) | Top-5 {top5:.2f}% | {ep_sec:.0f}s/ep", flush=True)
 
     summary = {
         "method": method, "r": r, "epochs": epochs, "seed": seed,
+        "precision": "bf16" if use_bf16 else "fp32",
+        "tau_rel": tau_rel, "lam_rel": lam_rel, "lam_bg": lam_bg,
+        "final_top1": final_top1, "final_top5": final_top5,
         "best_top1": best_top1, "best_top5": best_top5,
+        "sec_per_epoch": float(np.mean(ep_times)) if ep_times else 0.0,
         "payload_bytes": payload_bytes, "storage_str": format_bytes(payload_bytes),
         "total_hours": (time.time() - t0) / 3600.0,
     }
@@ -339,10 +370,14 @@ def main() -> None:
     p.add_argument("--stage", default="both", choices=["preflight", "extract", "train", "both"])
     p.add_argument("--data-dir", required=True)
     p.add_argument("--work-dir", required=True)
-    p.add_argument("--method", default="simhash_bussgang", choices=["baseline", "simhash", "simhash_bussgang"])
+    p.add_argument("--method", default="simhash_bussgang", choices=["baseline", "kd_online", "simhash", "simhash_bussgang"])
     p.add_argument("--r", type=int, default=128)
     p.add_argument("--epochs", type=int, default=100)
     p.add_argument("--batch-size", type=int, default=256)
+    p.add_argument("--tau-rel", type=float, default=0.15)
+    p.add_argument("--lam-rel", type=float, default=5.0)
+    p.add_argument("--lam-bg", type=float, default=5.0)
+    p.add_argument("--bf16", action="store_true", help="Enable CUDA bfloat16 autocast (default: exact FP32 matching mdistiller).")
     p.add_argument("--num-workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
@@ -351,10 +386,15 @@ def main() -> None:
     if args.stage == "preflight":
         return
     sk_path = os.path.join(args.work_dir, f"imagenet_resnet34_simhash_r{args.r}_1bit.pt")
-    if args.stage in ("extract", "both"):
+    if args.stage in ("extract", "both") and args.method in ("simhash", "simhash_bussgang"):
         sk_path = extract_imagenet_sketches(args.data_dir, args.work_dir, r=args.r, batch_size=args.batch_size, num_workers=args.num_workers, seed=args.seed)
     if args.stage in ("train", "both"):
-        train_imagenet_student(args.data_dir, args.work_dir, sk_path, method=args.method, epochs=args.epochs, batch_size=args.batch_size, num_workers=args.num_workers, seed=args.seed)
+        train_imagenet_student(
+            args.data_dir, args.work_dir, sk_path, method=args.method,
+            epochs=args.epochs, batch_size=args.batch_size,
+            tau_rel=args.tau_rel, lam_rel=args.lam_rel, lam_bg=args.lam_bg,
+            use_bf16=args.bf16, num_workers=args.num_workers, seed=args.seed,
+        )
 
 
 if __name__ == "__main__":

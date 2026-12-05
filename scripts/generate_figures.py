@@ -168,16 +168,15 @@ def plot_training_curves_and_hardware(main_rows: list[dict[str, Any]], out_path:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.8, 4.9), gridspec_kw={"width_ratios": [1.28, 1.12]})
 
     curve_specs = [
-        ("baseline", "Student-only (CE, 5 seeds)", "#7f7f7f", "--"),
-        ("csd_v41_class", "Direct-RP (148 KB)", "#d62728", ":"),
-        ("kd_online", "Online KD (3.29 MB, 5 seeds)", "#ff7f0e", "-."),
-        ("sp_online", "Online SP Oracle (3.29 MB, 5 seeds)", "#2ca02c", "--"),
-        ("simhash_r64", "SimHash Rel-Only r=64 (391 KB, 5 seeds)", "#6baed6", "-."),
-        ("simhash_bg_r64", "SimHash-CSD + Bussgang r=64 (391 KB, 5 seeds)", "#08306b", "-"),
+        ("baseline", "Student-only CE (Fresh-5, 68.83% Final)", "#7f7f7f", "--", [2025, 2026, 2027, 2028, 2029]),
+        ("simhash_r64", "SimHash Rel-Only r=64 (Fresh-5, 69.94%)", "#6baed6", "-.", [2025, 2026, 2027, 2028, 2029]),
+        ("sp_online", "Online SP Oracle (Fresh-5, 70.20%)", "#2ca02c", "--", [2025, 2026, 2027, 2028, 2029]),
+        ("kd_online", "Online KD Hinton (Fresh-5, 70.39%)", "#ff7f0e", "-.", [2025, 2026, 2027, 2028, 2029]),
+        ("valsel_dual_r64", "Val-Selected Dual Cos r=64 (Fresh-5, 70.91%)", "#08306b", "-", [2025, 2026, 2027, 2028, 2029]),
     ]
-    for tag, label, color, ls in curve_specs:
+    for tag, label, color, ls, seeds in curve_specs:
         curves = []
-        for seed in [42, 123, 456, 789, 1024]:
+        for seed in seeds:
             p = os.path.join(RESULTS_DIR, f"{tag}_resnet20_s{seed}_e200_history.json")
             if os.path.exists(p):
                 curves.append(json.load(open(p))["val_acc"])
@@ -187,13 +186,13 @@ def plot_training_curves_and_hardware(main_rows: list[dict[str, Any]], out_path:
         mean = arr.mean(axis=0)
         std = arr.std(axis=0, ddof=1) if len(curves) > 1 else np.zeros_like(mean)
         epochs = np.arange(1, len(mean) + 1)
-        lw = 2.2 if tag == "simhash_bg_r64" else 1.6
+        lw = 2.2 if tag == "valsel_dual_r64" else 1.6
         ax1.plot(epochs, mean, label=label, color=color, linestyle=ls, linewidth=lw)
         ax1.fill_between(epochs, mean - std, mean + std, color=color, alpha=0.11)
 
     ax1.set_xlabel("Training Epoch")
     ax1.set_ylabel("CIFAR-100 Top-1 Test Accuracy (%)")
-    ax1.set_title("(a) Test Accuracy Trajectories (5-Seed Mean ± Std)")
+    ax1.set_title("(a) Matched Fresh 5-Seed Trajectories (2025--2029)")
     ax1.set_xlim(1, 200)
     ax1.set_ylim(42, 72.6)
     ax1.legend(loc="lower right", fontsize=7.6)
