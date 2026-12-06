@@ -369,8 +369,8 @@ def main() -> None:
     # Matched fresh 5-seed cohort [2025..2029] (zero test peeking, Final-Epoch Top-1)
     matched_specs = [
         ("baseline", "baseline_fresh5", "baseline", 0),
-        ("sp_online", "sp_online_fresh5", "online", 3449000),
-        ("kd_online", "kd_online_fresh5", "online", 3449000),
+        ("sp_online", "sp_online_fresh5", "online", 3446480),
+        ("kd_online", "kd_online_fresh5", "online", 3446480),
         ("rel_only_r64", "rel_only_fresh5", "csd_new", 400004),
         ("valsel_dual_r64", "simhash_dual_fresh5", "csd_new", 400004),
     ]
@@ -385,7 +385,7 @@ def main() -> None:
     # Fair FP32-Dual Oracles (3 seeds, Final-Epoch Top-1)
     for src_key, tag, cat, sbytes in [
         ("fp32_dual_offline_3seed", "fp32_dual_offline", "oracle", 12800000),
-        ("fp32_dual_online_3seed", "fp32_dual_online", "oracle", 3449000),
+        ("fp32_dual_online_3seed", "fp32_dual_online", "oracle", 3446480),
     ]:
         r = fresh_tbl1[src_key]
         all_by_tag[tag] = {

@@ -5,7 +5,7 @@ tensors, quantization scales, and 4-byte PRNG seeds — zero hidden overhead),
 and online teacher-forward counts. No GPU required.
 
 Run:
-    python storage_calcs.py
+    python scripts/storage_audit.py
 """
 
 from __future__ import annotations

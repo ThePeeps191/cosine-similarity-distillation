@@ -254,10 +254,24 @@ def prepare_teacher_cache(
     teacher_ckpt: str | None = None,
     n_augmentations: int = 8,
     force: bool = False,
+    cache_key_by_ckpt: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Load or extract multi-view teacher features once, then discard teacher."""
+    import hashlib
+
     teacher_ckpt = teacher_ckpt or os.path.join(config.results_dir, f"teacher_{teacher_arch}_s42.pth")
-    cache_path = os.path.join(config.results_dir, f"teacher_{teacher_arch}_feats_n{n_augmentations}.pt")
+    if cache_key_by_ckpt and os.path.exists(teacher_ckpt):
+        h = hashlib.sha1()
+        with open(teacher_ckpt, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        prec_tag = "bf16" if (config.use_amp and config.amp_dtype == torch.bfloat16) else "fp32"
+        cache_path = os.path.join(
+            config.results_dir,
+            f"teacher_{teacher_arch}_feats_n{n_augmentations}_{prec_tag}_{h.hexdigest()[:10]}.pt",
+        )
+    else:
+        cache_path = os.path.join(config.results_dir, f"teacher_{teacher_arch}_feats_n{n_augmentations}.pt")
 
     if os.path.exists(cache_path) and not force:
         return torch.load(cache_path, map_location="cpu", weights_only=False)

@@ -77,12 +77,14 @@ def make_pca_rand_orth_matrix(
     When r < C_T (e.g. wide teachers such as ResNet-32x4 C_T=256 or BGE-large
     C_T=1024), pure isotropic random projection retains only r/C_T of the feature
     variance. Projecting onto the top-r PCA basis P_pca first and then applying
-    an isotropic random orthogonal rotation Q_rand preserves Charikar's unbiased
-    angle estimation (zero ITQ cube-corner snapping bias) while capturing >90%
-    of teacher variance at ZERO extra offline storage bytes.
+    an isotropic random orthogonal rotation Q_rand preserves Charikar's
+    asymptotically unbiased angle estimator within the top-r subspace (avoiding
+    ITQ cube-corner snapping) while capturing >90% of teacher variance at zero
+    extra offline storage bytes.
 
     Returns ``(R, energy_frac)`` where ``energy_frac`` is the retained variance
-    fraction eta_r in (0, 1] used for exact Bussgang scaling alpha* = sqrt(2/pi * eta_r).
+    fraction eta_r in (0, 1] (used for subspace-scaled Bussgang targets; default
+    unit-normalized target scale is alpha* = sqrt(2/pi)).
     """
     x = features_unit.detach().cpu().float()
     N, C = x.shape
@@ -436,7 +438,7 @@ def bussgang_1bit_loss(
     onto 1-bit random hyperplane signs b_i = sign(u_i R) recovers the continuous
     teacher embedding u_i R (cos > 0.98) without storing any extra bytes.
 
-    Optimal Bussgang scale: alpha* = sqrt(2/pi) ~= 0.7979 (Theorem 2).
+    Optimal unit-sphere Bussgang scale: alpha* = sqrt(2/pi) ~= 0.7979 (Proposition 3).
     """
     z_s = projector(s_feat.float())
     b_unit = F.normalize(t_sketch_batch.float(), p=2, dim=1)
@@ -1232,7 +1234,7 @@ def audit_privacy_inversion(
                 nn.Linear(128, C),
             )
             opt_mlp = torch.optim.Adam(mlp.parameters(), lr=3e-3)
-            # Train quickly on mini-batches (up to 4000 samples for speed)
+            # Train quickly on mini-batches (up to 8000 samples for speed)
             n_mlp_tr = min(len(X_tr), 8000)
             Xm_tr, Ym_tr = X_tr[:n_mlp_tr], Y_tr[:n_mlp_tr]
             for _ in range(15):

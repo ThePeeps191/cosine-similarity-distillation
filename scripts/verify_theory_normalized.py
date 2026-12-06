@@ -46,14 +46,11 @@ def h_theta(theta: float) -> float:
 
 
 def find_dominance_cos_threshold(rhs: float, C_T: int | None = None) -> float:
-    """Find c_max > 0 such that h(arccos(c)) < rhs * kappa(C_T, c) for all |c| < c_max."""
+    """Find c_max > 0 such that h(arccos(c)) < rhs * kappa(C_T) for all |c| < c_max."""
     lo, hi = 0.0, 0.9999
+    kappa = (C_T * C_T) / ((C_T - 1.0) * (C_T + 2.0)) if C_T is not None else 1.0
     for _ in range(60):
         mid = 0.5 * (lo + hi)
-        if C_T is not None:
-            kappa = (C_T / (C_T - 1.0)) * ((C_T / (C_T + 2.0)) * (mid * mid) + (1.0 - mid * mid))
-        else:
-            kappa = 1.0
         if h_theta(math.acos(mid)) < rhs * kappa:
             lo = mid
         else:
@@ -145,7 +142,8 @@ def verify_normalized_estimator_mc(C: int = 64, B: int = 64, b: int = 8, n_trial
             g_iid = math.sin(0.5 * math.pi * float(bu_i @ bv_i) / r_1)
             err_1bit_iid.append((g_iid - c) ** 2)
 
-        theo_norm = ((1.0 / r_b) - (1.0 / C)) * (C / (C - 1.0)) * ((1.0 - c * c) ** 2)
+        kappa_c = (C * C) / ((C - 1.0) * (C + 2.0))
+        theo_norm = ((1.0 / r_b) - (1.0 / C)) * kappa_c * ((1.0 - c * c) ** 2)
         theo_1bit = (theta * (math.pi - theta) / r_1) * (math.sin(theta) ** 2)
         rows.append({
             "cos": c,

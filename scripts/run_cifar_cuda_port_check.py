@@ -1,26 +1,34 @@
 """Cloud-GPU Pre-Flight: CIFAR-100 Table 2 CUDA FP32 vs BF16 Port Verification.
 
-Before spending cloud GPU hours on ImageNet-1K, run this fast (~15-30 min on 1x A100)
-verification script on CIFAR-100 under our exact Table 2 240-epoch CRD protocol
+Before spending cloud GPU hours on ImageNet-1K, run this verification script on
+CIFAR-100 under our exact Table 2 240-epoch CRD protocol
 (ResNet-56 -> ResNet-20, BS=64, lr=0.05, MultiStepLR [150, 180, 210], wd=5e-4):
 
   1. Catches any Apple MPS vs NVIDIA CUDA numerical or implementation differences
      before they cost ImageNet GPU hours.
   2. Directly tests the paper's bfloat16 hypothesis for why our Apple MPS bfloat16
-     online logit-KD / DIST / DKD / CRD baselines sit ~0.4-1.1 pp below published
-     FP32 CUDA numbers (e.g., KD ~70.66, DKD ~71.97, DIST ~71.75, CRD ~71.16).
-  3. Measures exact NVIDIA CUDA GPU speed (s/ep) and peak VRAM (MB) on CIFAR-100
-     for offline Dual SimHash-CSD vs online teachers.
+     online logit-KD / DIST / DKD baselines sit ~0.4-1.1 pp below published FP32
+     CUDA numbers (note: CRD uses shared batch negatives rather than per-anchor
+     RepDistiller negatives, so its gap is algorithmic rather than precision-only).
+  3. Compares single-seed runs against the exact Mac seed-42 numbers (not 3-seed
+     means!) and multi-seed runs against the 3-seed Mac means.
+  4. Requires an explicit --teacher-ckpt (your uploaded Mac teacher_resnet56_s42.pth)
+     unless --train-teacher is explicitly passed, preventing silent teacher-identity
+     confounding on fresh cloud clones.
 
 Usage:
-    # Fast port check (~15 min on A100): FP32 on Dual, Baseline, KD, DKD (seed 42)
-    python scripts/run_cifar_cuda_port_check.py --work-dir /tmp/cuda_port_check --preset fast
+    # Recommended minimal 2-method FP32 vs BF16 head-to-head on 3 seeds (uses Mac teacher):
+    python scripts/run_cifar_cuda_port_check.py \
+        --work-dir /tmp/cuda_port_check \
+        --teacher-ckpt /path/to/teacher_resnet56_s42.pth \
+        --methods crd_simhash_dual_r64 crd_dkd_b2_online \
+        --seeds 42 123 456 --compare-bf16 --compile
 
-    # Direct FP32 vs BF16 head-to-head test on CUDA (tests the bfloat16 hypothesis):
-    python scripts/run_cifar_cuda_port_check.py --work-dir /tmp/cuda_port_check --preset fast --compare-bf16
-
-    # Full Table 2 replication in FP32 on CUDA:
-    python scripts/run_cifar_cuda_port_check.py --work-dir /tmp/cuda_port_check --preset full
+    # Full Table 2 replication in strict IEEE FP32 on CUDA:
+    python scripts/run_cifar_cuda_port_check.py \
+        --work-dir /tmp/cuda_port_check \
+        --teacher-ckpt /path/to/teacher_resnet56_s42.pth \
+        --preset full --seeds 42 123 456
 """
 
 from __future__ import annotations
@@ -38,22 +46,24 @@ import json
 import os
 from typing import Any
 
+import numpy as np
 import torch
 
 from simhash_csd.config import Config
 from simhash_csd.trainer import prepare_teacher_cache, train_student, train_teacher_model
+from simhash_csd.utils import set_seed
 
 
-# Exact Apple M6 MPS reference values from Table 2 (results/summary_crd_240_full3seed.json)
+# Exact Apple M6 MPS reference values from Table 2 (3-seed means + exact seed-42 runs)
 MAC_MPS_TABLE2_REF: dict[str, dict[str, float]] = {
-    "crd_baseline":         {"final_mean": 68.84, "best_mean": 69.31, "sec_per_epoch": 8.53},
-    "crd_simhash_r64":      {"final_mean": 69.60, "best_mean": 70.20, "sec_per_epoch": 9.25},
-    "crd_simhash_dual_r64": {"final_mean": 70.61, "best_mean": 70.98, "sec_per_epoch": 9.38},
-    "crd_kd_online":        {"final_mean": 69.82, "best_mean": 70.24, "sec_per_epoch": 16.50},
-    "crd_sp_online":        {"final_mean": 70.02, "best_mean": 70.41, "sec_per_epoch": 18.08},
-    "crd_dist_online":      {"final_mean": 70.88, "best_mean": 71.15, "sec_per_epoch": 18.11},
-    "crd_dkd_b2_online":    {"final_mean": 70.87, "best_mean": 71.25, "sec_per_epoch": 16.71},
-    "crd_crd_online":       {"final_mean": 69.86, "best_mean": 70.08, "sec_per_epoch": 33.03},
+    "crd_baseline":         {"final_mean": 68.84, "best_mean": 69.31, "s42_final": 69.42, "s42_best": 69.61, "sec_per_epoch": 8.53},
+    "crd_simhash_r64":      {"final_mean": 69.60, "best_mean": 70.20, "s42_final": 69.71, "s42_best": 70.06, "sec_per_epoch": 9.25},
+    "crd_simhash_dual_r64": {"final_mean": 70.61, "best_mean": 70.98, "s42_final": 70.32, "s42_best": 70.60, "sec_per_epoch": 9.38},
+    "crd_kd_online":        {"final_mean": 69.82, "best_mean": 70.24, "s42_final": 69.92, "s42_best": 70.27, "sec_per_epoch": 16.50},
+    "crd_sp_online":        {"final_mean": 70.02, "best_mean": 70.41, "s42_final": 70.32, "s42_best": 70.72, "sec_per_epoch": 18.08},
+    "crd_dist_online":      {"final_mean": 70.88, "best_mean": 71.15, "s42_final": 70.77, "s42_best": 70.93, "sec_per_epoch": 18.11},
+    "crd_dkd_b2_online":    {"final_mean": 70.87, "best_mean": 71.25, "s42_final": 71.21, "s42_best": 71.54, "sec_per_epoch": 16.71},
+    "crd_crd_online":       {"final_mean": 69.86, "best_mean": 70.08, "s42_final": 70.14, "s42_best": 70.14, "sec_per_epoch": 33.03},
 }
 
 
@@ -79,7 +89,7 @@ def get_table2_specs() -> dict[str, dict[str, Any]]:
 
 
 PRESETS: dict[str, list[str]] = {
-    "smoke": ["crd_baseline", "crd_simhash_dual_r64"],
+    "smoke": ["crd_simhash_dual_r64", "crd_dkd_b2_online"],
     "fast": ["crd_baseline", "crd_simhash_dual_r64", "crd_kd_online", "crd_dkd_b2_online"],
     "full": [
         "crd_baseline",
@@ -94,29 +104,50 @@ PRESETS: dict[str, list[str]] = {
 }
 
 
-def _configure_precision(cfg: Config, precision: str, strict_fp32: bool, use_compile: bool) -> None:
+def _configure_precision(
+    cfg: Config,
+    precision: str,
+    allow_tf32: bool,
+    use_compile: bool,
+    deterministic: bool = False,
+) -> dict[str, Any]:
+    """Explicitly configure AMP, TF32, and cuDNN flags without leaking state across arms."""
     cfg.use_compile = use_compile and cfg.device.type in ("cuda", "mps")
     if precision == "fp32":
         cfg.use_amp = False
-        if torch.cuda.is_available() and strict_fp32:
-            torch.backends.cuda.matmul.allow_tf32 = False
-            torch.backends.cudnn.allow_tf32 = False
     elif precision == "bf16":
         cfg.use_amp = cfg.device.type in ("cuda", "mps")
         cfg.amp_dtype = torch.bfloat16
     else:
         raise ValueError(f"Unsupported precision: {precision}")
 
+    tf32_effective = bool(allow_tf32)
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = tf32_effective
+        torch.backends.cudnn.allow_tf32 = tf32_effective
+        torch.backends.cudnn.deterministic = deterministic
+        torch.backends.cudnn.benchmark = not deterministic
+
+    return {
+        "precision": precision,
+        "use_amp": cfg.use_amp,
+        "tf32_enabled": tf32_effective,
+        "cudnn_deterministic": deterministic,
+        "use_compile": cfg.use_compile,
+    }
+
 
 def run_port_check(
     work_dir: str,
     methods: list[str],
     precisions: list[str],
-    seed: int = 42,
+    seeds: list[int] = [42],
     epochs: int = 240,
     teacher_ckpt: str | None = None,
-    strict_fp32: bool = True,
+    train_teacher: bool = False,
+    allow_tf32: bool = False,
     use_compile: bool = False,
+    deterministic: bool = False,
 ) -> dict[str, Any]:
     os.makedirs(work_dir, exist_ok=True)
     specs = get_table2_specs()
@@ -124,21 +155,24 @@ def run_port_check(
         if m not in specs:
             raise ValueError(f"Unknown method '{m}'. Valid choices: {sorted(specs.keys())}")
 
-    base_cfg = Config()
-    base_cfg.results_dir = work_dir
-    _configure_precision(base_cfg, "fp32", strict_fp32=strict_fp32, use_compile=use_compile)
-
-    # Ensure ResNet-56 teacher checkpoint exists (use provided checkpoint or train once in FP32)
     resolved_ckpt = teacher_ckpt or os.path.join(work_dir, "teacher_resnet56_s42.pth")
     if not os.path.exists(resolved_ckpt):
-        print(f"[Teacher] Checkpoint not found at {resolved_ckpt}. Training ResNet-56 teacher (200 ep, FP32)...", flush=True)
-        train_teacher_model(base_cfg, arch="resnet56", epochs=200, seed=42, save_path=resolved_ckpt)
+        if not train_teacher:
+            raise FileNotFoundError(
+                f"Teacher checkpoint not found at {resolved_ckpt}. "
+                "Upload your Mac results/teacher_resnet56_s42.pth and pass --teacher-ckpt "
+                "to avoid confounding platform parity with teacher identity, OR pass "
+                "--train-teacher explicitly to train a new FP32 ResNet-56 teacher."
+            )
+        t_cfg = Config()
+        t_cfg.results_dir = work_dir
+        _configure_precision(t_cfg, "fp32", allow_tf32=allow_tf32, use_compile=use_compile, deterministic=deterministic)
+        print(f"[Teacher] Training new FP32 ResNet-56 teacher (200 ep) -> {resolved_ckpt}", flush=True)
+        train_teacher_model(t_cfg, arch="resnet56", epochs=200, seed=42, save_path=resolved_ckpt)
     else:
         print(f"[Teacher] Using existing ResNet-56 checkpoint: {resolved_ckpt}", flush=True)
 
-    teacher_data = prepare_teacher_cache(base_cfg, teacher_arch="resnet56", teacher_ckpt=resolved_ckpt)
-
-    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else str(base_cfg.device)
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else str(Config().device)
     crd_common = dict(
         epochs=epochs,
         batch_size_override=64,
@@ -146,92 +180,143 @@ def run_port_check(
         lr_schedule="crd_multistep",
     )
 
-    results: list[dict[str, Any]] = []
+    per_run_rows: list[dict[str, Any]] = []
+    agg_rows: list[dict[str, Any]] = []
     out_path = os.path.join(work_dir, "summary_cifar_cuda_port_check.json")
 
     for prec in precisions:
         cfg = Config()
         cfg.results_dir = work_dir
-        _configure_precision(cfg, prec, strict_fp32=strict_fp32, use_compile=use_compile)
+        prec_meta = _configure_precision(
+            cfg, prec, allow_tf32=allow_tf32, use_compile=use_compile, deterministic=deterministic,
+        )
+        # Seed extraction deterministically & key cache by checkpoint hash + precision!
+        set_seed(42)
+        if torch.cuda.is_available():
+            torch.backends.cudnn.deterministic = deterministic
+            torch.backends.cudnn.benchmark = not deterministic
+        teacher_data = prepare_teacher_cache(
+            cfg, teacher_arch="resnet56", teacher_ckpt=resolved_ckpt, cache_key_by_ckpt=True,
+        )
 
         for tag in methods:
-            run_tag = f"port_{prec}_{tag}"
-            hist_path = os.path.join(work_dir, f"{run_tag}_resnet20_s{seed}_e{epochs}_history.json")
-            peak_mem_mb = 0.0
+            finals, bests, ttas, secs, mems = [], [], [], [], []
+            for seed in seeds:
+                run_tag = f"port_{prec}_{tag}"
+                hist_path = os.path.join(work_dir, f"{run_tag}_resnet20_s{seed}_e{epochs}_history.json")
+                peak_mem_mb = 0.0
 
-            if os.path.exists(hist_path):
-                with open(hist_path) as f:
-                    h = json.load(f)
-                peak_mem_mb = float(h.get("peak_cuda_mem_mb", 0.0))
-                print(
-                    f"[SKIP] {run_tag} s{seed}: Final {h['last_test_acc']:.2f}% | "
-                    f"Best {h['best_test_acc']:.2f}% | {h['sec_per_epoch']:.2f}s/ep",
-                    flush=True,
-                )
-            else:
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                    torch.cuda.reset_peak_memory_stats()
-                h = train_student(
-                    config=cfg,
-                    student_arch="resnet20",
-                    teacher_arch="resnet56",
-                    teacher_ckpt=resolved_ckpt,
-                    teacher_data=teacher_data,
-                    seed=seed,
-                    tag=run_tag,
-                    save_ckpt=False,
-                    **crd_common,
-                    **specs[tag],
-                )
-                if torch.cuda.is_available():
-                    peak_mem_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0))
-                    h["peak_cuda_mem_mb"] = peak_mem_mb
-                    with open(hist_path, "w") as f:
-                        json.dump(h, f, indent=2)
+                if os.path.exists(hist_path):
+                    with open(hist_path) as f:
+                        h = json.load(f)
+                    peak_mem_mb = float(h.get("peak_cuda_mem_mb", 0.0))
+                    print(
+                        f"[SKIP] {run_tag} s{seed}: Final {h['last_test_acc']:.2f}% | "
+                        f"Best {h['best_test_acc']:.2f}% | {h['sec_per_epoch']:.2f}s/ep",
+                        flush=True,
+                    )
+                else:
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                        torch.cuda.reset_peak_memory_stats()
+                    h = train_student(
+                        config=cfg,
+                        student_arch="resnet20",
+                        teacher_arch="resnet56",
+                        teacher_ckpt=resolved_ckpt,
+                        teacher_data=teacher_data,
+                        seed=seed,
+                        tag=run_tag,
+                        save_ckpt=False,
+                        **crd_common,
+                        **specs[tag],
+                    )
+                    if torch.cuda.is_available():
+                        # Note: includes ~0.7 GB GPU-resident CIFAR-100 tensor loader
+                        peak_mem_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0))
+                        h["peak_cuda_mem_mb"] = peak_mem_mb
+                        h["precision_meta"] = prec_meta
+                        with open(hist_path, "w") as f:
+                            json.dump(h, f, indent=2)
+
+                finals.append(float(h["last_test_acc"]))
+                bests.append(float(h["best_test_acc"]))
+                ttas.append(float(h["tta_test_acc"]))
+                secs.append(float(h["sec_per_epoch"]))
+                mems.append(peak_mem_mb)
+
+                per_run_rows.append({
+                    "tag": tag,
+                    "precision": prec,
+                    "tf32_enabled": prec_meta["tf32_enabled"],
+                    "seed": seed,
+                    "epochs": epochs,
+                    "final_top1": round(float(h["last_test_acc"]), 2),
+                    "best_top1": round(float(h["best_test_acc"]), 2),
+                    "tta_top1": round(float(h["tta_test_acc"]), 2),
+                    "sec_per_epoch": round(float(h["sec_per_epoch"]), 3),
+                    "peak_cuda_mem_mb": round(peak_mem_mb, 1),
+                    "storage_str": h.get("storage_str", "0 B"),
+                })
 
             ref = MAC_MPS_TABLE2_REF.get(tag, {})
-            row = {
+            # Match seed-42 to exact Mac seed-42 when seeds == [42]; otherwise compare to 3-seed mean!
+            if seeds == [42] and "s42_final" in ref:
+                ref_final = ref["s42_final"]
+                ref_best = ref["s42_best"]
+                ref_label = "mac_s42"
+            else:
+                ref_final = ref.get("final_mean")
+                ref_best = ref.get("best_mean")
+                ref_label = "mac_3seed_mean"
+
+            agg_rows.append({
                 "tag": tag,
                 "precision": prec,
-                "seed": seed,
-                "epochs": epochs,
-                "final_top1": round(float(h["last_test_acc"]), 2),
-                "best_top1": round(float(h["best_test_acc"]), 2),
-                "tta_top1": round(float(h["tta_test_acc"]), 2),
-                "sec_per_epoch": round(float(h["sec_per_epoch"]), 3),
-                "peak_cuda_mem_mb": round(peak_mem_mb, 1),
-                "storage_str": h.get("storage_str", "0 B"),
-                "mac_mps_ref_final": ref.get("final_mean"),
-                "delta_vs_mac_final_pp": (
-                    round(float(h["last_test_acc"]) - float(ref["final_mean"]), 2)
-                    if "final_mean" in ref else None
-                ),
-            }
-            results.append(row)
+                "tf32_enabled": prec_meta["tf32_enabled"],
+                "seeds": list(seeds),
+                "final_mean": round(float(np.mean(finals)), 2),
+                "final_std": round(float(np.std(finals, ddof=1)), 2) if len(finals) > 1 else 0.0,
+                "best_mean": round(float(np.mean(bests)), 2),
+                "best_std": round(float(np.std(bests, ddof=1)), 2) if len(bests) > 1 else 0.0,
+                "per_seed_final": [round(x, 2) for x in finals],
+                "per_seed_best": [round(x, 2) for x in bests],
+                "sec_per_epoch": round(float(np.mean(secs)), 3),
+                "peak_cuda_mem_mb": round(float(np.mean(mems)), 1),
+                "ref_type": ref_label,
+                "mac_ref_final": ref_final,
+                "mac_ref_best": ref_best,
+                "delta_vs_mac_final_pp": round(float(np.mean(finals)) - float(ref_final), 2) if ref_final is not None else None,
+                "delta_vs_mac_best_pp": round(float(np.mean(bests)) - float(ref_best), 2) if ref_best is not None else None,
+            })
 
             summary = {
                 "device": gpu_name,
                 "torch_version": torch.__version__,
-                "strict_fp32": strict_fp32,
+                "allow_tf32": allow_tf32,
                 "use_compile": use_compile,
+                "cudnn_deterministic": deterministic,
                 "teacher_ckpt": resolved_ckpt,
-                "rows": results,
+                "seeds": list(seeds),
+                "aggregated": agg_rows,
+                "per_run": per_run_rows,
             }
             with open(out_path, "w") as f:
                 json.dump(summary, f, indent=2)
 
-    print("\n" + "=" * 114)
-    print(f"CIFAR-100 TABLE 2 PORT CHECK ({gpu_name}, seed={seed}, epochs={epochs})")
-    print("=" * 114)
-    print(f"{'Method':<22s} {'Prec':<5s} | {'Final%':>7s} {'Best%':>7s} {'MacRef':>7s} {'Delta':>7s} | {'s/ep':>6s} {'VRAM MB':>8s}")
-    print("-" * 114)
-    for r in results:
-        ref_s = f"{r['mac_mps_ref_final']:6.2f}%" if r["mac_mps_ref_final"] is not None else "    n/a"
+    print("\n" + "=" * 124)
+    print(f"CIFAR-100 TABLE 2 PORT CHECK ({gpu_name}, seeds={seeds}, epochs={epochs}, tf32={allow_tf32})")
+    print("=" * 124)
+    print(f"{'Method':<22s} {'Prec':<5s} | {'Final%':>11s} {'Best%':>11s} {'MacRef(F)':>10s} {'Delta(F)':>8s} | {'s/ep':>6s} {'VRAM MB':>8s}")
+    print("-" * 124)
+    for r in agg_rows:
+        f_s = f"{r['final_mean']:5.2f}±{r['final_std']:4.2f}" if len(seeds) > 1 else f"{r['final_mean']:6.2f}%"
+        b_s = f"{r['best_mean']:5.2f}±{r['best_std']:4.2f}" if len(seeds) > 1 else f"{r['best_mean']:6.2f}%"
+        ref_s = f"{r['mac_ref_final']:6.2f}%" if r["mac_ref_final"] is not None else "    n/a"
         del_s = f"{r['delta_vs_mac_final_pp']:+6.2f}" if r["delta_vs_mac_final_pp"] is not None else "    n/a"
         print(
             f"{r['tag']:<22s} {r['precision']:<5s} | "
-            f"{r['final_top1']:6.2f}% {r['best_top1']:6.2f}% {ref_s} {del_s} | "
+            f"{f_s:>11s} {b_s:>11s} {ref_s:>10s} {del_s:>8s} | "
             f"{r['sec_per_epoch']:6.2f} {r['peak_cuda_mem_mb']:8.1f}"
         )
     print(f"\nSaved port-check summary to {out_path}", flush=True)
@@ -241,14 +326,16 @@ def run_port_check(
 def main() -> None:
     p = argparse.ArgumentParser(description="CIFAR-100 Table 2 CUDA FP32/BF16 Port Verification")
     p.add_argument("--work-dir", default="results/cuda_port_check")
-    p.add_argument("--preset", default="fast", choices=list(PRESETS.keys()))
+    p.add_argument("--preset", default="smoke", choices=list(PRESETS.keys()))
     p.add_argument("--methods", nargs="+", default=None, help="Override preset with explicit method tags")
     p.add_argument("--compare-bf16", action="store_true", help="Run BOTH strict FP32 and BF16 to test the bfloat16 baseline offset hypothesis")
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seeds", nargs="+", type=int, default=[42, 123, 456], help="Seeds to run (default: 42 123 456 for matched 3-seed comparison)")
     p.add_argument("--epochs", type=int, default=240)
-    p.add_argument("--teacher-ckpt", default=None, help="Optional path to pre-trained teacher_resnet56_s42.pth")
+    p.add_argument("--teacher-ckpt", default=None, help="Path to uploaded Mac teacher_resnet56_s42.pth (recommended)")
+    p.add_argument("--train-teacher", action="store_true", help="Explicitly allow training a fresh FP32 teacher if --teacher-ckpt is absent")
     p.add_argument("--allow-tf32", action="store_true", help="Allow TF32 during FP32 mode (default: disabled for strict IEEE FP32)")
-    p.add_argument("--compile", action="store_true", help="Enable torch.compile (disabled by default for clean port verification)")
+    p.add_argument("--compile", action="store_true", help="Enable torch.compile")
+    p.add_argument("--deterministic", action="store_true", help="Force cuDNN deterministic mode (slower)")
     args = p.parse_args()
 
     methods = args.methods if args.methods else PRESETS[args.preset]
@@ -257,11 +344,13 @@ def main() -> None:
         work_dir=args.work_dir,
         methods=methods,
         precisions=precisions,
-        seed=args.seed,
+        seeds=args.seeds,
         epochs=args.epochs,
         teacher_ckpt=args.teacher_ckpt,
-        strict_fp32=not args.allow_tf32,
+        train_teacher=args.train_teacher,
+        allow_tf32=args.allow_tf32,
         use_compile=args.compile,
+        deterministic=args.deterministic,
     )
 
 
