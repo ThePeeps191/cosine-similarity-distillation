@@ -211,6 +211,8 @@ def test_run_heldout_pilot_end_to_end_smoke(synthetic_imagenet_dir: Path, tmp_pa
         num_crops=2,
         max_sketch_mb=80.0,
         seed=42,
+        local_ckpt_dir=str(tmp_path / "pilot_local"),
+        drive_sync_every=1,
         img_size=32,
         teacher_model=dummy_teacher,
     )
@@ -222,11 +224,12 @@ def test_run_heldout_pilot_end_to_end_smoke(synthetic_imagenet_dir: Path, tmp_pa
 
 
 def test_run_priority_suite_end_to_end_smoke(synthetic_imagenet_dir: Path, tmp_path: Path) -> None:
-    """Suite orchestrator runs priority order, verifies sketch extraction, and saves summary JSON."""
+    """Suite orchestrator runs priority order, merges follow-up calls, and saves summary JSON."""
     dummy_teacher = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    suite_w = str(tmp_path / "suite_w")
     res = run_priority_suite(
         data_dir=str(synthetic_imagenet_dir),
-        work_dir=str(tmp_path / "suite_w"),
+        work_dir=suite_w,
         methods=["baseline", "simhash_bussgang"],
         config_override={"epochs": 1, "batch_size": 8, "r": 64, "crop_mode": "multiview_5avg"},
         num_workers=0,
@@ -238,6 +241,19 @@ def test_run_priority_suite_end_to_end_smoke(synthetic_imagenet_dir: Path, tmp_p
     assert list(res["methods"].keys()) == ["baseline", "simhash_bussgang"]
     assert res["methods"]["baseline"]["tag"] == "baseline_s42"
     assert res["methods"]["simhash_bussgang"]["completed"] is True
+    # Follow-up Tier-3 invocation must MERGE rather than overwrite Tier-2 methods!
+    res2 = run_priority_suite(
+        data_dir=str(synthetic_imagenet_dir),
+        work_dir=suite_w,
+        methods=["simhash"],
+        config_override={"epochs": 1, "batch_size": 8, "r": 64, "crop_mode": "multiview_5avg"},
+        num_workers=0,
+        seed=42,
+        img_size=32,
+        num_classes=4,
+        teacher_model=dummy_teacher,
+    )
+    assert set(res2["methods"].keys()) == {"baseline", "simhash_bussgang", "simhash"}
     assert os.path.exists(tmp_path / "suite_w" / "summary_imagenet_suite.json")
 
 

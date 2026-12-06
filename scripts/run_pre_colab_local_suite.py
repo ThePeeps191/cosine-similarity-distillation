@@ -152,11 +152,10 @@ def stage_a1_matched_orig3(config: Config) -> dict[str, Any]:
         "dual_mse_r64": "simhash_bg_r64",
         "sp_online": "sp_online",
         "kd_online": "kd_online",
-        "dkd_online": "dkd_b2_online",
+        "dkd_online": "dkd_online_b2",
         "fitnet_online": "fitnet_online",
-        "dist_online": "dist_t2_online",
+        "dist_online": "dist_online_t2",
         "fp32_dual_online": "sp_dual_online",
-        "fp32_dual_offline": "offline_fp32_dual_r64",
     }
     comps: dict[str, Any] = {}
     for label, ctag in comparators.items():
@@ -172,6 +171,9 @@ def stage_a1_matched_orig3(config: Config) -> dict[str, Any]:
                 "dual_vs_comp_final": _paired_welch(dual_st["per_seed_final"], c_last),
                 "dual_vs_comp_best": _paired_welch(dual_st["per_seed_best"], c_best),
             }
+        else:
+            missing = [p for p in paths if not os.path.exists(p)]
+            print(f"[A1 WARN] Missing comparator '{label}' ({ctag}): {missing}", flush=True)
 
     out = {"seeds": seeds, "valsel_dual_cos_orig3": dual_st, "matched_comparisons": comps}
     out_path = os.path.join(config.results_dir, "summary_a1_valsel_dual_orig3.json")
@@ -187,30 +189,89 @@ def stage_a1_matched_orig3(config: Config) -> dict[str, Any]:
 
 
 # ============================================================================
-# Stage A2a: Non-Strawman Compression Diagnostics (PCA+INT8, 2-bit/4-bit, PQ)
+# Stage A2a: Non-Strawman Compression Diagnostics (PCA+INT8, 2-bit/4-bit, PQ/OPQ)
 # ============================================================================
 
 def _quant_kbit_uniform(x: torch.Tensor, bits: int) -> torch.Tensor:
-    """Symmetric per-row k-bit uniform scalar quantization (k in {2, 4, 8})."""
-    qmax = float((1 << (bits - 1)) - 1)
-    scale = x.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / qmax
-    q = torch.clamp(torch.round(x / scale), -qmax, qmax)
-    return F.normalize(q * scale, p=2, dim=1)
+    """True 2^b-level symmetric mid-rise uniform scalar quantization (zero dead zone)."""
+    n_levels = float(1 << bits)
+    xmax = x.abs().amax(dim=1, keepdim=True).clamp(min=1e-8)
+    step = (2.0 * xmax) / n_levels
+    idx = torch.clamp(torch.floor((x + xmax) / step), 0.0, n_levels - 1.0)
+    x_hat = -xmax + (idx + 0.5) * step
+    return F.normalize(x_hat, p=2, dim=1)
 
 
-def _eval_gram_methods(u_all: torch.Tensor, budget_bits: int, tau: float, batch_size: int = 128, seed: int = 42) -> dict[str, Any]:
+def _opq_fit_and_reconstruct(
+    x_fit: torch.Tensor,
+    x_eval: torch.Tensor,
+    n_subspaces: int,
+    n_centroids: int = 256,
+    n_pq_iters: int = 12,
+    n_opq_iters: int = 3,
+    seed: int = 42,
+) -> torch.Tensor:
+    """Real OPQ (Ge et al., CVPR 2013): eigenvalue-balanced PCA init + iterative Procrustes-PQ."""
+    C = x_fit.shape[1]
+    assert C % n_subspaces == 0, f"C={C} must be divisible by M={n_subspaces}"
+    d_sub = C // n_subspaces
+
+    # Step 1 (OPQ-P init): eigenvalue-balanced greedy assignment of PCA axes across M subspaces
+    xc = x_fit - x_fit.mean(dim=0, keepdim=True)
+    cov = (xc.T @ xc) / max(1, x_fit.shape[0] - 1)
+    eigvals, eigvecs = torch.linalg.eigh(cov.double())
+    order = torch.argsort(eigvals, descending=True)
+    eigvals = eigvals[order].clamp(min=1e-12)
+    eigvecs = eigvecs[:, order].float()
+
+    buckets: list[list[int]] = [[] for _ in range(n_subspaces)]
+    log_prod = [0.0] * n_subspaces
+    for idx in range(C):
+        lv = float(torch.log(eigvals[idx]))
+        best_m = min((m for m in range(n_subspaces) if len(buckets[m]) < d_sub), key=lambda m: log_prod[m])
+        buckets[best_m].append(idx)
+        log_prod[best_m] += lv
+    perm = [i for b in buckets for i in b]
+    R = eigvecs[:, perm].contiguous()
+
+    # Step 2 (OPQ-NP): alternating PQ encoding + orthogonal Procrustes SVD rotation
+    n_proc = min(x_fit.shape[0], 16384)
+    gen = torch.Generator().manual_seed(seed + 777)
+    proc_idx = torch.randperm(x_fit.shape[0], generator=gen)[:n_proc]
+    x_proc = x_fit[proc_idx]
+
+    for it in range(n_opq_iters):
+        y_hat = _pq_reconstruct_unit(
+            x_fit @ R, x_proc @ R,
+            n_subspaces=n_subspaces, n_centroids=n_centroids,
+            n_iters=max(6, n_pq_iters // 2), seed=seed + 31 * it,
+        )
+        # Keep scale matched to x_proc before Procrustes SVD
+        U, _, Vt = torch.linalg.svd((x_proc.T @ y_hat).double(), full_matrices=False)
+        R = (U @ Vt).float().contiguous()
+
+    # Final PQ reconstruction in the learned OPQ basis (cosines are invariant to orthogonal R)
+    return _pq_reconstruct_unit(
+        x_fit @ R, x_eval @ R,
+        n_subspaces=n_subspaces, n_centroids=n_centroids,
+        n_iters=n_pq_iters, seed=seed + 999,
+    )
+
+
+def _eval_gram_methods(
+    u_all: torch.Tensor,
+    budget_bits: int,
+    tau: float,
+    batch_size: int = 128,
+    seeds: tuple[int, ...] = (42, 43, 44, 45, 46),
+) -> dict[str, Any]:
     N, C_T = u_all.shape
-    gen = torch.Generator().manual_seed(seed)
-    n_sub = min(N, 2048)
-    n_sub = (n_sub // batch_size) * batch_size
-    perm = torch.randperm(N, generator=gen)[:n_sub]
-    u_sub = u_all[perm]
-    G_true = u_sub @ u_sub.T
+    n_sub = (min(N, 2048) // batch_size) * batch_size
     off_mask = ~torch.eye(n_sub, dtype=torch.bool)
     n_batches = n_sub // batch_size
     eye = torch.eye(batch_size, dtype=torch.bool)
 
-    def _score(G_hat: torch.Tensor) -> dict[str, float]:
+    def _score(G_hat: torch.Tensor, G_true: torch.Tensor) -> dict[str, float]:
         mae = float((G_hat[off_mask] - G_true[off_mask]).abs().mean())
         mse = float(((G_hat[off_mask] - G_true[off_mask]) ** 2).mean())
         sw_mses = []
@@ -219,42 +280,73 @@ def _eval_gram_methods(u_all: torch.Tensor, budget_bits: int, tau: float, batch_
             gt = G_true[sl, sl]
             w = torch.softmax(gt.masked_fill(eye, -1e9) / tau, dim=1)
             sw_mses.append(float((w * (G_hat[sl, sl] - gt) ** 2).sum(dim=1).mean()))
-        return {"mae": round(mae, 5), "mse": round(mse, 5), "sw_mse": round(float(np.mean(sw_mses)), 5)}
+        return {"mae": mae, "mse": mse, "sw_mse": float(np.mean(sw_mses))}
 
-    res: dict[str, Any] = {"C_T": C_T, "budget_bits": budget_bits, "budget_bytes": budget_bits // 8, "tau": tau}
+    per_method: dict[str, list[dict[str, float]]] = {}
+    etas: dict[str, float] = {}
 
-    # 1. 1-bit SimHash (Haar RandOrth and PCA+RandOrth)
-    R_1b_rand = make_random_matrix(C_T, budget_bits, seed=seed, orthogonal=True)
-    s1_rand = dequantize_fingerprints(quantize_fingerprints(u_sub @ R_1b_rand, mode="1bit"))
-    res["1bit_randorth"] = _score(charikar_cosine_matrix(s1_rand))
+    def _rec(name: str, sc: dict[str, float]) -> None:
+        per_method.setdefault(name, []).append(sc)
 
-    if budget_bits < C_T:
-        R_1b_pca, eta = make_pca_rand_orth_matrix(u_all, budget_bits, seed=seed, max_fit=min(N, 50000))
-        s1_pca = dequantize_fingerprints(quantize_fingerprints(u_sub @ R_1b_pca, mode="1bit"))
-        res["1bit_pca_randorth"] = {**_score(charikar_cosine_matrix(s1_pca)), "eta_r": round(float(eta), 4)}
-
-    # 2. Multi-bit scalar baselines at EXACT same bit budget (ignoring scale overhead -> generous to multi-bit!)
-    for b, name in ((2, "2bit"), (4, "4bit"), (8, "int8")):
-        r_b = max(2, budget_bits // b)
-        if r_b <= C_T:
-            R_rand = make_random_matrix(C_T, r_b, seed=seed, orthogonal=True)
-            z_rand = _quant_kbit_uniform(u_sub @ R_rand, bits=b)
-            res[f"{name}_rand_r{r_b}"] = _score(z_rand @ z_rand.T)
-
-            R_pca, eta_b = make_pca_rand_orth_matrix(u_all, r_b, seed=seed, max_fit=min(N, 50000))
-            z_pca = _quant_kbit_uniform(u_sub @ R_pca, bits=b)
-            res[f"{name}_pca_r{r_b}"] = {**_score(z_pca @ z_pca.T), "eta_r": round(float(eta_b), 4)}
-
-    # 3. Product Quantization (PQ: M = budget_bytes subspaces x 8-bit codebook -> exact same per-sample code bytes!)
     n_subspaces = budget_bits // 8
-    fit_idx = torch.randperm(N, generator=gen)[:min(N, 8192)]
-    u_pq = _pq_reconstruct_unit(u_all[fit_idx], u_sub, n_subspaces=n_subspaces, n_centroids=256, n_iters=12, seed=seed)
-    res[f"pq_{n_subspaces}x8"] = _score(u_pq @ u_pq.T)
+    for s_idx, seed in enumerate(seeds):
+        gen = torch.Generator().manual_seed(seed)
+        perm = torch.randperm(N, generator=gen)
+        eval_idx = perm[:n_sub]
+        fit_idx = perm[n_sub:]  # All non-eval rows (zero overlap!)
+        u_sub = u_all[eval_idx]
+        u_fit = u_all[fit_idx]
+        G_true = u_sub @ u_sub.T
 
-    # Also OPQ-style: rotate with PCA+RandOrth before PQ (same bytes!)
-    R_rot, _ = make_pca_rand_orth_matrix(u_all, C_T, seed=seed, max_fit=min(N, 50000))
-    u_opq = _pq_reconstruct_unit(u_all[fit_idx] @ R_rot, u_sub @ R_rot, n_subspaces=n_subspaces, n_centroids=256, n_iters=12, seed=seed)
-    res[f"opq_{n_subspaces}x8"] = _score(u_opq @ u_opq.T)
+        # 1. 1-bit SimHash (Haar RandOrth and PCA+RandOrth)
+        R_1b_rand = make_random_matrix(C_T, budget_bits, seed=seed, orthogonal=True)
+        s1_rand = dequantize_fingerprints(quantize_fingerprints(u_sub @ R_1b_rand, mode="1bit"))
+        _rec("1bit_randorth", _score(charikar_cosine_matrix(s1_rand), G_true))
+
+        if budget_bits < C_T:
+            R_1b_pca, eta = make_pca_rand_orth_matrix(u_fit, budget_bits, seed=seed, max_fit=min(len(u_fit), 50000))
+            s1_pca = dequantize_fingerprints(quantize_fingerprints(u_sub @ R_1b_pca, mode="1bit"))
+            _rec("1bit_pca_randorth", _score(charikar_cosine_matrix(s1_pca), G_true))
+            etas["1bit_pca_randorth"] = round(float(eta), 4)
+
+        # 2. Multi-bit 2^b-level mid-rise uniform scalar baselines (ignoring per-row scale bytes -> generous!)
+        for b, name in ((2, "2bit"), (4, "4bit"), (8, "int8")):
+            r_b = max(2, budget_bits // b)
+            if r_b <= C_T:
+                R_rand = make_random_matrix(C_T, r_b, seed=seed, orthogonal=True)
+                z_rand = _quant_kbit_uniform(u_sub @ R_rand, bits=b)
+                _rec(f"{name}_rand_r{r_b}", _score(z_rand @ z_rand.T, G_true))
+
+                R_pca, eta_b = make_pca_rand_orth_matrix(u_fit, r_b, seed=seed, max_fit=min(len(u_fit), 50000))
+                z_pca = _quant_kbit_uniform(u_sub @ R_pca, bits=b)
+                _rec(f"{name}_pca_r{r_b}", _score(z_pca @ z_pca.T, G_true))
+                etas[f"{name}_pca_r{r_b}"] = round(float(eta_b), 4)
+
+        # 3. PQ and Real OPQ fit on ALL non-eval rows (up to 47,952 rows, 256 centroids/subspace)
+        u_pq = _pq_reconstruct_unit(u_fit, u_sub, n_subspaces=n_subspaces, n_centroids=256, n_iters=12, seed=seed)
+        _rec(f"pq_{n_subspaces}x8", _score(u_pq @ u_pq.T, G_true))
+
+        u_opq = _opq_fit_and_reconstruct(u_fit, u_sub, n_subspaces=n_subspaces, n_centroids=256, n_pq_iters=12, n_opq_iters=3, seed=seed)
+        _rec(f"opq_{n_subspaces}x8", _score(u_opq @ u_opq.T, G_true))
+
+    res: dict[str, Any] = {
+        "C_T": C_T,
+        "budget_bits": budget_bits,
+        "budget_bytes": budget_bits // 8,
+        "tau": tau,
+        "n_subsets": len(seeds),
+        "n_eval_per_subset": n_sub,
+        "n_fit_per_subset": int(N - n_sub),
+    }
+    for mname, rows in per_method.items():
+        entry: dict[str, Any] = {}
+        for k in ("mae", "mse", "sw_mse"):
+            vals = [r[k] for r in rows]
+            entry[k] = round(float(np.mean(vals)), 5)
+            entry[f"{k}_std"] = round(float(np.std(vals, ddof=1)), 5) if len(vals) > 1 else 0.0
+        if mname in etas:
+            entry["eta_r"] = etas[mname]
+        res[mname] = entry
     return res
 
 

@@ -373,14 +373,25 @@ def _atomic_torch_save(obj: Any, path: str) -> None:
     os.replace(tmp, path)
 
 
+def _atomic_copy(src: str, dst: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    tmp = f"{dst}.tmp"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
 def _preflight_check(data_dir: str, work_dir: str, expected_classes: int = 1000) -> None:
+    split_classes: dict[str, list[str]] = {}
     for split in ("train", "val"):
         sp = os.path.join(data_dir, split)
         if not os.path.isdir(sp):
             raise FileNotFoundError(f"Missing ImageNet split directory: {sp}")
-        n_cls = sum(1 for d in os.scandir(sp) if d.is_dir())
-        if expected_classes > 0 and n_cls != expected_classes:
-            raise RuntimeError(f"Expected {expected_classes} class folders in {sp}, found {n_cls}")
+        cls_names = sorted(d.name for d in os.scandir(sp) if d.is_dir())
+        if expected_classes > 0 and len(cls_names) != expected_classes:
+            raise RuntimeError(f"Expected {expected_classes} class folders in {sp}, found {len(cls_names)}")
+        split_classes[split] = cls_names
+    if split_classes["train"] != split_classes["val"]:
+        raise RuntimeError("Class folder names in train/ and val/ do not match!")
     os.makedirs(work_dir, exist_ok=True)
     probe = os.path.join(work_dir, ".write_test")
     with open(probe, "w") as f:
@@ -1310,8 +1321,19 @@ def train_imagenet_student(
     prev_peak_alloc_mb = 0.0
     prev_peak_res_mb = 0.0
 
-    # Load from local checkpoint first (if present), else persistent Drive checkpoint
-    resume_path = local_ckpt_path if os.path.exists(local_ckpt_path) else (drive_ckpt_path if os.path.exists(drive_ckpt_path) else None)
+    # Pick whichever checkpoint (local SSD or Drive) has the strictly higher epoch
+    resume_path = None
+    best_resume_ep = -1
+    for cand in dict.fromkeys([local_ckpt_path, drive_ckpt_path]):
+        if cand and os.path.exists(cand):
+            try:
+                cand_st = torch.load(cand, map_location="cpu", weights_only=False)
+                cand_ep = int(cand_st.get("epoch", 0))
+                if cand_ep > best_resume_ep:
+                    best_resume_ep = cand_ep
+                    resume_path = cand
+            except Exception as exc:
+                print(f"[Resume WARN] Ignoring unreadable checkpoint {cand}: {exc}", flush=True)
     if resume_path is not None:
         st = torch.load(resume_path, map_location=device, weights_only=False)
         saved_cfg = st.get("run_cfg")
@@ -1347,161 +1369,165 @@ def train_imagenet_student(
     t0 = time.time()
     stopped_early = False
     completed_ep = start_ep - 1
+    last_synced_ep = completed_ep
     amp_en = (device.type == "cuda") and use_bf16
 
-    for ep in range(start_ep, epochs + 1):
-        # Budget safety check: reserve 1.15x recent full epoch wall time (train + eval) so session never overruns!
-        if max_hours is not None:
-            elapsed_h = (time.time() - t0) / 3600.0
-            est_next_h = (float(np.mean(ep_wall_times[-3:])) * 1.15 / 3600.0) if ep_wall_times else 0.0
-            if elapsed_h + est_next_h >= max_hours:
-                stopped_early = True
-                print(
-                    f"[Budget Stop] elapsed={elapsed_h:.2f}h + est_next={est_next_h:.2f}h >= max_hours={max_hours:.2f}h "
-                    f"before epoch {ep}. Checkpoint preserved.",
-                    flush=True,
-                )
-                break
+    try:
+        for ep in range(start_ep, epochs + 1):
+            # Budget safety check: reserve 1.15x recent full epoch wall time (train + eval) so session never overruns!
+            if max_hours is not None:
+                elapsed_h = (time.time() - t0) / 3600.0
+                est_next_h = (float(np.mean(ep_wall_times[-3:])) * 1.15 / 3600.0) if ep_wall_times else 0.0
+                if elapsed_h + est_next_h >= max_hours:
+                    stopped_early = True
+                    print(
+                        f"[Budget Stop] elapsed={elapsed_h:.2f}h + est_next={est_next_h:.2f}h >= max_hours={max_hours:.2f}h "
+                        f"before epoch {ep}. Checkpoint preserved.",
+                        flush=True,
+                    )
+                    break
 
-        # Deterministic per-epoch RNG (prevents RNG replay across Colab disconnects!)
-        ep_seed = seed * 100003 + ep
-        dl_gen.manual_seed(ep_seed)
-        random.seed(ep_seed)
-        np.random.seed(ep_seed % (2**32 - 1))
+            # Deterministic per-epoch RNG (prevents RNG replay across Colab disconnects!)
+            ep_seed = seed * 100003 + ep
+            dl_gen.manual_seed(ep_seed)
+            random.seed(ep_seed)
+            np.random.seed(ep_seed % (2**32 - 1))
 
-        student.train()
-        if bg_proj is not None:
-            bg_proj.train()
-        warm = min(1.0, ep / 5.0)
-        ep_t0 = time.time()
-        n_steps = len(train_loader)
+            student.train()
+            if bg_proj is not None:
+                bg_proj.train()
+            # Proportional 10% distillation warmup (matches paper protocol across pilot & 100-ep full runs)
+            warm = min(1.0, ep / max(1.0, 0.1 * epochs))
+            ep_t0 = time.time()
+            n_steps = len(train_loader)
 
-        for step_idx, (imgs, targets, idx, crop_k) in enumerate(train_loader, 1):
-            if device.type == "cuda":
-                imgs = imgs.to(device, memory_format=torch.channels_last, non_blocking=True)
-            else:
-                imgs = imgs.to(device)
-            targets = targets.to(device, non_blocking=True)
-            opt.zero_grad(set_to_none=True)
+            for step_idx, (imgs, targets, idx, crop_k) in enumerate(train_loader, 1):
+                if device.type == "cuda":
+                    imgs = imgs.to(device, memory_format=torch.channels_last, non_blocking=True)
+                else:
+                    imgs = imgs.to(device)
+                targets = targets.to(device, non_blocking=True)
+                opt.zero_grad(set_to_none=True)
 
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp_en):
-                logits, feat = _extract_penultimate(student, imgs)
-                if teacher is not None:
+                with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp_en):
+                    logits, feat = _extract_penultimate(student, imgs)
+                    if teacher is not None:
+                        with torch.no_grad():
+                            t_logits, t_feat = _extract_penultimate(teacher, imgs)
+
+                logits_f, feat_f = logits.float(), feat.float()
+                ce = F.cross_entropy(logits_f, targets)
+
+                if method == "baseline":
+                    loss = ce
+                elif method == "kd_online":
+                    t_logits_f = t_logits.float()
+                    kl = F.kl_div(
+                        F.log_softmax(logits_f / kd_temp, dim=1),
+                        F.softmax(t_logits_f / kd_temp, dim=1),
+                        reduction="batchmean",
+                    ) * (kd_temp * kd_temp)
+                    loss = (1.0 - kd_alpha) * ce + kd_alpha * kl
+                elif method == "sp_online":
+                    t_feat_f = t_feat.float()
                     with torch.no_grad():
-                        t_logits, t_feat = _extract_penultimate(teacher, imgs)
+                        bm = feat_f.mean(0, keepdim=True)
+                        tm = t_feat_f.mean(0, keepdim=True)
+                        if not ema_init:
+                            ema_s.copy_(bm)
+                            ema_init = True
+                        else:
+                            ema_s.mul_(0.9).add_(bm, alpha=0.1)
+                        if not ema_t_init:
+                            ema_t.copy_(tm)
+                            ema_t_init = True
+                        else:
+                            ema_t.mul_(0.9).add_(tm, alpha=0.1)
+                        t_norm = center_and_normalize(t_feat_f, ema_t)
+                    s_norm = center_and_normalize(feat_f, ema_s)
+                    l_rel = csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
+                    loss = ce + warm * lam_rel * l_rel
+                else:
+                    with torch.no_grad():
+                        bm = feat_f.mean(0, keepdim=True)
+                        if not ema_init:
+                            ema_s.copy_(bm)
+                            ema_init = True
+                        else:
+                            ema_s.mul_(0.9).add_(bm, alpha=0.1)
+                    s_norm = center_and_normalize(feat_f, ema_s)
+                    t_b = _unpack_batch_signs(packed_bits, idx, r, device, crop_k=crop_k)
+                    l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
+                    loss = ce + warm * lam_rel * l_rel
+                    if bg_proj is not None and lam_bg > 0.0:
+                        l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_cos", orth_weight=1.0)
+                        loss = loss + warm * lam_bg * l_bg
 
-            logits_f, feat_f = logits.float(), feat.float()
-            ce = F.cross_entropy(logits_f, targets)
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"Non-finite loss detected at epoch {ep}, step {step_idx}: {loss.item()}")
 
-            if method == "baseline":
-                loss = ce
-            elif method == "kd_online":
-                t_logits_f = t_logits.float()
-                kl = F.kl_div(
-                    F.log_softmax(logits_f / kd_temp, dim=1),
-                    F.softmax(t_logits_f / kd_temp, dim=1),
-                    reduction="batchmean",
-                ) * (kd_temp * kd_temp)
-                loss = (1.0 - kd_alpha) * ce + kd_alpha * kl
-            elif method == "sp_online":
-                t_feat_f = t_feat.float()
-                with torch.no_grad():
-                    bm = feat_f.mean(0, keepdim=True)
-                    tm = t_feat_f.mean(0, keepdim=True)
-                    if not ema_init:
-                        ema_s.copy_(bm)
-                        ema_init = True
-                    else:
-                        ema_s.mul_(0.9).add_(bm, alpha=0.1)
-                    if not ema_t_init:
-                        ema_t.copy_(tm)
-                        ema_t_init = True
-                    else:
-                        ema_t.mul_(0.9).add_(tm, alpha=0.1)
-                    t_norm = center_and_normalize(t_feat_f, ema_t)
-                s_norm = center_and_normalize(feat_f, ema_s)
-                l_rel = csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
-                loss = ce + warm * lam_rel * l_rel
-            else:
-                with torch.no_grad():
-                    bm = feat_f.mean(0, keepdim=True)
-                    if not ema_init:
-                        ema_s.copy_(bm)
-                        ema_init = True
-                    else:
-                        ema_s.mul_(0.9).add_(bm, alpha=0.1)
-                s_norm = center_and_normalize(feat_f, ema_s)
-                t_b = _unpack_batch_signs(packed_bits, idx, r, device, crop_k=crop_k)
-                l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
-                loss = ce + warm * lam_rel * l_rel
-                if bg_proj is not None and lam_bg > 0.0:
-                    l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_cos", orth_weight=1.0)
-                    loss = loss + warm * lam_bg * l_bg
+                loss.backward()
+                opt.step()
 
-            if not torch.isfinite(loss):
-                raise RuntimeError(f"Non-finite loss detected at epoch {ep}, step {step_idx}: {loss.item()}")
+                if step_idx % 250 == 0:
+                    dt = max(time.time() - ep_t0, 1e-6)
+                    ips = (step_idx * eff_bs) / dt
+                    print(f"  [Ep {ep:3d} {step_idx:4d}/{n_steps}] loss={loss.item():.4f} | {ips:.0f} img/s", flush=True)
 
-            loss.backward()
-            opt.step()
+            sched.step()
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            ep_train_sec = time.time() - ep_t0
 
-            if step_idx % 250 == 0:
-                dt = max(time.time() - ep_t0, 1e-6)
-                ips = (step_idx * eff_bs) / dt
-                print(f"  [Ep {ep:3d} {step_idx:4d}/{n_steps}] loss={loss.item():.4f} | {ips:.0f} img/s", flush=True)
+            top1, top5 = evaluate_imagenet(student, val_loader, device, use_bf16=use_bf16)
+            ep_wall_sec = time.time() - ep_t0
+            ep_train_times.append(ep_train_sec)
+            ep_wall_times.append(ep_wall_sec)
+            completed_ep = ep
 
-        sched.step()
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        ep_train_sec = time.time() - ep_t0
+            final_top1, final_top5 = top1, top5
+            if top1 > best_top1:
+                best_top1, best_top5 = top1, top5
 
-        top1, top5 = evaluate_imagenet(student, val_loader, device, use_bf16=use_bf16)
-        ep_wall_sec = time.time() - ep_t0
-        ep_train_times.append(ep_train_sec)
-        ep_wall_times.append(ep_wall_sec)
-        completed_ep = ep
+            cur_alloc_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0
+            cur_res_mb = float(torch.cuda.max_memory_reserved() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0
+            prev_peak_alloc_mb = max(prev_peak_alloc_mb, cur_alloc_mb)
+            prev_peak_res_mb = max(prev_peak_res_mb, cur_res_mb)
 
-        final_top1, final_top5 = top1, top5
-        if top1 > best_top1:
-            best_top1, best_top5 = top1, top5
+            ckpt_obj = {
+                "epoch": ep,
+                "run_cfg": run_cfg,
+                "student": student.state_dict(),
+                "bg_proj": bg_proj.state_dict() if bg_proj is not None else {},
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "ema_s": ema_s,
+                "ema_init": ema_init,
+                "ema_t": ema_t,
+                "ema_t_init": ema_t_init,
+                "best_top1": best_top1,
+                "best_top5": best_top5,
+                "final_top1": final_top1,
+                "final_top5": final_top5,
+                "ep_train_times": ep_train_times,
+                "ep_wall_times": ep_wall_times,
+                "peak_cuda_alloc_mb": prev_peak_alloc_mb,
+                "peak_cuda_reserved_mb": prev_peak_res_mb,
+            }
+            _atomic_torch_save(ckpt_obj, local_ckpt_path)
+            if local_ckpt_dir and (ep % max(1, drive_sync_every) == 0 or ep == epochs):
+                _atomic_copy(local_ckpt_path, drive_ckpt_path)
+                last_synced_ep = ep
 
-        cur_alloc_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0
-        cur_res_mb = float(torch.cuda.max_memory_reserved() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0
-        prev_peak_alloc_mb = max(prev_peak_alloc_mb, cur_alloc_mb)
-        prev_peak_res_mb = max(prev_peak_res_mb, cur_res_mb)
-
-        ckpt_obj = {
-            "epoch": ep,
-            "run_cfg": run_cfg,
-            "student": student.state_dict(),
-            "bg_proj": bg_proj.state_dict() if bg_proj is not None else {},
-            "opt": opt.state_dict(),
-            "sched": sched.state_dict(),
-            "ema_s": ema_s,
-            "ema_init": ema_init,
-            "ema_t": ema_t,
-            "ema_t_init": ema_t_init,
-            "best_top1": best_top1,
-            "best_top5": best_top5,
-            "final_top1": final_top1,
-            "final_top5": final_top5,
-            "ep_train_times": ep_train_times,
-            "ep_wall_times": ep_wall_times,
-            "peak_cuda_alloc_mb": prev_peak_alloc_mb,
-            "peak_cuda_reserved_mb": prev_peak_res_mb,
-        }
-        _atomic_torch_save(ckpt_obj, local_ckpt_path)
-        if local_ckpt_dir and (ep % max(1, drive_sync_every) == 0 or ep == epochs):
-            shutil.copy2(local_ckpt_path, drive_ckpt_path)
-
-        print(
-            f"[ImageNet {tag_str}] Ep {ep:3d}/{epochs} | Top-1 {top1:.2f}% (Best {best_top1:.2f}%) | "
-            f"Top-5 {top5:.2f}% | train {ep_train_sec:.1f}s / wall {ep_wall_sec:.1f}s",
-            flush=True,
-        )
-
-    # Ensure persistent Drive mirror is synced on clean budget stop
-    if stopped_early and local_ckpt_dir and os.path.exists(local_ckpt_path):
-        shutil.copy2(local_ckpt_path, drive_ckpt_path)
+            print(
+                f"[ImageNet {tag_str}] Ep {ep:3d}/{epochs} | Top-1 {top1:.2f}% (Best {best_top1:.2f}%) | "
+                f"Top-5 {top5:.2f}% | train {ep_train_sec:.1f}s / wall {ep_wall_sec:.1f}s",
+                flush=True,
+            )
+    finally:
+        # Always mirror any newer local checkpoint atomically to persistent Drive (budget stop, exception, or interrupt)
+        if local_ckpt_dir and completed_ep > last_synced_ep and os.path.exists(local_ckpt_path):
+            _atomic_copy(local_ckpt_path, drive_ckpt_path)
 
     peak_alloc_mb = max(prev_peak_alloc_mb, float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0)
     peak_res_mb = max(prev_peak_res_mb, float(torch.cuda.max_memory_reserved() / (1024.0 * 1024.0)) if device.type == "cuda" else 0.0)
@@ -1609,12 +1635,19 @@ def run_heldout_pilot(
     use_bf16: bool = False,
     allow_tf32: bool = False,
     seed: int = 42,
+    max_hours: float | None = None,
+    local_ckpt_dir: str | None = None,
+    drive_sync_every: int = 5,
     img_size: int = 224,
     teacher_model: nn.Module | None = None,
 ) -> dict[str, Any]:
     """Held-out 1,000-class train-slice pilot: crop-mismatch ablation + bounded HP lock."""
+    pilot_t0 = time.time()
     pilot_dir = os.path.join(work_dir, "pilot_split")
     os.makedirs(pilot_dir, exist_ok=True)
+    pilot_local_ckpt = os.path.join(local_ckpt_dir, "pilot_split") if local_ckpt_dir else None
+    if pilot_local_ckpt:
+        os.makedirs(pilot_local_ckpt, exist_ok=True)
     tr_idx, va_idx, label_remap = build_heldout_pilot_split(
         os.path.join(data_dir, "train"),
         n_classes=pilot_classes,
@@ -1645,6 +1678,8 @@ def run_heldout_pilot(
         use_bf16=use_bf16,
         allow_tf32=allow_tf32,
         seed=seed,
+        local_ckpt_dir=pilot_local_ckpt,
+        drive_sync_every=drive_sync_every,
         train_subset_indices=tr_idx,
         val_subset_indices=va_idx,
         val_from_train_dir=True,
@@ -1653,14 +1688,30 @@ def run_heldout_pilot(
         img_size=img_size,
     )
 
+    def _pilot_rem_hours() -> float | None:
+        if max_hours is None:
+            return None
+        rem = max_hours - (time.time() - pilot_t0) / 3600.0
+        return max(0.0, rem)
+
+    def _run_pilot_train(**kw: Any) -> dict[str, Any]:
+        rem = _pilot_rem_hours()
+        if rem is not None and rem <= 0.0:
+            return {"completed": False, "budget_stopped": True}
+        res = train_imagenet_student(max_hours=rem, **common_kw, **kw)
+        return res
+
     # Step A: Crop-Mismatch Ablation (with CE-on-FKD-crops control!)
     crop_results: dict[str, Any] = {}
-    crop_results["baseline_standard"] = train_imagenet_student(
-        method="baseline", train_aug="standard", run_tag="pilot_baseline_std", **common_kw,
-    )
-    crop_results["baseline_fkd"] = train_imagenet_student(
-        method="baseline", train_aug="fkd", num_crops=num_crops, run_tag=f"pilot_baseline_fkd{num_crops}", **common_kw,
-    )
+    for key, kw in (
+        ("baseline_standard", dict(method="baseline", train_aug="standard", run_tag="pilot_baseline_std")),
+        ("baseline_fkd", dict(method="baseline", train_aug="fkd", num_crops=num_crops, run_tag=f"pilot_baseline_fkd{num_crops}")),
+    ):
+        res = _run_pilot_train(**kw)
+        if not res.get("completed", False):
+            print(f"[Pilot Budget Stop] Interrupted during '{key}'. Re-run identical command to resume.", flush=True)
+            return {"locked_from_pilot": False, "completed": False, "stopped_at": key}
+        crop_results[key] = res
 
     candidate_modes = ["multiview_5avg", "center_1view"]
     if _estimated_full_imagenet_sketch_mb(r_diag, "fkd_kcrop", num_crops) <= max_sketch_mb:
@@ -1672,11 +1723,15 @@ def run_heldout_pilot(
             batch_size=batch_size, num_workers=num_workers, seed=seed,
             subset_indices=tr_idx, tag="pilot", img_size=img_size, teacher_model=teacher_model,
         )
-        crop_results[cm] = train_imagenet_student(
+        res = _run_pilot_train(
             sketch_path=sk, method="simhash_bussgang", crop_mode=cm, num_crops=num_crops,
             tau_rel=0.15, lam_rel=5.0, lam_bg=5.0,
-            run_tag=f"pilot_crop_{cm}_r{r_diag}", **common_kw,
+            run_tag=f"pilot_crop_{cm}_r{r_diag}",
         )
+        if not res.get("completed", False):
+            print(f"[Pilot Budget Stop] Interrupted during crop mode '{cm}'. Re-run identical command to resume.", flush=True)
+            return {"locked_from_pilot": False, "completed": False, "stopped_at": cm}
+        crop_results[cm] = res
 
     # Pre-registered tie-break: prefer 1x-storage (19.6 MB) modes unless fkd_kcrop beats best 1x by >= fkd_tiebreak_pp!
     best_1x = max(("multiview_5avg", "center_1view"), key=lambda m: crop_results[m]["final_top1"])
@@ -1715,11 +1770,15 @@ def run_heldout_pilot(
         if name == "cfg_default":
             hp_results[name] = {**crop_results[best_crop_mode], "r": r_diag, "tau_rel": 0.15, "lam_rel": 5.0, "lam_bg": 5.0}
         else:
-            hp_results[name] = train_imagenet_student(
+            res = _run_pilot_train(
                 sketch_path=c["sk"], method="simhash_bussgang", crop_mode=best_crop_mode, num_crops=num_crops,
                 tau_rel=c["tau_rel"], lam_rel=c["lam_rel"], lam_bg=c["lam_bg"],
-                run_tag=f"pilot_hp_{name}_{best_crop_mode}_r{c['r']}", **common_kw,
+                run_tag=f"pilot_hp_{name}_{best_crop_mode}_r{c['r']}",
             )
+            if not res.get("completed", False):
+                print(f"[Pilot Budget Stop] Interrupted during HP '{name}'. Re-run identical command to resume.", flush=True)
+                return {"locked_from_pilot": False, "completed": False, "stopped_at": name}
+            hp_results[name] = res
 
     best_hp_name = max(hp_results.keys(), key=lambda k: hp_results[k]["final_top1"])
     win = hp_results[best_hp_name]
@@ -1818,8 +1877,15 @@ def run_priority_suite(
             teacher_model=teacher_model,
         )
 
-    results: dict[str, Any] = {}
     out_path = os.path.join(work_dir, "summary_imagenet_suite.json")
+    results: dict[str, Any] = {}
+    if os.path.exists(out_path):
+        try:
+            prev_suite = json.load(open(out_path))
+            if isinstance(prev_suite.get("methods"), dict):
+                results.update(prev_suite["methods"])
+        except Exception as exc:
+            print(f"[Suite WARN] Could not merge existing {out_path}: {exc}", flush=True)
 
     for method in run_order:
         rem_hours = None
@@ -1959,6 +2025,8 @@ def main() -> None:
             num_workers=args.num_workers, num_crops=args.num_crops,
             max_sketch_mb=args.max_sketch_mb, use_bf16=args.bf16,
             allow_tf32=args.tf32, seed=args.seed,
+            max_hours=args.max_hours, local_ckpt_dir=args.local_ckpt_dir,
+            drive_sync_every=args.drive_sync_every,
         )
         return
 

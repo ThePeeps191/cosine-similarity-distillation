@@ -70,22 +70,22 @@ def plot_generalization_grid(out_path: str) -> None:
     """
     _apply_style()
     fig, axes = plt.subplots(2, 2, figsize=(12.8, 8.4))
+    t3 = _load("summary_tables3_6a_final_epoch.json")["table3"]
 
     # --- Panel (a): Cross-Architecture ResNet-56 (C=64) -> VGG-8-BN (C=512) ---
     ax = axes[0, 0]
-    ca = {r["tag"]: r for r in _load("summary_cross_arch_e100.json")}
-    uni = _load("summary_unified_orth_cos.json")
-    vgg_bg = uni["vgg8_orth_cos"]
+    pa = t3["panel_a_vgg8"]
     lbls_a = ["Baseline\n(VGG-8)", "Online\nKD\n(3.29MB)", "Offline\nSparse-12\n(1.34MB)", "SimHash\nRel r=64\n(391KB)", "Dual Cos\nr=64\n(391KB)"]
-    means_a = [ca["baseline"]["mean_std"], ca["kd_online"]["mean_std"], ca["offline_sparse_kd"]["mean_std"], ca["simhash_r64"]["mean_std"], vgg_bg["std_mean"]]
-    stds_a = [ca["baseline"]["std_std"], ca["kd_online"]["std_std"], ca["offline_sparse_kd"]["std_std"], ca["simhash_r64"]["std_std"], vgg_bg["std_std"]]
+    keys_a = ["ce", "kd", "sparse12", "rel_r64", "dual_cos"]
+    means_a = [pa[k]["final_mean"] for k in keys_a]
+    stds_a = [pa[k]["final_std"] for k in keys_a]
     cols_a = ["#7f7f7f", "#ff7f0e", "#9467bd", "#6baed6", "#08306b"]
     x = np.arange(len(lbls_a))
     bars = ax.bar(x, means_a, yerr=stds_a, width=0.56, color=cols_a, capsize=3.5, edgecolor="#222222", linewidth=0.5)
     ax.axhline(72.50, color="#2ca02c", linestyle="--", linewidth=1.4, label="Teacher ResNet-56 (72.50%)")
     ax.set_xticks(x); ax.set_xticklabels(lbls_a, fontsize=8.0)
-    ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(a) Cross-Arch: ResNet-56 -> VGG-8-BN\n(8x Channel Mismatch, Beats Rel-Only p=0.013)")
+    ax.set_ylabel("Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title("(a) Cross-Arch: ResNet-56 -> VGG-8-BN\n(8x Channel Mismatch, Best Logit-Free Offline)")
     ax.set_ylim(69.5, 75.5)
     ax.legend(loc="upper left", fontsize=7.8)
     for b, m, s in zip(bars, means_a, stds_a):
@@ -93,70 +93,58 @@ def plot_generalization_grid(out_path: str) -> None:
 
     # --- Panel (b): Cross-Arch + Gap ResNet-32x4 (C=256, 28.4MB) -> MobileNetV2 (C=160) ---
     ax = axes[0, 1]
-    mob = {r["tag"]: r for r in _load("summary_b2_mobilenetv2_e100.json")}
-    mob_bg = uni["mobilenetv2_orth_cos"]
+    pb = t3["panel_b_mobilenetv2"]
     lbls_b = ["Baseline\n(MobV2)", "Online\nKD\n(28.4MB)", "Online\nDIST\n(28.4MB)", "Offline\nSparse-12\n(1.34MB)", "SimHash\nRel r=64\n(391KB)", "Dual Cos\nr=64\n(391KB)"]
-    means_b = [mob["mob_baseline"]["mean_std"], mob["mob_kd_online"]["mean_std"], mob["mob_dist_online"]["mean_std"], mob["mob_offline_sparse_kd"]["mean_std"], mob["mob_simhash_r64"]["mean_std"], mob_bg["std_mean"]]
-    stds_b = [mob["mob_baseline"]["std_std"], mob["mob_kd_online"]["std_std"], mob["mob_dist_online"]["std_std"], mob["mob_offline_sparse_kd"]["std_std"], mob["mob_simhash_r64"]["std_std"], mob_bg["std_std"]]
+    keys_b = ["ce", "kd", "dist", "sparse12", "rel_r64", "dual_cos"]
+    means_b = [pb[k]["final_mean"] for k in keys_b]
+    stds_b = [pb[k]["final_std"] for k in keys_b]
     cols_b = ["#7f7f7f", "#ff7f0e", "#ffbb78", "#9467bd", "#6baed6", "#08306b"]
     x = np.arange(len(lbls_b))
     bars = ax.bar(x, means_b, yerr=stds_b, width=0.56, color=cols_b, capsize=3.5, edgecolor="#222222", linewidth=0.5)
     ax.axhline(means_b[0], color="#7f7f7f", linestyle=":", linewidth=1.2)
     ax.set_xticks(x); ax.set_xticklabels(lbls_b, fontsize=7.6)
-    ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(b) Cross-Arch: ResNet-32x4 -> MobileNetV2\n(31x Gap, Beats DIST p=0.036, Matches KD at 2.2x Speed)")
-    ax.set_ylim(70.0, 73.7)
+    ax.set_ylabel("Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title("(b) Cross-Arch: ResNet-32x4 -> MobileNetV2\n(31x Gap, Matches KD & Beats DIST at 2.2x Speed)")
+    ax.set_ylim(69.8, 73.7)
     for b, m, s in zip(bars, means_b, stds_b):
         ax.text(b.get_x() + b.get_width() / 2, m + s + 0.06, f"{m:.2f}", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
 
     # --- Panel (c): High-Capacity-Gap ResNet-32x4 (78.58%, 28.42MB) -> ResNet-20 ---
     ax = axes[1, 0]
-    lt = {r["tag"]: r for r in _load("summary_large_teacher_e100.json")}
-    b1 = {r["tag"]: r for r in _load("summary_b1_capgap_sota_e100.json")}
-    s4 = {r["tag"]: r for r in _load("summary_stage4_kd_audit_e100.json")["winner_3seed"]}
-    cg_pca = _load("summary_frontier_capgap_e100.json")["promoted_3seed"]
-    cg_dual = _load("summary_capgap_valsel_dual.json")
-    lt_all = {**lt, **b1, **s4}
-    lbls_c = ["Base\n(R20)", "KD\na=0.5", "Online\nDKD", "Online\nDIST", "Offline\nSp-12", "RandOrth\nRel r=64", "PCA+Orth\nDual Cos", "PCA+Orth\nRel r=64"]
-    means_c = [
-        lt_all["lt_baseline"]["mean_std"], lt_all["lt_kd_a05_t4"]["mean_std"],
-        lt_all["lt_dkd_online"]["mean_std"], lt_all["lt_dist_online"]["mean_std"], lt_all["lt_offline_sparse_kd"]["mean_std"],
-        lt_all["lt_simhash_r64"]["mean_std"], cg_dual["std_mean"], cg_pca["std_mean"],
-    ]
-    stds_c = [
-        lt_all["lt_baseline"]["std_std"], lt_all["lt_kd_a05_t4"]["std_std"],
-        lt_all["lt_dkd_online"]["std_std"], lt_all["lt_dist_online"]["std_std"], lt_all["lt_offline_sparse_kd"]["std_std"],
-        lt_all["lt_simhash_r64"]["std_std"], cg_dual["std_std"], cg_pca["std_std"],
-    ]
-    cols_c = ["#7f7f7f", "#e6550d", "#fd8d3c", "#ffbb78", "#9467bd", "#9ecae1", "#2171b5", "#08306b"]
+    pc = t3["panel_c_capgap"]
+    lbls_c = ["Base\n(R20)", "KD\na=0.5", "Online\nDKD", "Online\nDIST", "Offline\nSp-12", "PCA+Orth\nDual Cos", "PCA+Orth\nRel r=64", "RandOrth\nRel r=128"]
+    keys_c = ["ce", "kd_tuned", "dkd", "dist", "sparse12", "dual_cos", "rel_pca64", "rel_r128"]
+    means_c = [pc[k]["final_mean"] for k in keys_c]
+    stds_c = [pc[k]["final_std"] for k in keys_c]
+    cols_c = ["#7f7f7f", "#e6550d", "#fd8d3c", "#ffbb78", "#9467bd", "#6baed6", "#2171b5", "#08306b"]
     x = np.arange(len(lbls_c))
     bars = ax.bar(x, means_c, yerr=stds_c, width=0.60, color=cols_c, capsize=3.0, edgecolor="#222222", linewidth=0.5)
     ax.axhline(means_c[0], color="#7f7f7f", linestyle=":", linewidth=1.2)
     ax.set_xticks(x); ax.set_xticklabels(lbls_c, fontsize=7.2)
-    ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(c) High-Capacity-Gap: ResNet-32x4 -> ResNet-20\n(Dual Cos 68.79% / PCA+Orth Rel 69.08%, 74.5x Smaller)")
-    ax.set_ylim(66.2, 70.4)
+    ax.set_ylabel("Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title("(c) High-Capacity-Gap: ResNet-32x4 -> ResNet-20\n(Dual Cos 68.48% / Rel r=128 68.91%, 37-74.5x Smaller)")
+    ax.set_ylim(66.0, 70.4)
     for b, m, s in zip(bars, means_c, stds_c):
         ax.text(b.get_x() + b.get_width() / 2, m + s + 0.08, f"{m:.2f}", ha="center", va="bottom", fontsize=7.3, fontweight="bold")
 
     # --- Panel (d): Second Dataset STL-10 (64x64) ResNet-56 (81.30%) -> ResNet-20 ---
     ax = axes[1, 1]
-    stl = {r["tag"]: r for r in _load("summary_stl10_e150.json")}
-    stl_bg = uni["stl10_orth_cos"]
-    lbls_d = ["Baseline\n(R20)", "Direct-RP\n(37KB)", "Online\nKD\n(3.26MB)", "Online\nSP\n(3.26MB)", "SimHash\nRel r=64\n(39.1KB)", "Dual Cos\nr=64\n(39.1KB)"]
-    means_d = [stl["baseline"]["mean_acc"], stl["csd_v41_class"]["mean_acc"], stl["kd_online"]["mean_acc"], stl["sp_online"]["mean_acc"], stl["simhash_r64"]["mean_acc"], stl_bg["mean"]]
-    stds_d = [stl["baseline"]["std_acc"], stl["csd_v41_class"]["std_acc"], stl["kd_online"]["std_acc"], stl["sp_online"]["std_acc"], stl["simhash_r64"]["std_acc"], stl_bg["std"]]
-    cols_d = ["#7f7f7f", "#d62728", "#ff7f0e", "#ffbb78", "#6baed6", "#08306b"]
+    stl_fe = _load("summary_b2_stl10_final_epoch.json")["methods"]
+    lbls_d = ["Baseline\n(R20)", "Online\nKD\n(3.26MB)", "Online\nSP\n(3.26MB)", "SimHash\nRel r=64\n(39.1KB)", "Dual Cos\nr=64\n(39.1KB)"]
+    keys_d = ["baseline", "kd_online", "sp_online", "simhash_r64", "dual_cos_r64"]
+    means_d = [stl_fe[k]["final_mean"] for k in keys_d]
+    stds_d = [stl_fe[k]["final_std"] for k in keys_d]
+    cols_d = ["#7f7f7f", "#ff7f0e", "#ffbb78", "#6baed6", "#08306b"]
     x = np.arange(len(lbls_d))
     bars = ax.bar(x, means_d, yerr=stds_d, width=0.56, color=cols_d, capsize=3.5, edgecolor="#222222", linewidth=0.5)
     ax.axhline(81.30, color="#2ca02c", linestyle="--", linewidth=1.4, label="Teacher ResNet-56 (81.30%)")
-    ax.set_xticks(x); ax.set_xticklabels(lbls_d, fontsize=7.6)
-    ax.set_ylabel("Top-1 Test Accuracy (%)")
-    ax.set_title("(d) Second Dataset: STL-10 (64x64)\n(85.5x Compression, Beats KD & Teacher, Ties SP)")
-    ax.set_ylim(78.5, 84.0)
+    ax.set_xticks(x); ax.set_xticklabels(lbls_d, fontsize=7.8)
+    ax.set_ylabel("Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title("(d) Second Dataset: STL-10 (64x64)\n(85.5x Compression, 1.89-1.91x Faster than KD/SP)")
+    ax.set_ylim(79.0, 83.6)
     ax.legend(loc="lower right", fontsize=7.8)
     for b, m, s in zip(bars, means_d, stds_d):
-        ax.text(b.get_x() + b.get_width() / 2, m + s + 0.10, f"{m:.2f}", ha="center", va="bottom", fontsize=7.7, fontweight="bold")
+        ax.text(b.get_x() + b.get_width() / 2, m + s + 0.10, f"{m:.2f}", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
 
     plt.tight_layout(h_pad=1.8, w_pad=1.6)
     _save_fig(out_path)

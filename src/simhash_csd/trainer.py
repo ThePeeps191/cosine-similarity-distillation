@@ -362,7 +362,11 @@ def train_student(
     save_ckpt: bool = True,
 ) -> dict[str, Any]:
     """Train a student model under any baseline or CSD++ method with exact accounting."""
+    prev_det = torch.backends.cudnn.deterministic
+    prev_bench = torch.backends.cudnn.benchmark
     set_seed(seed)
+    torch.backends.cudnn.deterministic = prev_det
+    torch.backends.cudnn.benchmark = prev_bench
     os.makedirs(config.results_dir, exist_ok=True)
     device = config.device
     teacher_ckpt = teacher_ckpt or os.path.join(config.results_dir, f"teacher_{teacher_arch}_s42.pth")

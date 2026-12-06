@@ -40,10 +40,15 @@ export LOCAL_CKPT=/content/ckpts
 export IMAGENET_DIR=/content/imagenet
 
 # Stream-extract train tar directly onto /content/imagenet/train without keeping both tar + extracted files:
-mkdir -p "$IMAGENET_DIR/train" "$LOCAL_CKPT"
+mkdir -p "$IMAGENET_DIR/train" "$IMAGENET_DIR/val" "$LOCAL_CKPT"
 cd "$IMAGENET_DIR/train"
 cat /path/to/ILSVRC2012_img_train.tar | tar -x --to-command='d="${TAR_FILENAME%.tar}"; mkdir -p "$d" && tar -xf - -C "$d"'
 cd -
+
+# Extract 50k val images and organize into 1,000 synset subfolders (required by preflight & ImageFolder):
+tar -xf /path/to/ILSVRC2012_img_val.tar -C "$IMAGENET_DIR/val"
+wget -qO /tmp/valprep.sh https://raw.githubusercontent.com/soumith/imagenetloader.torch/master/valprep.sh
+(cd "$IMAGENET_DIR/val" && bash /tmp/valprep.sh)
 ```
 
 ---
@@ -106,6 +111,9 @@ python scripts/run_imagenet_colab.py \
     --stage pilot \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
+    --local-ckpt-dir "$LOCAL_CKPT" \
+    --drive-sync-every 5 \
+    --max-hours 11.0 \
     --pilot-classes 1000 \
     --pilot-max-per-class 100 \
     --pilot-epochs 30 \
