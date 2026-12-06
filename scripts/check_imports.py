@@ -44,6 +44,7 @@ MODULES = [
     "scripts.run_post_push_autonomous",
     "scripts.run_final_verification_runs",
     "scripts.extract_final_epoch_tables",
+    "scripts.run_pre_colab_local_suite",
     "scripts.run_cifar_cuda_port_check",
     "scripts.run_imagenet_colab",
     "scripts.generate_method_diagram",
