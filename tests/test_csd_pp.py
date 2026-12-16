@@ -311,5 +311,116 @@ def test_pca_rand_orth_energy_and_bussgang_alpha():
     assert torch.isfinite(loss) and x.grad is not None
 
 
+def test_2bit_lloyd_max_quantization_and_distortion():
+    torch.manual_seed(20)
+    N, r = 4000, 64
+    x = torch.randn(N, r) * 0.25
+    fit_idx = torch.arange(3000)
+    pack = quantize_fingerprints(x, mode="2bit_lloyd", fit_indices=fit_idx)
+    # Exact storage: N * (r / 4) bytes for packed 2-bit codes + 4 bytes global float32 sigma!
+    assert compute_pack_bytes(pack) == N * (r // 4) + 4
+    x_hat = dequantize_fingerprints(pack)
+    assert x_hat.shape == (N, r)
+    # Relative MSE distortion on Gaussian coordinates should be close to theoretical 0.1175
+    rel_mse = ((x - x_hat).pow(2).mean() / x.pow(2).mean()).item()
+    assert 0.10 < rel_mse < 0.135, f"Unexpected 2-bit Lloyd-Max distortion: {rel_mse}"
+    cos = F.cosine_similarity(x, x_hat, dim=1).mean().item()
+    assert cos > 0.93, f"Unexpected 2-bit Lloyd-Max cosine: {cos}"
+
+
+def test_norm_uint8_and_vkd_orthogonal_parametrization_and_tung_sp():
+    from simhash_csd.core import (
+        BussgangProjector,
+        bussgang_1bit_loss,
+        dequantize_norms_uint8,
+        make_pca_rand_orth_matrix,
+        quantize_norms_uint8,
+        tung_sp_loss_fn,
+    )
+
+    torch.manual_seed(21)
+    norms = torch.rand(200) * 5.0 + 1.0
+    npack = quantize_norms_uint8(norms, fit_indices=torch.arange(150))
+    assert compute_pack_bytes(npack) == 200 + 8
+    nrec = dequantize_norms_uint8(npack)
+    assert (norms - nrec).abs().mean().item() < 0.05
+
+    # Exact VkD orthogonal parametrizations (cayley & matrix_exp)
+    for param in ("cayley", "matrix_exp", "newton_schulz"):
+        proj = BussgangProjector(32, 64, orth_param=param)
+        w = proj._get_weight()
+        assert torch.allclose(w.T @ w, torch.eye(32), atol=1e-4)
+        assert proj.orth_penalty().item() == 0.0
+        x = F.normalize(torch.randn(16, 32), dim=1).requires_grad_(True)
+        t = torch.randn(16, 64)
+        for mode in ("orth_cos", "orth_smooth_l1", "orth_l2_raw", "orth_bce"):
+            x.grad = None
+            proj.zero_grad()
+            loss = bussgang_1bit_loss(proj, x, t, mode=mode, bce_temp=0.5)
+            loss.backward()
+            assert torch.isfinite(loss) and x.grad is not None
+
+    # Soft spectral whitening
+    u = F.normalize(torch.randn(300, 32), dim=1)
+    R_w, eta = make_pca_rand_orth_matrix(u, r=32, seed=42, whiten_beta=0.5)
+    assert R_w.shape == (32, 32) and abs(eta - 1.0) < 1e-5
+
+    # True Tung & Mori SP loss
+    fs = torch.randn(16, 32, 4, 4, requires_grad=True)
+    ft = torch.randn(16, 64, 4, 4)
+    l_sp = tung_sp_loss_fn(fs, ft)
+    l_sp.backward()
+    assert fs.grad is not None and torch.isfinite(l_sp) and l_sp.item() > 0.0
+    assert tung_sp_loss_fn(ft, ft).item() < 1e-10
+
+
+def test_trainer_strict_zero_test_peeking_when_val_fraction_positive(tmp_path, monkeypatch):
+    """When val_fraction > 0, train_student must NEVER evaluate test_loader."""
+    import simhash_csd.trainer as tr
+    from simhash_csd.config import Config
+
+    class DummyLoader:
+        def __init__(self, n: int, name: str):
+            self.n = n
+            self.name = name
+            self.original_indices = torch.arange(n, dtype=torch.long)
+            self.labels = torch.arange(n, dtype=torch.long) % 10
+
+        def __len__(self):
+            return 1
+
+        def __iter__(self):
+            x = torch.randn(8, 3, 32, 32)
+            y = torch.arange(8, dtype=torch.long) % 10
+            yield x, y
+
+    class PoisonTestLoader:
+        def __iter__(self):
+            raise AssertionError("STRICT ZERO-TEST-PEEKING VIOLATED: test_loader was iterated!")
+
+    def fake_loaders(config, return_index=False, val_fraction=0.0, split_seed=0, batch_size=None):
+        assert val_fraction > 0.0
+        return DummyLoader(8, "train"), DummyLoader(8, "val"), PoisonTestLoader()
+
+    monkeypatch.setattr(tr, "get_fast_cifar100_loaders", fake_loaders)
+    cfg = Config()
+    cfg.device = torch.device("cpu")
+    cfg.use_amp = False
+    cfg.use_compile = False
+    cfg.num_classes = 10
+    cfg.results_dir = str(tmp_path)
+
+    hist = tr.train_student(
+        cfg, method="baseline", student_arch="resnet20", epochs=1, seed=42,
+        val_fraction=0.1, val_split_seed=0, save_ckpt=False, tag="test_val_noleak",
+    )
+    assert hist["val_only"] is True
+    assert hist["best_test_acc"] is None
+    assert hist["last_test_acc"] is None
+    assert hist["tta_test_acc"] is None
+    assert isinstance(hist["last_val_acc"], float)
+    assert isinstance(hist["best_val_acc"], float)
+
+
 
 

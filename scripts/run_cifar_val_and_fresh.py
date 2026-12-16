@@ -56,11 +56,18 @@ def _run_if_missing(
     if os.path.exists(hist_path):
         with open(hist_path) as f:
             h = json.load(f)
-        print(
-            f"[SKIP] {tag} s{seed} e{epochs} -> Val {h.get('best_val_acc', 0.0):.2f}% | "
-            f"Std {h['best_test_acc']:.2f}% | Last {h['last_test_acc']:.2f}% | TTA {h['tta_test_acc']:.2f}%",
-            flush=True,
-        )
+        if h.get("val_only") or h.get("best_test_acc") is None:
+            print(
+                f"[SKIP] {tag} s{seed} e{epochs} (VAL-ONLY) -> Val Best {h.get('best_val_acc', 0.0):.2f}% | "
+                f"Val Last {h.get('last_val_acc', h['val_acc'][-1]):.2f}%",
+                flush=True,
+            )
+        else:
+            print(
+                f"[SKIP] {tag} s{seed} e{epochs} -> Val {h.get('best_val_acc', 0.0):.2f}% | "
+                f"Std {h['best_test_acc']:.2f}% | Last {h['last_test_acc']:.2f}% | TTA {h['tta_test_acc']:.2f}%",
+                flush=True,
+            )
         return h
     return train_student(
         config=config,

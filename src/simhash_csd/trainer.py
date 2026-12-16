@@ -57,12 +57,14 @@ from simhash_csd.core import (
     csd_projected_cosine_loss,
     denoise_1bit_sketches,
     dequantize_fingerprints,
+    dequantize_norms_uint8,
     dist_loss_fn,
     dkd_loss_fn,
     extract_teacher_features,
     make_random_matrix,
     rkd_loss_fn,
     simhash_prototype_dist_loss,
+    tung_sp_loss_fn,
     unpack_sparse_topk,
 )
 from simhash_csd.data import get_fast_cifar100_loaders
@@ -332,7 +334,7 @@ def train_student(
     denoise_knn: int = 0,
     denoise_tau: float = 0.10,
     use_rel_head: bool = False,
-    bussgang_mode: str = "none",  # "none", "orth_cos", "orth_mse", "linear_mse", "linear_cos", "orth_bce"
+    bussgang_mode: str = "none",  # "none", "orth_cos", "orth_mse", "orth_smooth_l1", "orth_l2_raw", "linear_mse", "linear_cos", "orth_bce"
     lam_bussgang: float = 0.0,
     bussgang_orth_weight: float = 1.0,
     bussgang_unnorm: bool = False,
@@ -340,6 +342,17 @@ def train_student(
     bussgang_alpha_override: float | None = None,
     bussgang_multi_layer: bool = False,
     bussgang_exact_orth: bool = False,
+    bussgang_orth_param: str = "soft",  # "soft", "newton_schulz", "cayley", "matrix_exp"
+    bussgang_use_bias: bool = False,
+    bussgang_bce_temp: float = 1.0,
+    proj_weight_decay: float | None = None,
+    proj_lr_mult: float = 1.0,
+    feat_norm_mode: str = "center_l2",  # "center_l2", "layer_norm", "center_std"
+    student_bg_norm: str = "same",      # "same", "center_unnorm", "layer_norm", "raw"
+    save_norm_uint8: bool = False,
+    whiten_beta: float = 0.0,
+    class_mean_control: bool = False,
+    tung_sp_gamma: float = 3000.0,
     gram_weight: float = 0.5,
     l2_weight: float = 0.2,
     tau_rel: float = 0.15,
@@ -348,6 +361,8 @@ def train_student(
     kd_temp: float = 4.0,
     dkd_alpha: float = 1.0,
     dkd_beta: float = 4.0,
+    dist_beta: float = 2.0,
+    dist_gamma: float = 2.0,
     dist_scale_t2: bool = True,
     crd_beta: float = 0.8,
     fitnet_beta: float = 10.0,
@@ -360,8 +375,16 @@ def train_student(
     val_split_seed: int | None = None,
     tag: str | None = None,
     save_ckpt: bool = True,
+    save_last_ckpt: bool = False,
 ) -> dict[str, Any]:
-    """Train a student model under any baseline or CSD++ method with exact accounting."""
+    """Train a student model under any baseline or offline/online distillation method.
+
+    Strict zero-test-peeking guarantee: whenever ``val_fraction > 0.0``, the held-out
+    test loader is NEVER evaluated, saved, or printed.
+    """
+    # Normalize alias: online_fp32_rel is the accurate name for sp_online (same centered KL+MSE loss)
+    if method == "online_fp32_rel":
+        method = "sp_online"
     prev_det = torch.backends.cudnn.deterministic
     prev_bench = torch.backends.cudnn.benchmark
     set_seed(seed)
@@ -376,9 +399,10 @@ def train_student(
         "csd_anchor_sample", "offline_sparse_kd", "offline_dist_oracle",
         "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
+    test_loader = None
     if val_fraction > 0.0:
         s_split = val_split_seed if val_split_seed is not None else seed
-        train_loader, eval_loader, test_loader = get_fast_cifar100_loaders(
+        train_loader, eval_loader, _ = get_fast_cifar100_loaders(
             config, return_index=needs_index, val_fraction=val_fraction, split_seed=s_split,
             batch_size=batch_size_override,
         )
@@ -399,7 +423,7 @@ def train_student(
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online", "sp_dual_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
+    if method in ("kd_online", "fitnet_online", "sp_online", "sp_dual_online", "tung_sp_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -419,7 +443,10 @@ def train_student(
             extra_modules.append(crd_criterion)
         elif method == "sp_dual_online":
             _, t_l3_dim = online_teacher.feature_dims
-            bussgang_proj_online = BussgangProjector(s_l3_dim, t_l3_dim, exact_orth=bussgang_exact_orth).to(device)
+            bussgang_proj_online = BussgangProjector(
+                s_l3_dim, t_l3_dim, exact_orth=bussgang_exact_orth,
+                orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+            ).to(device)
             extra_modules.append(bussgang_proj_online)
 
     # Prepare offline teacher-free artifacts (teacher NOT loaded!)
@@ -435,6 +462,7 @@ def train_student(
     R2_shared: torch.Tensor | None = None
     fp_l3_table: torch.Tensor | None = None
     fp_l2_table: torch.Tensor | None = None
+    norm_l3_table: torch.Tensor | None = None
     class_gram_T: torch.Tensor | None = None
     anchor_profile_table: torch.Tensor | None = None
     offline_logits_table: torch.Tensor | None = None
@@ -502,6 +530,10 @@ def train_student(
                 top_m=top_m, center=center, use_itq=use_itq,
                 use_pca_rand_orth=use_pca_rand_orth,
                 train_indices=tr_idx_fit,
+                whiten_beta=whiten_beta,
+                feat_norm_mode=feat_norm_mode,
+                save_norm_uint8=save_norm_uint8,
+                class_mean_control=class_mean_control,
             )
 
             if method == "offline_class_kd":
@@ -540,6 +572,8 @@ def train_student(
             elif method == "csd_rel":
                 sja = artifacts["sample_jl_artifacts"]
                 fp_l3_table = dequantize_fingerprints(sja["l3"], device=device)
+                if "norm_l3" in sja:
+                    norm_l3_table = dequantize_norms_uint8(sja["norm_l3"], device=device)
                 if lsh_batch_bits > 0 and is_1bit:
                     train_loader.set_lsh_batching(fp_l3_table, bits=lsh_batch_bits, cluster_k=4)
                 if use_multi_layer:
@@ -551,19 +585,29 @@ def train_student(
                     rel_head_l3 = ResidualRelHead(s_l3_dim).to(device)
                     extra_modules.append(rel_head_l3)
                 if bussgang_mode != "none" and lam_bussgang > 0.0:
-                    bussgang_proj_l3 = BussgangProjector(s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
+                    bussgang_proj_l3 = BussgangProjector(
+                        s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth,
+                        orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+                    ).to(device)
                     extra_modules.append(bussgang_proj_l3)
                     if bussgang_alpha_override is not None:
                         bussgang_alpha_l3 = float(bussgang_alpha_override)
                     elif bussgang_auto_alpha:
                         bussgang_alpha_l3 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l3", 1.0)))
+                    elif not is_1bit:
+                        bussgang_alpha_l3 = 1.0
                     if bussgang_multi_layer and use_multi_layer and fp_l2_table is not None:
-                        bussgang_proj_l2 = BussgangProjector(s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth).to(device)
+                        bussgang_proj_l2 = BussgangProjector(
+                            s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth,
+                            orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+                        ).to(device)
                         extra_modules.append(bussgang_proj_l2)
                         if bussgang_alpha_override is not None:
                             bussgang_alpha_l2 = float(bussgang_alpha_override)
                         elif bussgang_auto_alpha:
                             bussgang_alpha_l2 = math.sqrt((2.0 / math.pi) * float(artifacts.get("energy_l2", 1.0)))
+                        elif not is_1bit:
+                            bussgang_alpha_l2 = 1.0
 
             elif method == "csd_sample_proj":
                 sja = artifacts["sample_jl_artifacts"]
@@ -610,15 +654,28 @@ def train_student(
                     )
 
     student = _maybe_compile(raw_student, config)
-    params = list(raw_student.parameters())
+    base_lr = lr_override if lr_override is not None else config.lr
+    extra_params: list[torch.nn.Parameter] = []
     for m in extra_modules:
-        params.extend(list(m.parameters()))
+        extra_params.extend(list(m.parameters()))
 
-    optimizer = optim.SGD(
-        params, lr=(lr_override if lr_override is not None else config.lr),
-        momentum=config.momentum,
-        weight_decay=config.weight_decay,
-    )
+    if extra_params and (proj_weight_decay is not None or proj_lr_mult != 1.0):
+        param_groups: list[dict[str, Any]] = [
+            {"params": list(raw_student.parameters()), "lr": base_lr, "weight_decay": config.weight_decay},
+            {
+                "params": extra_params,
+                "lr": base_lr * proj_lr_mult,
+                "weight_decay": config.weight_decay if proj_weight_decay is None else proj_weight_decay,
+            },
+        ]
+        optimizer = optim.SGD(param_groups, momentum=config.momentum)
+    else:
+        params = list(raw_student.parameters()) + extra_params
+        optimizer = optim.SGD(
+            params, lr=base_lr,
+            momentum=config.momentum,
+            weight_decay=config.weight_decay,
+        )
     scheduler = _build_scheduler(optimizer, epochs, config, lr_schedule=lr_schedule)
 
     # EMA feature means for stable centering across mini-batches
@@ -768,7 +825,7 @@ def train_student(
                     ):
                         t_logits = online_teacher(x).float()
                 ce = F.cross_entropy(logits_f, y)
-                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0, scale_by_t2=dist_scale_t2)
+                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=dist_beta, gamma=dist_gamma, scale_by_t2=dist_scale_t2)
                 loss = ce + dist
 
             elif method == "dkd_online":
@@ -820,9 +877,21 @@ def train_student(
                 s_aligned = extra_modules[0](f_l3_f) if extra_modules else f_l3_f
                 loss = ce + fitnet_beta * F.mse_loss(s_aligned, t_pooled)
 
+            elif method == "tung_sp_online":
+                # True Similarity-Preserving KD (Tung & Mori, ICCV 2019): uncentered row-L2-normalized Gram Frobenius
+                assert online_teacher is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        _, t_fmap = online_teacher(x, return_features=True)
+                ce = F.cross_entropy(logits_f, y)
+                loss = ce + tung_sp_gamma * tung_sp_loss_fn(fmap_l3.float(), t_fmap.float())
+
             elif method in ("sp_online", "sp_dual_online"):
-                # Online Similarity-Preserving KD (full-precision teacher oracle for SimHash-CSD;
-                # sp_dual_online adds live FP32 Stiefel-Procrustes recovery with alpha=1.0)
+                # Online FP32 Relational (Same Loss): full-precision live teacher using the exact
+                # centered KL+MSE relational objective (and optional orthogonal head for sp_dual_online).
                 assert online_teacher is not None and f_l3_f is not None
                 with torch.no_grad():
                     with torch.autocast(
@@ -884,7 +953,7 @@ def train_student(
                 assert offline_logits_table is not None and idx is not None
                 t_logits = offline_logits_table[idx]
                 ce = F.cross_entropy(logits_f, y)
-                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=2.0, gamma=2.0, scale_by_t2=dist_scale_t2)
+                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=dist_beta, gamma=dist_gamma, scale_by_t2=dist_scale_t2)
                 loss = ce + dist
 
             elif method in ("csd_v41_class", "csd_v41_sample"):
@@ -936,7 +1005,12 @@ def train_student(
             elif method == "csd_rel":
                 assert f_l3_f is not None and fp_l3_table is not None and idx is not None
                 ce = F.cross_entropy(logits_f, y)
-                s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None) if center else F.normalize(f_l3_f, p=2, dim=1)
+                if feat_norm_mode == "layer_norm":
+                    s3_norm = F.layer_norm(f_l3_f, (f_l3_f.shape[1],)) / math.sqrt(float(f_l3_f.shape[1]))
+                elif center:
+                    s3_norm = center_and_normalize(f_l3_f, ema_mean_l3)
+                else:
+                    s3_norm = F.normalize(f_l3_f, p=2, dim=1)
                 s3_rel = rel_head_l3(s3_norm) if rel_head_l3 is not None else s3_norm
                 loss = ce
                 if lam_rel > 0.0:
@@ -950,7 +1024,10 @@ def train_student(
                     if rel_queue_l3 is not None:
                         rel_queue_l3.enqueue(s3_rel, fp_l3_table[idx])
                     if use_multi_layer and f_l2_f is not None and fp_l2_table is not None:
-                        s2_norm = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
+                        if feat_norm_mode == "layer_norm":
+                            s2_norm = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
+                        else:
+                            s2_norm = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
                         l_rel2 = csd_jl_relational_loss(
                             s2_norm, fp_l2_table[idx], is_1bit=rel_is_1bit, tau=tau_rel,
                             kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
@@ -959,18 +1036,36 @@ def train_student(
                     loss = loss + (warm_scale * lam_rel) * l_rel
 
                 if bussgang_proj_l3 is not None and lam_bussgang > 0.0:
-                    s_bg = (f_l3_f - ema_mean_l3) if (bussgang_unnorm and center) else (f_l3_f if bussgang_unnorm else s3_norm)
+                    if student_bg_norm == "center_unnorm":
+                        d3 = (f_l3_f - ema_mean_l3) if center else f_l3_f
+                        s_rms = d3.norm(p=2, dim=1).pow(2).mean().sqrt().detach().clamp(min=1e-6)
+                        s_bg = d3 / s_rms
+                    elif student_bg_norm == "layer_norm":
+                        s_bg = F.layer_norm(f_l3_f, (f_l3_f.shape[1],)) / math.sqrt(float(f_l3_f.shape[1]))
+                    elif student_bg_norm == "raw":
+                        s_bg = f_l3_f
+                    elif bussgang_unnorm:
+                        s_bg = (f_l3_f - ema_mean_l3) if center else f_l3_f
+                    else:
+                        s_bg = s3_norm
+                    batch_norms = norm_l3_table[idx] if norm_l3_table is not None else None
                     l_bg = bussgang_1bit_loss(
                         bussgang_proj_l3, s_bg, fp_l3_table[idx],
                         mode=bussgang_mode, orth_weight=bussgang_orth_weight,
                         bussgang_alpha=bussgang_alpha_l3,
+                        bce_temp=bussgang_bce_temp,
+                        target_norms=batch_norms,
                     )
                     if bussgang_proj_l2 is not None and f_l2_f is not None and fp_l2_table is not None:
-                        s2_norm_bg = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
+                        if feat_norm_mode == "layer_norm":
+                            s2_norm_bg = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
+                        else:
+                            s2_norm_bg = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
                         l_bg2 = bussgang_1bit_loss(
                             bussgang_proj_l2, s2_norm_bg, fp_l2_table[idx],
                             mode=bussgang_mode, orth_weight=bussgang_orth_weight,
                             bussgang_alpha=bussgang_alpha_l2,
+                            bce_temp=bussgang_bce_temp,
                         )
                         l_bg = l_bg + l2_weight * l_bg2
                     loss = loss + (warm_scale * lam_bussgang) * l_bg
@@ -1153,33 +1248,58 @@ def train_student(
                 flush=True,
             )
 
-    # Final evaluation on test set (both last-epoch and best-checkpoint, std & TTA)
-    _, last_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
-    assert best_state is not None
-    raw_student.load_state_dict(best_state)
-    _, best_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
-    _, best_test_tta = evaluate_model(raw_student, test_loader, device, tta=True)
-
     run_name = f"{tag or method}_{student_arch}_s{seed}_e{epochs}"
-    if save_ckpt:
-        torch.save(best_state, os.path.join(config.results_dir, f"{run_name}.pth"))
+    last_state = _unwrap_state_dict(raw_student)
+    assert best_state is not None
 
     history["best_val_acc"] = best_acc
-    history["best_test_acc"] = best_test_acc
-    history["last_test_acc"] = last_test_acc
-    history["tta_test_acc"] = best_test_tta
+    history["last_val_acc"] = history["val_acc"][-1]
+    history["val_only"] = val_fraction > 0.0
     history["sec_per_epoch"] = float(sum(epoch_times[1:]) / max(1, len(epoch_times) - 1)) if len(epoch_times) > 1 else epoch_times[0]
     history["wall_minutes"] = (time.time() - t_start) / 60.0
 
-    with open(os.path.join(config.results_dir, f"{run_name}_history.json"), "w") as f:
-        json.dump(history, f, indent=2)
+    if val_fraction > 0.0:
+        # Strict zero-test-peeking: NEVER touch, evaluate, or print test_loader!
+        history["best_test_acc"] = None
+        history["last_test_acc"] = None
+        history["tta_test_acc"] = None
+        if save_ckpt:
+            torch.save(best_state, os.path.join(config.results_dir, f"{run_name}.pth"))
+        if save_last_ckpt:
+            torch.save(last_state, os.path.join(config.results_dir, f"{run_name}_last.pth"))
+        with open(os.path.join(config.results_dir, f"{run_name}_history.json"), "w") as f:
+            json.dump(history, f, indent=2)
+        print(
+            f"[{run_name}] DONE (VAL-ONLY, zero test peeking) | Val Last: {history['last_val_acc']:.2f}% "
+            f"(Best {best_acc:.2f}%) | Storage: {format_bytes(storage_bytes)} | "
+            f"{history['sec_per_epoch']:.2f}s/ep ({history['wall_minutes']:.1f}m)",
+            flush=True,
+        )
+    else:
+        assert test_loader is not None
+        # Final evaluation on test set (both last-epoch and best-checkpoint, std & TTA)
+        _, last_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
+        if save_last_ckpt:
+            torch.save(last_state, os.path.join(config.results_dir, f"{run_name}_last.pth"))
+        raw_student.load_state_dict(best_state)
+        _, best_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
+        _, best_test_tta = evaluate_model(raw_student, test_loader, device, tta=True)
+        if save_ckpt:
+            torch.save(best_state, os.path.join(config.results_dir, f"{run_name}.pth"))
 
-    print(
-        f"[{run_name}] DONE | Std: {best_test_acc:.2f}% (last {last_test_acc:.2f}%) | "
-        f"TTA: {best_test_tta:.2f}% | Storage: {format_bytes(storage_bytes)} | "
-        f"{history['sec_per_epoch']:.2f}s/ep ({history['wall_minutes']:.1f}m)",
-        flush=True,
-    )
+        history["best_test_acc"] = best_test_acc
+        history["last_test_acc"] = last_test_acc
+        history["tta_test_acc"] = best_test_tta
+
+        with open(os.path.join(config.results_dir, f"{run_name}_history.json"), "w") as f:
+            json.dump(history, f, indent=2)
+
+        print(
+            f"[{run_name}] DONE | Final: {last_test_acc:.2f}% (Best {best_test_acc:.2f}%) | "
+            f"TTA: {best_test_tta:.2f}% | Storage: {format_bytes(storage_bytes)} | "
+            f"{history['sec_per_epoch']:.2f}s/ep ({history['wall_minutes']:.1f}m)",
+            flush=True,
+        )
 
     del online_teacher, raw_student, student, extra_modules
     empty_cache(device)

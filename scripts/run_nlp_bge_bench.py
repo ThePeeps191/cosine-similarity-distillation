@@ -73,9 +73,16 @@ def eval_stsb(
     amp_dtype: torch.dtype = torch.bfloat16,
     pool: str = "mean",
     bs: int = 128,
+    proj_head: nn.Module | None = None,
 ) -> tuple[float, float]:
-    """Zero-shot STS-B test evaluation returning (Spearman*100, Pearson*100)."""
+    """Zero-shot STS-B evaluation returning (Spearman*100, Pearson*100).
+
+    If ``proj_head`` is supplied (e.g. for Reimers & Gurevych 2020 Learned-Projector MSE),
+    evaluates cosine similarity in the projected output space rather than discarding the head.
+    """
     model.eval()
+    if proj_head is not None:
+        proj_head.eval()
     n = tok_s1["input_ids"].size(0)
     sims = []
     for i in range(0, n, bs):
@@ -88,6 +95,9 @@ def eval_stsb(
             h2 = model(input_ids=b2_ids, attention_mask=b2_msk).last_hidden_state
         e1 = _cls_pool(h1).float() if pool == "cls" else _mean_pool(h1.float(), b1_msk)
         e2 = _cls_pool(h2).float() if pool == "cls" else _mean_pool(h2.float(), b2_msk)
+        if proj_head is not None:
+            e1 = proj_head(e1)
+            e2 = proj_head(e2)
         cos = F.cosine_similarity(e1, e2, dim=1)
         sims.append(cos.cpu().numpy())
     preds = np.concatenate(sims)
@@ -311,8 +321,10 @@ def train_nlp_student(
 
     set_seed(seed)
     device = config.device
-    feats_raw = cache["teacher_feats_fp16"].float()
+    feats_fp16 = cache["teacher_feats_fp16"]
+    feats_raw = feats_fp16.float()
     N, C_T = feats_raw.shape
+    fp16_cache_bytes = int(feats_fp16.numel() * feats_fp16.element_size())  # 97.66 MB (50k x 1024 float16)
     f_centered = center_and_normalize(feats_raw)
 
     is_1bit = (quant == "1bit") and (mode == "simhash")
@@ -327,13 +339,13 @@ def train_nlp_student(
         storage_bytes = int(cache["teacher_bytes"])
     elif mode == "fp32_oracle":
         sketch_table = f_centered.to(device)
-        storage_bytes = N * C_T * 4  # full fp32 feature cache
+        storage_bytes = fp16_cache_bytes
     elif mode == "proj_mse":
         sketch_table = feats_raw.to(device)
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "proj_cos_mse":
         sketch_table = F.normalize(feats_raw, p=2, dim=1).to(device)
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     else:
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         pack = quantize_fingerprints(f_centered @ R, mode=quant)
@@ -358,6 +370,8 @@ def train_nlp_student(
     ema_init = False
     best_sp = -100.0
     best_pr = -100.0
+    best_sp_head = -100.0
+    best_pr_head = -100.0
     t0 = time.time()
 
     for ep in range(1, epochs + 1):
@@ -420,15 +434,29 @@ def train_nlp_student(
         sp, pr = eval_stsb(student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"], device, config.use_amp, config.amp_dtype, pool="mean")
         if sp > best_sp:
             best_sp, best_pr = sp, pr
-        print(f"  [{tag} s{seed}] Ep {ep}/{epochs} | STS-B Spearman={sp:.2f} (Best {best_sp:.2f}) | {time.time()-t0:.1f}s", flush=True)
+        head_msg = ""
+        if proj_head is not None:
+            sp_h, pr_h = eval_stsb(
+                student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
+                device, config.use_amp, config.amp_dtype, pool="mean", proj_head=proj_head,
+            )
+            if sp_h > best_sp_head:
+                best_sp_head, best_pr_head = sp_h, pr_h
+            head_msg = f" | WithHead Sp={sp_h:.2f} (Best {best_sp_head:.2f})"
+        print(f"  [{tag} s{seed}] Ep {ep}/{epochs} | STS-B Backbone Sp={sp:.2f} (Best {best_sp:.2f}){head_msg} | {time.time()-t0:.1f}s", flush=True)
 
     sync_device(device)
     sec_ep = (time.time() - t0) / epochs
     res = {
         "tag": tag, "mode": mode, "r": r, "quant": quant, "seed": seed, "epochs": epochs,
         "best_spearman": best_sp, "best_pearson": best_pr,
+        "best_spearman_with_head": best_sp_head if proj_head is not None else None,
+        "best_pearson_with_head": best_pr_head if proj_head is not None else None,
+        "head_params": sum(p.numel() for p in proj_head.parameters()) if proj_head is not None else 0,
+        "head_out_dim": C_T if proj_head is not None else student.config.hidden_size,
         "storage_bytes": storage_bytes, "storage_str": format_bytes(storage_bytes),
         "compression_vs_teacher": cache["teacher_bytes"] / storage_bytes,
+        "compression_vs_fp16_cache": fp16_cache_bytes / storage_bytes,
         "compression_vs_fp32_cache": (N * C_T * 4) / storage_bytes,
         "sec_per_epoch": sec_ep,
     }
@@ -458,10 +486,10 @@ def main() -> None:
     print(f"[NLP Student Pretrained Baseline] {STUDENT_ID}: STS-B Spearman={base_sp:.2f}, Pearson={base_pr:.2f}", flush=True)
 
     specs = [
-        ("online_sp", 1024, "fp32", "Online BGE-large Relational SP (1.25 GB live)", args.online_seeds),
-        ("proj_mse", 1024, "fp32", "Learned-Projector MSE (Reimers 2020, 195.3 MB)", args.seeds),
-        ("proj_cos_mse", 1024, "fp32", "Learned-Projector Cosine-MSE (195.3 MB)", args.seeds),
-        ("fp32_oracle", 1024, "fp32", "Offline Dense FP32 Oracle (195.3 MB)", args.seeds),
+        ("online_sp", 1024, "fp16", "Online FP32 Relational (Same Loss, 1.25 GB live)", args.online_seeds),
+        ("proj_mse", 1024, "fp16", "Learned-Projector MSE (Reimers 2020, 97.7 MB FP16)", args.seeds),
+        ("proj_cos_mse", 1024, "fp16", "Learned-Projector Cosine-MSE (97.7 MB FP16)", args.seeds),
+        ("fp32_oracle", 1024, "fp16", "Offline Dense FP16 Relational Oracle (97.7 MB)", args.seeds),
         ("simhash", 32, "int8", "Iso-Storage INT8 JL (r=32, 1.62 MB)", args.seeds),
         ("simhash", 128, "1bit", "SimHash-CSD (r=128, 1-bit, 781.3 KB)", args.seeds),
         ("simhash", 256, "1bit", "SimHash-CSD (r=256, 1-bit, 1.53 MB)", args.seeds),

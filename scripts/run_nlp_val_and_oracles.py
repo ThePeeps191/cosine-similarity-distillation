@@ -86,6 +86,8 @@ def train_nlp_dev_run(
     lam_bg: float = 1.0,
     orth_w: float = 1.0,
     bg_loss_mode: str = "orth_mse",
+    orth_param: str = "soft",
+    proj_weight_decay: float | None = None,
     epochs: int = 5,
     seed: int = 42,
     lr: float = 3e-4,
@@ -96,15 +98,17 @@ def train_nlp_dev_run(
     """Run a single leak-free NLP distillation experiment (epoch selection on STS-B dev ONLY).
 
     Supported modes:
-      - ``proj_mse_reimers``  : Unconstrained Linear(256, 1024), raw uncentered .mean() MSE
-      - ``fp32_stiefel_1024`` : Centered L2-norm 1024-d FP32 + Stiefel W, alpha=1.0 sum-MSE
-      - ``fp32_stiefel_pca``  : Centered L2-norm r-dim FP32 PCA + Stiefel W, alpha=1.0 sum-MSE
-      - ``fp32_rel_oracle``   : Centered L2-norm 1024-d FP32 relational SP only
-      - ``fp32_dual_oracle``  : Centered L2-norm 1024-d FP32 Rel + 1024-d FP32 Stiefel-Procrustes
-      - ``fp32_pca_dual``     : Centered L2-norm 1024-d FP32 Rel + r-dim FP32 PCA Stiefel-Procrustes
+      - ``proj_mse_reimers``  : Unconstrained Linear(256, 1024), raw uncentered .mean() MSE;
+                                evaluated BOTH on 256-d backbone AND through its 1024-d learned head!
+      - ``fp32_stiefel_1024`` : Centered L2-norm 1024-d FP16-cached + Stiefel W, alpha=1.0 sum-MSE
+      - ``fp32_stiefel_pca``  : Centered L2-norm r-dim FP16 PCA + Stiefel W, alpha=1.0 sum-MSE
+      - ``fp32_rel_oracle``   : Centered L2-norm 1024-d FP16-cached relational (same loss) only
+      - ``fp32_dual_oracle``  : Centered L2-norm 1024-d FP16-cached Rel + 1024-d Stiefel pointwise
+      - ``fp32_pca_dual``     : Centered L2-norm 1024-d FP16-cached Rel + r-dim PCA Stiefel pointwise
       - ``int8_rel``          : Iso-storage INT8 JL relational only (r=32 -> 1.62 MB)
-      - ``simhash``           : 1-bit SimHash (Rel-Only if lam_bg=0, BG-Only if lam_rel=0, Dual otherwise)
-      - ``online_sp``         : Live online 335M BGE-large relational SP (dev-checkpointed)
+      - ``simhash``           : 1-bit SimHash or 2-bit global Lloyd-Max (Rel-Only if lam_bg=0,
+                                Pointwise-Only if lam_rel=0, Dual otherwise)
+      - ``online_sp``         : Live Online FP32 Relational (Same Loss, 335M BGE-large, dev-checkpointed)
     """
     out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_s{seed}_e{epochs}.json")
     if os.path.exists(out_json) and not overwrite:
@@ -119,8 +123,10 @@ def train_nlp_dev_run(
 
     set_seed(seed)
     device = config.device
-    feats_raw = cache["teacher_feats_fp16"].float()
+    feats_fp16 = cache["teacher_feats_fp16"]
+    feats_raw = feats_fp16.float()
     N, C_T = feats_raw.shape
+    fp16_cache_bytes = int(feats_fp16.numel() * feats_fp16.element_size())  # 97.66 MB actual FP16 cache
     f_centered = center_and_normalize(feats_raw)
 
     eta_r = 1.0
@@ -134,50 +140,50 @@ def train_nlp_dev_run(
 
     if mode == "proj_mse_reimers":
         bg_table = feats_raw.to(device)
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "fp32_stiefel_1024":
         bg_table = f_centered.to(device)
         bg_alpha = 1.0
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "fp32_stiefel_pca":
         R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
         bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
         bg_alpha = 1.0
-        storage_bytes = N * r * 4
+        storage_bytes = N * r * 2  # FP16 PCA cache
     elif mode == "fp32_rel_oracle":
         rel_table = f_centered.to(device)
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "fp32_dual_oracle":
         rel_table = f_centered.to(device)
         bg_table = f_centered.to(device)
         bg_alpha = 1.0
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "fp32_pca_dual":
         rel_table = f_centered.to(device)
         R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
         bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
         bg_alpha = 1.0
-        storage_bytes = N * C_T * 4
+        storage_bytes = fp16_cache_bytes
     elif mode == "int8_rel":
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         pack = quantize_fingerprints(f_centered @ R, mode="int8")
         storage_bytes = compute_pack_bytes(pack) + 4
         rel_table = dequantize_fingerprints(pack, device=device)
     elif mode == "simhash":
-        is_1bit = True
+        is_1bit = (quant == "1bit")
         if use_pca_rand_orth:
             R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
         else:
             R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
             eta_r = min(1.0, float(r) / float(C_T))
-        pack = quantize_fingerprints(f_centered @ R, mode="1bit")
+        pack = quantize_fingerprints(f_centered @ R, mode=quant)
         storage_bytes = compute_pack_bytes(pack) + 4
         sketch = dequantize_fingerprints(pack, device=device)
         if lam_rel > 0.0:
             rel_table = sketch
         if lam_bg > 0.0:
             bg_table = sketch
-        bg_alpha = math.sqrt(2.0 / math.pi)
+        bg_alpha = math.sqrt(2.0 / math.pi) if is_1bit else 1.0
     elif mode == "online_sp":
         online_teacher = AutoModel.from_pretrained(TEACHER_ID).to(device).eval()
         for p in online_teacher.parameters():
@@ -188,16 +194,27 @@ def train_nlp_dev_run(
 
     student = AutoModel.from_pretrained(STUDENT_ID).to(device)
     s_dim = student.config.hidden_size
-    params = list(student.parameters())
+    student_params = list(student.parameters())
+    head_params_list: list[torch.nn.Parameter] = []
 
     if mode == "proj_mse_reimers":
         proj_head = nn.Linear(s_dim, C_T, bias=True).to(device)
-        params.extend(list(proj_head.parameters()))
+        head_params_list = list(proj_head.parameters())
     elif bg_table is not None:
-        bg_proj = BussgangProjector(s_dim, bg_table.shape[1]).to(device)
-        params.extend(list(bg_proj.parameters()))
+        bg_proj = BussgangProjector(s_dim, bg_table.shape[1], orth_param=orth_param).to(device)
+        head_params_list = list(bg_proj.parameters())
 
-    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
+    params = student_params + head_params_list
+    if head_params_list and proj_weight_decay is not None:
+        opt = torch.optim.AdamW(
+            [
+                {"params": student_params, "weight_decay": 0.01},
+                {"params": head_params_list, "weight_decay": proj_weight_decay},
+            ],
+            lr=lr,
+        )
+    else:
+        opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01)
     total_steps = epochs * ((N + batch_size - 1) // batch_size)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
 
@@ -211,6 +228,11 @@ def train_nlp_dev_run(
     best_dev_pr = -100.0
     best_ep = 0
     best_state: dict[str, torch.Tensor] | None = None
+    best_dev_sp_head = -100.0
+    best_dev_pr_head = -100.0
+    best_ep_head = 0
+    best_state_head: dict[str, torch.Tensor] | None = None
+    best_proj_state: dict[str, torch.Tensor] | None = None
     t0 = time.time()
 
     for ep in range(1, epochs + 1):
@@ -284,6 +306,16 @@ def train_nlp_dev_run(
             best_dev_sp, best_dev_pr, best_ep = dev_sp, dev_pr, ep
             best_state = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
 
+        if proj_head is not None:
+            dev_sp_h, dev_pr_h = eval_stsb(
+                student, dev_data["s1"], dev_data["s2"], dev_data["gold"],
+                device, config.use_amp, config.amp_dtype, pool="mean", proj_head=proj_head,
+            )
+            if dev_sp_h > best_dev_sp_head:
+                best_dev_sp_head, best_dev_pr_head, best_ep_head = dev_sp_h, dev_pr_h, ep
+                best_state_head = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
+                best_proj_state = {k: v.detach().cpu().clone() for k, v in proj_head.state_dict().items()}
+
     sync_device(device)
     sec_per_ep = (time.time() - t0) / epochs
 
@@ -295,10 +327,21 @@ def train_nlp_dev_run(
         device, config.use_amp, config.amp_dtype, pool="mean",
     )
 
+    test_sp_head: float | None = None
+    test_pr_head: float | None = None
+    if proj_head is not None and best_state_head is not None and best_proj_state is not None:
+        student.load_state_dict({k: v.to(device) for k, v in best_state_head.items()})
+        proj_head.load_state_dict({k: v.to(device) for k, v in best_proj_state.items()})
+        test_sp_head, test_pr_head = eval_stsb(
+            student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
+            device, config.use_amp, config.amp_dtype, pool="mean", proj_head=proj_head,
+        )
+
     res = {
         "tag": tag,
         "mode": mode,
         "r": r,
+        "quant": quant,
         "use_pca_rand_orth": use_pca_rand_orth,
         "eta_r": float(eta_r),
         "lam_rel": lam_rel,
@@ -310,16 +353,28 @@ def train_nlp_dev_run(
         "dev_pearson": best_dev_pr,
         "test_spearman": test_sp,
         "test_pearson": test_pr,
+        "best_dev_epoch_with_head": best_ep_head if proj_head is not None else None,
+        "dev_spearman_with_head": best_dev_sp_head if proj_head is not None else None,
+        "dev_pearson_with_head": best_dev_pr_head if proj_head is not None else None,
+        "test_spearman_with_head": test_sp_head,
+        "test_pearson_with_head": test_pr_head,
+        "head_params": sum(p.numel() for p in proj_head.parameters()) if proj_head is not None else 0,
+        "head_out_dim": C_T if proj_head is not None else s_dim,
         "storage_bytes": storage_bytes,
         "storage_str": format_bytes(storage_bytes),
         "compression_vs_teacher": float(cache["teacher_bytes"]) / max(storage_bytes, 1),
+        "compression_vs_fp16_cache": float(fp16_cache_bytes) / max(storage_bytes, 1),
         "sec_per_epoch": sec_per_ep,
     }
     with open(out_json, "w") as f:
         json.dump(res, f, indent=2)
+    head_msg = (
+        f" | WithHead(1024d,+{res['head_params']//1000}k) Dev={best_dev_sp_head:.2f} Test Sp={test_sp_head:.2f} Pr={test_pr_head:.2f}"
+        if test_sp_head is not None else ""
+    )
     print(
         f"[DONE] {tag} s{seed} (ep={best_ep}) | Dev Sp={best_dev_sp:.2f} Pr={best_dev_pr:.2f} | "
-        f"Test Sp={test_sp:.2f} Pr={test_pr:.2f} | {res['storage_str']} | {sec_per_ep:.1f}s/ep",
+        f"Test Sp={test_sp:.2f} Pr={test_pr:.2f}{head_msg} | {res['storage_str']} | {sec_per_ep:.1f}s/ep",
         flush=True,
     )
     del student, online_teacher, proj_head, bg_proj, rel_table, bg_table

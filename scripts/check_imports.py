@@ -47,6 +47,8 @@ MODULES = [
     "scripts.run_pre_colab_local_suite",
     "scripts.run_cifar_cuda_port_check",
     "scripts.run_imagenet_colab",
+    "scripts.eval_student_linear_probe",
+    "scripts.run_phase2_val_screen",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",
     "scripts.storage_audit",

@@ -71,6 +71,7 @@ def make_pca_rand_orth_matrix(
     seed: int = 42,
     max_fit: int = 15000,
     device: torch.device | str = "cpu",
+    whiten_beta: float = 0.0,
 ) -> tuple[torch.Tensor, float]:
     """Top-r PCA subspace followed by an isotropic random orthogonal rotation.
 
@@ -82,13 +83,16 @@ def make_pca_rand_orth_matrix(
     ITQ cube-corner snapping) while capturing >90% of teacher variance at zero
     extra offline storage bytes.
 
+    When ``whiten_beta > 0``, applies soft spectral whitening ``Sigma^{-beta/2}``
+    inside the top-r PCA subspace before ``Q_rand`` to raise bits of information
+    per quantized coordinate.
+
     Returns ``(R, energy_frac)`` where ``energy_frac`` is the retained variance
-    fraction eta_r in (0, 1] (used for subspace-scaled Bussgang targets; default
-    unit-normalized target scale is alpha* = sqrt(2/pi)).
+    fraction eta_r in (0, 1].
     """
     x = features_unit.detach().cpu().float()
     N, C = x.shape
-    if r >= C:
+    if r > C or (r == C and whiten_beta == 0.0):
         R = make_random_matrix(C, r, seed=seed, orthogonal=True, device=device)
         return R, 1.0
 
@@ -106,7 +110,15 @@ def make_pca_rand_orth_matrix(
     energy_frac = float((evals_pos[-r:].sum() / evals_pos.sum().clamp(min=1e-12)).item())
     p_pca = evecs[:, -r:]  # (C, r)
     q_rand = make_random_matrix(r, r, seed=seed, orthogonal=True, device="cpu")
-    R = F.normalize(p_pca @ q_rand, p=2, dim=0)
+    if whiten_beta > 0.0:
+        ev_top = evals_pos[-r:]
+        eps = float(ev_top.max().item()) * 1e-4 + 1e-8
+        scale = (ev_top + eps).pow(-0.5 * whiten_beta)
+        # Preserve overall RMS energy of the top-r subspace
+        scale = scale / scale.pow(2).mean().sqrt().clamp(min=1e-8)
+        R = (p_pca * scale.unsqueeze(0)) @ q_rand
+    else:
+        R = F.normalize(p_pca @ q_rand, p=2, dim=0)
     return R.to(device), energy_frac
 
 
@@ -162,14 +174,33 @@ def make_itq_matrix(
 # 2. Quantization, Bit-Packing, and Exact Byte Accounting
 # ============================================================================
 
-def quantize_fingerprints(x: torch.Tensor, mode: str = "int8") -> dict[str, Any]:
+# Exact 2-bit optimal Gaussian Lloyd-Max quantizer constants for N(0, 1) (Max, 1960):
+# Thresholds: {-inf, -0.98159883, 0.0, +0.98159883, +inf}
+# Reconstruction levels: {-1.51041761, -0.45278004, +0.45278004, +1.51041761}
+# Theoretical MSE distortion D_2 = 0.117480 (11.75% vs 36.34% for 1-bit sign).
+LLOYD_2BIT_THRESH: float = 0.98159883
+LLOYD_2BIT_LEVELS: tuple[float, float, float, float] = (
+    -1.51041761,
+    -0.45278004,
+    0.45278004,
+    1.51041761,
+)
+
+
+def quantize_fingerprints(
+    x: torch.Tensor,
+    mode: str = "int8",
+    fit_indices: torch.Tensor | None = None,
+) -> dict[str, Any]:
     """Quantize a (N, r) fingerprint tensor into a compact storage pack.
 
     Modes:
-        - ``"fp32"``: uncompressed float32 (4 bytes/elem)
-        - ``"fp16"``: float16 (2 bytes/elem)
-        - ``"int8"``: per-row symmetric int8 + fp16 scale (1 byte/elem + 2 bytes/row)
-        - ``"1bit"``: SimHash sign bit-packing into uint8 (0.125 bytes/elem = 1 bit/elem!)
+        - ``"fp32"``      : uncompressed float32 (4 bytes/elem)
+        - ``"fp16"``      : float16 (2 bytes/elem)
+        - ``"int8"``      : per-row symmetric int8 + fp16 scale (1 byte/elem + 2 bytes/row)
+        - ``"2bit_lloyd"``: 4-level global Gaussian Lloyd-Max bit-packed into uint8
+                            (0.25 bytes/elem = 2 bits/elem + 4 bytes global sigma total, 0 per-row scale bytes!)
+        - ``"1bit"``      : SimHash sign bit-packing into uint8 (0.125 bytes/elem = 1 bit/elem!)
     """
     x_cpu = x.detach().cpu().float()
     N, r = x_cpu.shape
@@ -182,6 +213,33 @@ def quantize_fingerprints(x: torch.Tensor, mode: str = "int8") -> dict[str, Any]
         scale = x_cpu.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
         q = torch.round(x_cpu / scale).clamp(-127, 127).to(torch.int8)
         return {"mode": "int8", "data": q, "scale": scale.half().squeeze(1), "shape": (N, r)}
+    elif mode == "2bit_lloyd":
+        x_fit = x_cpu[fit_indices.cpu().long()] if fit_indices is not None else x_cpu
+        sigma = x_fit.pow(2).mean().sqrt().clamp(min=1e-8)
+        z = x_cpu / sigma
+        # Map into 2-bit codes {0, 1, 2, 3}:
+        #   0: z < -t, 1: -t <= z < 0, 2: 0 <= z < t, 3: z >= t
+        q = torch.zeros((N, r), dtype=torch.uint8)
+        q = torch.where(z >= -LLOYD_2BIT_THRESH, torch.ones_like(q), q)
+        q = torch.where(z >= 0.0, torch.full_like(q, 2), q)
+        q = torch.where(z >= LLOYD_2BIT_THRESH, torch.full_like(q, 3), q)
+        pad = (4 - (r % 4)) % 4
+        if pad > 0:
+            q_pad = F.pad(q, (0, pad), value=0)
+        else:
+            q_pad = q
+        packed = (
+            (q_pad[:, 0::4] << 6)
+            | (q_pad[:, 1::4] << 4)
+            | (q_pad[:, 2::4] << 2)
+            | q_pad[:, 3::4]
+        ).contiguous()
+        return {
+            "mode": "2bit_lloyd",
+            "data": packed,
+            "sigma": sigma.reshape(1).to(torch.float32),
+            "shape": (N, r),
+        }
     elif mode == "1bit":
         bits = (x_cpu >= 0).numpy().astype(np.uint8)
         packed = np.packbits(bits, axis=1)
@@ -194,6 +252,7 @@ def dequantize_fingerprints(pack: dict[str, Any], device: torch.device | str = "
     """Reconstruct float32 tensor of shape (N, r) from a quantized pack.
 
     For ``"1bit"``, returns ``{-1.0, +1.0}`` sign vectors of shape (N, r).
+    For ``"2bit_lloyd"``, returns ``{-1.5104, -0.4528, +0.4528, +1.5104} * sigma`` of shape (N, r).
     """
     mode = pack["mode"]
     N, r = pack["shape"]
@@ -205,12 +264,48 @@ def dequantize_fingerprints(pack: dict[str, Any], device: torch.device | str = "
         q = pack["data"].to(device=device, dtype=torch.float32)
         s = pack["scale"].to(device=device, dtype=torch.float32).unsqueeze(1)
         return q * s
+    elif mode == "2bit_lloyd":
+        packed = pack["data"].to(device=device)
+        b0 = (packed >> 6) & 3
+        b1 = (packed >> 4) & 3
+        b2 = (packed >> 2) & 3
+        b3 = packed & 3
+        codes = torch.stack([b0, b1, b2, b3], dim=2).reshape(N, -1)[:, :r].long()
+        lut = torch.tensor(LLOYD_2BIT_LEVELS, device=device, dtype=torch.float32)
+        sigma = pack["sigma"].to(device=device, dtype=torch.float32)
+        return lut[codes] * sigma
     elif mode == "1bit":
         unpacked = np.unpackbits(pack["data"].numpy(), axis=1)[:, :r]
         signs = torch.from_numpy(unpacked.astype(np.float32) * 2.0 - 1.0)
         return signs.to(device=device)
     else:
         raise ValueError(f"Unknown quantization mode: {mode}")
+
+
+def quantize_norms_uint8(
+    norms: torch.Tensor,
+    fit_indices: torch.Tensor | None = None,
+) -> dict[str, Any]:
+    """Quantize per-sample scalar feature L2 norms into 1 byte/sample (+ 8 bytes global bounds)."""
+    v = norms.detach().cpu().float().reshape(-1)
+    v_fit = v[fit_indices.cpu().long()] if fit_indices is not None else v
+    vmin = torch.quantile(v_fit, 0.005)
+    vmax = torch.quantile(v_fit, 0.995)
+    span = (vmax - vmin).clamp(min=1e-6)
+    q = torch.round(((v.clamp(vmin, vmax) - vmin) / span) * 255.0).clamp(0, 255).to(torch.uint8)
+    return {
+        "mode": "norm_uint8",
+        "data": q,
+        "bounds": torch.stack([vmin, span]).to(torch.float32),
+        "shape": (v.numel(),),
+    }
+
+
+def dequantize_norms_uint8(pack: dict[str, Any], device: torch.device | str = "cpu") -> torch.Tensor:
+    """Reconstruct per-sample scalar L2 norms from a 1-byte/sample pack."""
+    q = pack["data"].to(device=device, dtype=torch.float32)
+    bounds = pack["bounds"].to(device=device, dtype=torch.float32)
+    return bounds[0] + (q / 255.0) * bounds[1]
 
 
 def pack_sparse_topk(
@@ -365,31 +460,51 @@ class ResidualRelHead(nn.Module):
 
 
 class BussgangProjector(nn.Module):
-    """Training-only Procrustes-orthogonal linear head for 1-bit Bussgang recovery.
+    """Training-only orthogonal linear head for 1-to-2-bit offline subspace recovery.
 
-    Maps student representations (C_S) -> teacher 1-bit hyperplane space (r) with
-    orthogonal initialization and optional Stiefel orthogonality regularization
-    (or exact differentiable Newton-Schulz Stiefel projection when ``exact_orth=True``).
+    Maps student representations (C_S) -> teacher sketch space (r) with orthogonal
+    initialization and configurable Stiefel constraint:
+      - ``orth_param="soft"``         : unconstrained weight + Frobenius Stiefel penalty
+      - ``orth_param="newton_schulz"``: differentiable Newton-Schulz polar retraction
+      - ``orth_param="cayley"``       : exact PyTorch orthogonal parametrization (Cayley map, VkD-style)
+      - ``orth_param="matrix_exp"``   : exact PyTorch orthogonal parametrization (matrix exponential, VkD-style)
+
     Discarded completely after training (0 extra inference parameters, 0 extra
     offline storage bytes, 100% cross-architecture and label-free).
     """
 
-    def __init__(self, in_dim: int, out_dim: int, exact_orth: bool = False, ns_steps: int = 8) -> None:
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        exact_orth: bool = False,
+        ns_steps: int = 8,
+        orth_param: str = "soft",
+        use_bias: bool = False,
+    ) -> None:
         super().__init__()
         self.in_dim = in_dim
         self.out_dim = out_dim
-        self.exact_orth = exact_orth
+        if exact_orth and orth_param == "soft":
+            orth_param = "newton_schulz"
+        self.orth_param = orth_param
+        self.exact_orth = orth_param != "soft"
         self.ns_steps = ns_steps
-        self.linear = nn.Linear(in_dim, out_dim, bias=False)
+        self.linear = nn.Linear(in_dim, out_dim, bias=use_bias)
         nn.init.orthogonal_(self.linear.weight)
+        if orth_param in ("cayley", "matrix_exp"):
+            nn.utils.parametrizations.orthogonal(
+                self.linear,
+                name="weight",
+                orthogonal_map=orth_param,
+                use_trivialization=True,
+            )
 
     def _get_weight(self) -> torch.Tensor:
         w = self.linear.weight  # (out_dim, in_dim)
-        if not self.exact_orth:
+        if self.orth_param != "newton_schulz":
             return w
         # Differentiable Newton-Schulz polar retraction onto the Stiefel manifold.
-        # Estimate spectral norm via 3 detached power iterations so all singular
-        # values start in (0, 1] and 6 Newton-Schulz steps converge to ~1e-6.
         with torch.no_grad():
             v = F.normalize(torch.ones(w.shape[1], device=w.device, dtype=w.dtype), dim=0)
             for _ in range(3):
@@ -408,7 +523,9 @@ class BussgangProjector(nn.Module):
         return x
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return F.linear(x, self._get_weight())
+        if self.orth_param in ("cayley", "matrix_exp"):
+            return self.linear(x)
+        return F.linear(x, self._get_weight(), self.linear.bias)
 
     def orth_penalty(self) -> torch.Tensor:
         if self.exact_orth:
@@ -430,34 +547,49 @@ def bussgang_1bit_loss(
     mode: str = "orth_cos",
     orth_weight: float = 1.0,
     bussgang_alpha: float | None = None,
+    bce_temp: float = 1.0,
+    target_norms: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Zero-byte Bussgang / Plan-Vershynin 1-bit hyperplane alignment loss.
+    """Pointwise orthogonal recovery loss from 1-bit or 2-bit offline teacher sketches.
 
-    By Bussgang's theorem and 1-bit compressed sensing (Plan & Vershynin, 2013),
-    regressing a smooth representation through a Procrustes-orthogonal linear map
-    onto 1-bit random hyperplane signs b_i = sign(u_i R) recovers the continuous
-    teacher embedding u_i R (cos > 0.98) without storing any extra bytes.
-
-    Optimal unit-sphere Bussgang scale: alpha* = sqrt(2/pi) ~= 0.7979 (Proposition 3).
+    Supported modes:
+      - ``"orth_cos"``      : scale-free cosine distance + Stiefel penalty
+      - ``"orth_mse"``      : alpha-calibrated unit-sphere MSE + Stiefel penalty
+      - ``"orth_smooth_l1"``: Smooth-L1 matching against normalized or norm-scaled targets + Stiefel penalty
+      - ``"orth_l2_raw"``   : Direct unnormalized MSE against raw/2-bit targets (VkD-style) + Stiefel penalty
+      - ``"linear_mse"``    : unconstrained linear MSE onto unit-normalized targets
+      - ``"linear_cos"``    : unconstrained linear cosine distance
+      - ``"orth_bce"``      : Wang, Ge & Wu (TPAMI) LSH-BCE loss with temperature ``bce_temp`` + Stiefel penalty
     """
     z_s = projector(s_feat.float())
-    b_unit = F.normalize(t_sketch_batch.float(), p=2, dim=1)
+    t_f = t_sketch_batch.float()
+    b_unit = F.normalize(t_f, p=2, dim=1)
     alpha = math.sqrt(2.0 / math.pi) if bussgang_alpha is None else float(bussgang_alpha)
 
     if mode == "orth_cos":
         loss = (1.0 - F.cosine_similarity(z_s, b_unit, dim=1, eps=1e-8)).mean()
         return loss + orth_weight * projector.orth_penalty()
     elif mode == "orth_mse":
-        loss = (z_s * alpha - b_unit).pow(2).sum(dim=1).mean()
+        target = b_unit * target_norms.float().unsqueeze(1) if target_norms is not None else b_unit
+        loss = (z_s * alpha - target).pow(2).sum(dim=1).mean()
+        return loss + orth_weight * projector.orth_penalty()
+    elif mode == "orth_smooth_l1":
+        target = (b_unit * target_norms.float().unsqueeze(1)) if target_norms is not None else t_f
+        loss = F.smooth_l1_loss(z_s, target, reduction="mean") * float(z_s.shape[1])
+        return loss + orth_weight * projector.orth_penalty()
+    elif mode == "orth_l2_raw":
+        target = (b_unit * target_norms.float().unsqueeze(1)) if target_norms is not None else t_f
+        loss = (z_s - target).pow(2).sum(dim=1).mean()
         return loss + orth_weight * projector.orth_penalty()
     elif mode == "linear_mse":
         return (z_s - b_unit).pow(2).sum(dim=1).mean()
     elif mode == "linear_cos":
         return (1.0 - F.cosine_similarity(z_s, b_unit, dim=1, eps=1e-8)).mean()
     elif mode == "orth_bce":
-        r = t_sketch_batch.shape[1]
-        targets = (t_sketch_batch.float() > 0).float()
-        loss = F.binary_cross_entropy_with_logits(z_s * math.sqrt(float(r)), targets)
+        r = t_f.shape[1]
+        targets = (t_f > 0).float()
+        scale = math.sqrt(float(r)) / max(float(bce_temp), 1e-6)
+        loss = F.binary_cross_entropy_with_logits(z_s * scale, targets)
         return loss + orth_weight * projector.orth_penalty()
     else:
         raise ValueError(f"Unknown bussgang_mode: {mode}")
@@ -540,12 +672,16 @@ def build_csd_artifacts(
     use_itq: bool = False,
     use_pca_rand_orth: bool = False,
     train_indices: torch.Tensor | None = None,
+    whiten_beta: float = 0.0,
+    feat_norm_mode: str = "center_l2",
+    save_norm_uint8: bool = False,
+    class_mean_control: bool = False,
 ) -> dict[str, Any]:
-    """Construct compact, teacher-free CSD++ artifacts from extracted teacher representations.
+    """Construct compact, offline distillation artifacts from extracted teacher representations.
 
     When ``train_indices`` is provided (e.g. during held-out validation splits),
-    global feature means and PCA subspaces are fit strictly on ``train_indices``
-    so there is zero validation leakage.
+    global feature means, norms, PCA subspaces, and Lloyd-Max scales are fit strictly
+    on ``train_indices`` so there is zero validation leakage.
     """
     f_l2 = teacher_data["l2"].float()
     f_l3 = teacher_data["l3"].float()
@@ -554,24 +690,67 @@ def build_csd_artifacts(
     W_T = teacher_data["classifier_weight"].float()
     fit_idx = train_indices.cpu().long() if train_indices is not None else None
 
-    # Center features to remove positive-orthant ReLU cone anisotropy
-    if center:
+    # Optional class-mean-sketch control: replace each sample's teacher feature with its
+    # class centroid (fit strictly on train_indices if provided) to isolate class-level
+    # clustering from instance-level dark knowledge.
+    if class_mean_control:
+        f_l3_cm = torch.zeros_like(f_l3)
+        f_l2_cm = torch.zeros_like(f_l2)
+        src_idx = fit_idx if fit_idx is not None else torch.arange(f_l3.shape[0])
+        src_labels = labels[src_idx]
+        for c in range(num_classes):
+            m_src = src_labels == c
+            m_all = labels == c
+            if m_src.any():
+                f_l3_cm[m_all] = f_l3[src_idx[m_src]].mean(dim=0, keepdim=True)
+                f_l2_cm[m_all] = f_l2[src_idx[m_src]].mean(dim=0, keepdim=True)
+        f_l3 = f_l3_cm
+        f_l2 = f_l2_cm
+
+    # Feature normalization mode
+    norm_l3_pack: dict[str, Any] | None = None
+    if feat_norm_mode == "layer_norm":
+        # VkD-style per-sample channel standardization (zero mean, unit std across channels)
+        c_l2 = F.layer_norm(f_l2, (f_l2.shape[1],)) / math.sqrt(float(f_l2.shape[1]))
+        c_l3 = F.layer_norm(f_l3, (f_l3.shape[1],)) / math.sqrt(float(f_l3.shape[1]))
+        raw_norms_l3 = f_l3.norm(p=2, dim=1)
+    elif feat_norm_mode == "center_std":
+        # Global mean centering + global RMS normalization (preserves relative per-sample L2 norms)
         mean_l2 = (f_l2[fit_idx] if fit_idx is not None else f_l2).mean(dim=0, keepdim=True)
         mean_l3 = (f_l3[fit_idx] if fit_idx is not None else f_l3).mean(dim=0, keepdim=True)
-        c_l2 = F.normalize(f_l2 - mean_l2, p=2, dim=1)
-        c_l3 = F.normalize(f_l3 - mean_l3, p=2, dim=1)
+        d_l2 = f_l2 - mean_l2
+        d_l3 = f_l3 - mean_l3
+        rms_l2 = (d_l2[fit_idx] if fit_idx is not None else d_l2).norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8)
+        rms_l3 = (d_l3[fit_idx] if fit_idx is not None else d_l3).norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8)
+        c_l2 = d_l2 / rms_l2
+        c_l3 = d_l3 / rms_l3
+        raw_norms_l3 = d_l3.norm(p=2, dim=1) / rms_l3
+    elif center:
+        mean_l2 = (f_l2[fit_idx] if fit_idx is not None else f_l2).mean(dim=0, keepdim=True)
+        mean_l3 = (f_l3[fit_idx] if fit_idx is not None else f_l3).mean(dim=0, keepdim=True)
+        d_l2 = f_l2 - mean_l2
+        d_l3 = f_l3 - mean_l3
+        rms_l3 = (d_l3[fit_idx] if fit_idx is not None else d_l3).norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8)
+        raw_norms_l3 = d_l3.norm(p=2, dim=1) / rms_l3
+        c_l2 = F.normalize(d_l2, p=2, dim=1)
+        c_l3 = F.normalize(d_l3, p=2, dim=1)
     else:
+        raw_norms_l3 = f_l3.norm(p=2, dim=1) / f_l3.norm(p=2, dim=1).mean().clamp(min=1e-8)
         c_l2 = F.normalize(f_l2, p=2, dim=1)
         c_l3 = F.normalize(f_l3, p=2, dim=1)
+
+    if save_norm_uint8:
+        norm_l3_pack = quantize_norms_uint8(raw_norms_l3, fit_indices=fit_idx)
 
     # Projection matrices: seed-generated orthogonal JL (4B), PCA+RandOrth (0B), or PCA+ITQ (0B)
     energy_l3 = min(1.0, float(r) / float(f_l3.shape[1]))
     energy_l2 = min(1.0, float(r) / float(f_l2.shape[1]))
     c_l3_fit = c_l3[fit_idx] if fit_idx is not None else c_l3
     c_l2_fit = c_l2[fit_idx] if fit_idx is not None else c_l2
-    if use_pca_rand_orth:
-        R3, energy_l3 = make_pca_rand_orth_matrix(c_l3_fit, r, seed=seed)
-        R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r, seed=seed + 1)
+    if use_pca_rand_orth or whiten_beta > 0.0:
+        r_l2 = min(r, f_l2.shape[1])
+        R3, energy_l3 = make_pca_rand_orth_matrix(c_l3_fit, r, seed=seed, whiten_beta=whiten_beta)
+        R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r_l2, seed=seed + 1, whiten_beta=whiten_beta)
     elif use_itq:
         R3 = make_itq_matrix(c_l3_fit, r, seed=seed)
         R2 = make_itq_matrix(c_l2_fit, r, seed=seed + 1)
@@ -579,11 +758,11 @@ def build_csd_artifacts(
         R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
         R2 = make_random_matrix(f_l2.shape[1], r, seed=seed + 1, orthogonal=orthogonal)
 
-    # Per-sample JL sketches
+    # Per-sample sketches
     phi_l3 = c_l3 @ R3  # (N, r)
     phi_l2 = c_l2 @ R2  # (N, r)
-    sample_jl_l3 = quantize_fingerprints(phi_l3, mode=quant)
-    sample_jl_l2 = quantize_fingerprints(phi_l2, mode=quant)
+    sample_jl_l3 = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
+    sample_jl_l2 = quantize_fingerprints(phi_l2, mode=quant, fit_indices=fit_idx)
 
     # Teacher class prototypes A_T: (K, C_T), unit-norm
     proto_l3 = torch.zeros(num_classes, f_l3.shape[1])
@@ -629,11 +808,13 @@ def build_csd_artifacts(
     }
 
     # Pack compact per-sample artifacts
-    sample_jl_artifacts = {
+    sample_jl_artifacts: dict[str, Any] = {
         "seed": seed,
         "l3": sample_jl_l3,
         "l2": sample_jl_l2,
     }
+    if norm_l3_pack is not None:
+        sample_jl_artifacts["norm_l3"] = norm_l3_pack
 
     sample_anchor_artifacts = {
         "sparse_anchor": pack_sparse_topk(sample_anchor_cos, top_m=top_m, quant="int8"),
@@ -642,6 +823,10 @@ def build_csd_artifacts(
     # Fair offline logit baselines
     offline_class_logits = quantize_fingerprints(class_logits, mode="fp16")
     offline_sparse_logits = pack_sparse_topk(logits, top_m=top_m, quant="int8")
+
+    l3_pack_for_bytes: dict[str, Any] = {"seed": seed, "l3": sample_jl_l3}
+    if norm_l3_pack is not None:
+        l3_pack_for_bytes["norm_l3"] = norm_l3_pack
 
     return {
         "r": r,
@@ -665,10 +850,10 @@ def build_csd_artifacts(
                 "class_anchor_profile": class_artifacts["class_anchor_profile"],
             }),
             "csd_proto_full": compute_pack_bytes(class_artifacts),
-            "csd_rel_l3": compute_pack_bytes({"seed": seed, "l3": sample_jl_l3}),
+            "csd_rel_l3": compute_pack_bytes(l3_pack_for_bytes),
             "csd_rel_multi": compute_pack_bytes(sample_jl_artifacts),
             "csd_anchor_sparse": compute_pack_bytes(sample_anchor_artifacts),
-            "csd_pp_full": compute_pack_bytes({"seed": seed, "l3": sample_jl_l3})
+            "csd_pp_full": compute_pack_bytes(l3_pack_for_bytes)
             + compute_pack_bytes(sample_anchor_artifacts)
             + compute_pack_bytes(class_artifacts["class_gram"]),
             "offline_class_logits": compute_pack_bytes(offline_class_logits),
@@ -885,6 +1070,23 @@ class CRDLoss(nn.Module):
             self.memory_t[idx] = upd_t
 
         return loss_s + loss_t
+
+
+def tung_sp_loss_fn(
+    s_feat: torch.Tensor,
+    t_feat: torch.Tensor,
+) -> torch.Tensor:
+    """Similarity-Preserving Knowledge Distillation (Tung & Mori, ICCV 2019).
+
+    Computes uncentered row-L2-normalized activation Gram matrices and returns
+    squared Frobenius difference normalized by B^2 (standard RepDistiller weight: 3000.0).
+    """
+    bsz = s_feat.shape[0]
+    f_s = s_feat.float().reshape(bsz, -1)
+    f_t = t_feat.float().reshape(bsz, -1)
+    g_s = F.normalize(f_s @ f_s.T, p=2, dim=1)
+    g_t = F.normalize(f_t @ f_t.T, p=2, dim=1)
+    return (g_s - g_t).pow(2).sum() / float(bsz * bsz)
 
 
 def rkd_loss_fn(
