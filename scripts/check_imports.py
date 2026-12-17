@@ -49,6 +49,7 @@ MODULES = [
     "scripts.run_imagenet_colab",
     "scripts.eval_student_linear_probe",
     "scripts.run_phase2_val_screen",
+    "scripts.run_phase2_final_suite",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",
     "scripts.storage_audit",

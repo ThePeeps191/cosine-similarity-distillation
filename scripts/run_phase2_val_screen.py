@@ -105,6 +105,12 @@ def get_core_specs() -> list[tuple[str, dict[str, Any]]]:
             "bussgang_mode": "orth_cos", "lam_bussgang": 5.0, "bussgang_orth_weight": 0.0,
             "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
         }),
+        # Axis 1a-l10: Matched lam_bp=10 on 1-bit r=64 (8 B/img) for 100% fair iso-byte vs 2-bit r=32 l10
+        ("p2v_1bit_r64_vkd_l10", {
+            **base_rel, "r": 64, "quant": "1bit", "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 10.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
         # Axis 1b: Iso-byte 16 B/img 1-bit challenger (r=128, VkD matrix_exp + wd=0.0, exact iso-byte w/ 2-bit r=64!)
         ("p2v_1bit_r128_vkd_cos", {
             **base_rel, "r": 128, "quant": "1bit", "lam_rel": 5.0,
@@ -141,10 +147,49 @@ def get_core_specs() -> list[tuple[str, dict[str, Any]]]:
             "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
             "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
         }),
+        # Round 3: Push ceiling higher on 5k val (stronger weights + Zero-Byte Prototype Dark Knowledge!)
+        ("p2v_2bit_r64_l20", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 20.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        ("p2v_2bit_r64_r10_l15", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 10.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        ("p2v_2bit_r64_proto_dist", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+            "proto_mode": "logits", "lam_proto": 1.0, "tau_proto": 0.20, "proto_t_temp": 4.0,
+            "proto_kl_weight": 0.0, "proto_dist_weight": 16.0, "proto_gram_weight": 0.0,
+        }),
+        ("p2v_2bit_r64_proto_dkd", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+            "proto_mode": "logits", "lam_proto": 1.0, "tau_proto": 0.20, "proto_t_temp": 4.0,
+            "proto_kl_weight": 0.0, "proto_dist_weight": 0.0, "proto_gram_weight": 0.0,
+            "proto_dkd_alpha": 1.0, "proto_dkd_beta": 2.0,
+        }),
+        ("p2v_2bit_r64_proto_kl", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+            "proto_mode": "logits", "lam_proto": 1.0, "tau_proto": 0.20, "proto_t_temp": 4.0,
+            "proto_kl_weight": 1.0, "proto_dist_weight": 0.0, "proto_gram_weight": 0.0,
+        }),
         # Axis 2b-pt-l10: Matched Pointwise-Only ablation at lam_bp=10.0
         ("p2v_2bit_r64_pt_l10", {
             **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 0.0,
             "bussgang_mode": "orth_cos", "lam_bussgang": 10.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        # Axis 2b-pt-l15: Matched Pointwise-Only ablation at lam_bp=15.0
+        ("p2v_2bit_r64_pt_l15", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 0.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
             "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
         }),
         # Axis 2a-l10: Iso-byte 8 B/img 2-bit r=32 with lam_bp=10.0
@@ -153,10 +198,15 @@ def get_core_specs() -> list[tuple[str, dict[str, Any]]]:
             "bussgang_mode": "orth_cos", "lam_bussgang": 10.0, "bussgang_orth_weight": 0.0,
             "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
         }),
-        # Matched FP16 PCA r=64 Dual ceiling at lam_bp=10.0
+        # Matched FP16 PCA r=64 Dual ceilings at lam_bp=10.0 and lam_bp=15.0
         ("p2v_fp16_pca_r64_l10", {
             **base_rel, "r": 64, "quant": "fp16", "use_pca_rand_orth": True, "lam_rel": 5.0,
             "bussgang_mode": "orth_cos", "lam_bussgang": 10.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        ("p2v_fp16_pca_r64_l15", {
+            **base_rel, "r": 64, "quant": "fp16", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
             "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
         }),
         # Axis 2b-rel: Relational-only ablation on 2-bit r=64 (isolates relational vs pointwise branch)

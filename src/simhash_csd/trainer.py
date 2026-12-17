@@ -92,8 +92,9 @@ def evaluate_model(
 ) -> tuple[float, float]:
     """Evaluate model returning (avg_loss, top1_accuracy_percent)."""
     model.eval()
-    running_loss = 0.0
-    correct, total = 0, 0
+    running_loss_t = torch.zeros((), device=device, dtype=torch.float32)
+    correct_t = torch.zeros((), device=device, dtype=torch.long)
+    total = 0
     for batch in loader:
         inputs, labels = batch[0].to(device), batch[1].to(device)
         if tta:
@@ -111,10 +112,10 @@ def evaluate_model(
         else:
             logits = model(inputs)
         loss = F.cross_entropy(logits, labels)
-        running_loss += loss.item() * inputs.size(0)
-        correct += logits.argmax(dim=1).eq(labels).sum().item()
+        running_loss_t += loss.detach() * inputs.size(0)
+        correct_t += logits.argmax(dim=1).eq(labels).sum()
         total += labels.size(0)
-    return running_loss / max(1, total), 100.0 * correct / max(1, total)
+    return running_loss_t.item() / max(1, total), 100.0 * correct_t.item() / max(1, total)
 
 
 def _maybe_compile(model: nn.Module, config: Config) -> nn.Module:
@@ -746,7 +747,9 @@ def train_student(
         else:
             warm_scale = 1.0
 
-        r_loss, r_fp_sim, correct, total = 0.0, 0.0, 0, 0
+        r_loss_t = torch.zeros((), device=device, dtype=torch.float32)
+        correct_t = torch.zeros((), device=device, dtype=torch.long)
+        r_fp_sim, total = 0.0, 0
 
         for batch in train_loader:
             if needs_index:
@@ -1216,17 +1219,17 @@ def train_student(
             optimizer.step()
 
             bs = x.size(0)
-            r_loss += loss.item() * bs
+            r_loss_t += loss.detach() * bs
             r_fp_sim += fp_sim_val * bs
-            correct += logits_f.argmax(dim=1).eq(y).sum().item()
+            correct_t += logits_f.detach().argmax(dim=1).eq(y).sum()
             total += bs
 
         scheduler.step()
         sync_device(device)
         epoch_times.append(time.time() - t_ep)
 
-        train_loss = r_loss / total
-        train_acc = 100.0 * correct / total
+        train_loss = r_loss_t.item() / total
+        train_acc = 100.0 * correct_t.item() / total
         fp_align = r_fp_sim / total
         _, eval_acc = evaluate_model(raw_student, eval_loader, device, tta=False)
 

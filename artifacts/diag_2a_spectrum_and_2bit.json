@@ -1,0 +1,293 @@
+{
+  "resnet56_l3": {
+    "name": "ResNet-56 l3 (C=64)",
+    "spectrum": {
+      "N": 50000,
+      "C": 64,
+      "eff_rank_pr": 33.92,
+      "eta_by_r": {
+        "8": 0.3667,
+        "16": 0.5747,
+        "24": 0.7289,
+        "32": 0.8448,
+        "48": 0.9731,
+        "64": 1.0
+      },
+      "norm_cv": 0.1383,
+      "norm_p10_p90_ratio": 1.417,
+      "norm_corr_with_max_prob": 0.5058,
+      "norm_corr_with_entropy": -0.533,
+      "raw_norm_corr_with_entropy": -0.4132
+    },
+    "iso_byte": {
+      "4B": {
+        "1bit_r32": {
+          "bytes_per_sample": 4.0,
+          "eta_r": 0.8448,
+          "pointwise_cos": 0.7994,
+          "mae": 0.16912,
+          "mse": 0.0441,
+          "sw_mse": 0.03436,
+          "full_space_cos": 0.7337
+        },
+        "2bit_lloyd_r16": {
+          "bytes_per_sample": 4.0,
+          "eta_r": 0.5758,
+          "pointwise_cos": 0.9473,
+          "full_space_cos": 0.7145,
+          "mae": 0.12853,
+          "mse": 0.02588,
+          "sw_mse": 0.02177
+        }
+      },
+      "8B": {
+        "1bit_r64": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.8031,
+          "mae": 0.11722,
+          "mse": 0.02145,
+          "sw_mse": 0.01688,
+          "full_space_cos": 0.8031
+        },
+        "2bit_lloyd_r32": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 0.8448,
+          "pointwise_cos": 0.9417,
+          "full_space_cos": 0.8644,
+          "mae": 0.07101,
+          "mse": 0.00793,
+          "sw_mse": 0.00705
+        }
+      },
+      "16B": {
+        "1bit_r128": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.8023,
+          "mae": 0.08296,
+          "mse": 0.01079,
+          "sw_mse": 0.00859,
+          "full_space_cos": 0.8853
+        },
+        "2bit_lloyd_r64": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.9428,
+          "full_space_cos": 0.9428,
+          "mae": 0.04765,
+          "mse": 0.00357,
+          "sw_mse": 0.00485
+        }
+      }
+    }
+  },
+  "resnet56_l2": {
+    "name": "ResNet-56 l2 (C=32)",
+    "spectrum": {
+      "N": 50000,
+      "C": 32,
+      "eff_rank_pr": 11.49,
+      "eta_by_r": {
+        "8": 0.7458,
+        "16": 0.9275,
+        "24": 0.9815,
+        "32": 1.0
+      },
+      "norm_cv": 0.2438,
+      "norm_p10_p90_ratio": 1.851,
+      "norm_corr_with_max_prob": 0.0415,
+      "norm_corr_with_entropy": -0.043,
+      "raw_norm_corr_with_entropy": -0.051
+    },
+    "iso_byte": {
+      "4B": {
+        "1bit_r32": {
+          "bytes_per_sample": 4.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.8047,
+          "mae": 0.16072,
+          "mse": 0.04027,
+          "sw_mse": 0.03202,
+          "full_space_cos": 0.8047
+        },
+        "2bit_lloyd_r16": {
+          "bytes_per_sample": 4.0,
+          "eta_r": 0.9274,
+          "pointwise_cos": 0.9487,
+          "full_space_cos": 0.913,
+          "mae": 0.0872,
+          "mse": 0.012,
+          "sw_mse": 0.01022
+        }
+      },
+      "8B": {
+        "1bit_r64": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.8049,
+          "mae": 0.11369,
+          "mse": 0.0203,
+          "sw_mse": 0.01593,
+          "full_space_cos": 0.8876
+        },
+        "2bit_lloyd_r32": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.9445,
+          "full_space_cos": 0.9445,
+          "mae": 0.06769,
+          "mse": 0.00723,
+          "sw_mse": 0.00795
+        }
+      }
+    }
+  },
+  "resnet32x4_l3": {
+    "name": "ResNet-32x4 l3 (C=256)",
+    "spectrum": {
+      "N": 50000,
+      "C": 256,
+      "eff_rank_pr": 56.07,
+      "eta_by_r": {
+        "8": 0.2536,
+        "16": 0.4146,
+        "24": 0.5449,
+        "32": 0.654,
+        "48": 0.8181,
+        "64": 0.9199,
+        "128": 0.9923,
+        "256": 1.0
+      },
+      "norm_cv": 0.1091,
+      "norm_p10_p90_ratio": 1.317,
+      "norm_corr_with_max_prob": 0.7793,
+      "norm_corr_with_entropy": -0.802,
+      "raw_norm_corr_with_entropy": -0.685
+    },
+    "iso_byte": {
+      "8B": {
+        "1bit_r64": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 0.9201,
+          "pointwise_cos": 0.7995,
+          "mae": 0.1196,
+          "mse": 0.02233,
+          "sw_mse": 0.01282,
+          "full_space_cos": 0.7664
+        },
+        "2bit_lloyd_r32": {
+          "bytes_per_sample": 8.0,
+          "eta_r": 0.6554,
+          "pointwise_cos": 0.9428,
+          "full_space_cos": 0.7601,
+          "mae": 0.08471,
+          "mse": 0.01131,
+          "sw_mse": 0.00895
+        }
+      },
+      "16B": {
+        "1bit_r128": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 0.9923,
+          "pointwise_cos": 0.8002,
+          "mae": 0.08438,
+          "mse": 0.01116,
+          "sw_mse": 0.00618,
+          "full_space_cos": 0.7971
+        },
+        "2bit_lloyd_r64": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 0.9201,
+          "pointwise_cos": 0.9416,
+          "full_space_cos": 0.9027,
+          "mae": 0.04734,
+          "mse": 0.00352,
+          "sw_mse": 0.00423
+        }
+      },
+      "32B": {
+        "1bit_r256": {
+          "bytes_per_sample": 32.0,
+          "eta_r": 1.0,
+          "pointwise_cos": 0.7982,
+          "mae": 0.05944,
+          "mse": 0.00556,
+          "sw_mse": 0.00313,
+          "full_space_cos": 0.7982
+        },
+        "2bit_lloyd_r128": {
+          "bytes_per_sample": 32.0,
+          "eta_r": 0.9923,
+          "pointwise_cos": 0.9411,
+          "full_space_cos": 0.9375,
+          "mae": 0.03416,
+          "mse": 0.00183,
+          "sw_mse": 0.00377
+        }
+      }
+    }
+  },
+  "bge_large": {
+    "name": "BGE-large (C=1024)",
+    "spectrum": {
+      "N": 50000,
+      "C": 1024,
+      "eff_rank_pr": 65.12,
+      "eta_by_r": {
+        "8": 0.2746,
+        "16": 0.3822,
+        "24": 0.4567,
+        "32": 0.5143,
+        "48": 0.6009,
+        "64": 0.6654,
+        "128": 0.8125,
+        "256": 0.9239
+      },
+      "norm_cv": 0.1211,
+      "norm_p10_p90_ratio": 1.37
+    },
+    "iso_byte": {
+      "16B": {
+        "1bit_r128": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 0.8145,
+          "pointwise_cos": 0.7993,
+          "mae": 0.08753,
+          "mse": 0.01193,
+          "sw_mse": 0.01266,
+          "full_space_cos": 0.7191
+        },
+        "2bit_lloyd_r64": {
+          "bytes_per_sample": 16.0,
+          "eta_r": 0.6675,
+          "pointwise_cos": 0.9412,
+          "full_space_cos": 0.7651,
+          "mae": 0.05919,
+          "mse": 0.00551,
+          "sw_mse": 0.00835
+        }
+      },
+      "32B": {
+        "1bit_r256": {
+          "bytes_per_sample": 32.0,
+          "eta_r": 0.9254,
+          "pointwise_cos": 0.7981,
+          "mae": 0.06054,
+          "mse": 0.00573,
+          "sw_mse": 0.00537,
+          "full_space_cos": 0.7663
+        },
+        "2bit_lloyd_r128": {
+          "bytes_per_sample": 32.0,
+          "eta_r": 0.8145,
+          "pointwise_cos": 0.9403,
+          "full_space_cos": 0.8459,
+          "mae": 0.03545,
+          "mse": 0.00198,
+          "sw_mse": 0.00222
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "resnet8x4_sec_per_epoch": {
+    "fp32": 21.06,
+    "bf16": 15.77
+  },
+  "runs": {
+    "crd_baseline": {
+      "fp32_final": 69.13,
+      "fp32_best": 69.55,
+      "bf16_final": 69.42,
+      "bf16_best": 69.61,
+      "delta_final_pp": -0.29,
+      "delta_best_pp": -0.06,
+      "fp32_sec_per_epoch": 9.81
+    },
+    "crd_simhash_dual_r64": {
+      "fp32_final": 70.59,
+      "fp32_best": 70.73,
+      "bf16_final": 70.32,
+      "bf16_best": 70.6,
+      "delta_final_pp": 0.27,
+      "delta_best_pp": 0.13,
+      "fp32_sec_per_epoch": 10.79
+    },
+    "crd_kd_online": {
+      "fp32_final": 70.22,
+      "fp32_best": 70.37,
+      "bf16_final": 69.92,
+      "bf16_best": 70.27,
+      "delta_final_pp": 0.3,
+      "delta_best_pp": 0.1,
+      "fp32_sec_per_epoch": 16.3
+    }
+  }
+}

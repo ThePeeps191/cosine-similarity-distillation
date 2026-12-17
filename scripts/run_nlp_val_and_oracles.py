@@ -164,6 +164,14 @@ def train_nlp_dev_run(
         bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
         bg_alpha = 1.0
         storage_bytes = fp16_cache_bytes
+    elif mode == "fp16_pca_dual":
+        R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
+        pca_fp16 = (f_centered @ R).half().float()
+        pca_norm = F.normalize(pca_fp16, p=2, dim=1).to(device)
+        rel_table = pca_norm
+        bg_table = pca_norm
+        bg_alpha = 1.0
+        storage_bytes = N * r * 2  # Pure r-dim FP16 PCA cache (e.g. 12.21 MB for r=128)
     elif mode == "int8_rel":
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         pack = quantize_fingerprints(f_centered @ R, mode="int8")
@@ -387,7 +395,7 @@ def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     dev_pr = [r["dev_pearson"] for r in runs]
     test_sp = [r["test_spearman"] for r in runs]
     test_pr = [r["test_pearson"] for r in runs]
-    return {
+    out: dict[str, Any] = {
         "n_seeds": len(runs),
         "dev_spearman_mean": float(np.mean(dev_sp)),
         "dev_spearman_std": float(np.std(dev_sp, ddof=1)) if len(runs) > 1 else 0.0,
@@ -397,20 +405,41 @@ def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "test_spearman_std": float(np.std(test_sp, ddof=1)) if len(runs) > 1 else 0.0,
         "test_pearson_mean": float(np.mean(test_pr)),
         "test_pearson_std": float(np.std(test_pr, ddof=1)) if len(runs) > 1 else 0.0,
+        "storage_bytes": int(runs[0].get("storage_bytes", 0)),
         "storage_str": runs[0]["storage_str"],
         "compression_vs_teacher": runs[0]["compression_vs_teacher"],
+        "compression_vs_fp16_cache": runs[0].get("compression_vs_fp16_cache"),
         "sec_per_epoch": float(np.mean([r["sec_per_epoch"] for r in runs])),
         "per_seed_test_spearman": test_sp,
         "per_seed_test_pearson": test_pr,
     }
+    if runs[0].get("test_spearman_with_head") is not None:
+        dev_sp_h = [r["dev_spearman_with_head"] for r in runs]
+        test_sp_h = [r["test_spearman_with_head"] for r in runs]
+        test_pr_h = [r["test_pearson_with_head"] for r in runs]
+        out.update({
+            "dev_spearman_with_head_mean": float(np.mean(dev_sp_h)),
+            "test_spearman_with_head_mean": float(np.mean(test_sp_h)),
+            "test_spearman_with_head_std": float(np.std(test_sp_h, ddof=1)) if len(runs) > 1 else 0.0,
+            "test_pearson_with_head_mean": float(np.mean(test_pr_h)),
+            "test_pearson_with_head_std": float(np.std(test_pr_h, ddof=1)) if len(runs) > 1 else 0.0,
+            "head_params": int(runs[0].get("head_params", 0)),
+            "head_out_dim": int(runs[0].get("head_out_dim", 0)),
+            "per_seed_test_spearman_with_head": test_sp_h,
+            "per_seed_test_pearson_with_head": test_pr_h,
+        })
+    return out
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", default="dev_and_oracles", choices=["dev_and_oracles", "online_sp", "all"])
+    parser.add_argument("--stage", default="dev_and_oracles", choices=["dev_and_oracles", "online_sp", "phase2", "all"])
+    parser.add_argument("--precision", default="bf16", choices=["fp32", "bf16"])
     args = parser.parse_args()
 
     config = Config()
+    config.use_compile = False
+    config.use_amp = (args.precision == "bf16") and config.device.type in ("cuda", "mps")
     cache = prepare_nlp_cache(config, n_train=50000)
     dev_data = load_stsb_dev()
     seeds5 = [42, 123, 456, 789, 1024]
@@ -482,13 +511,85 @@ def main() -> None:
             json.dump(summary, f, indent=2)
 
     if args.stage in ("online_sp", "all"):
-        print("\n=== STAGE 3: LIVE ONLINE BGE-LARGE SP (3 seeds, DEV-CHECKPOINTED) ===", flush=True)
+        print("\n=== STAGE 3: LIVE ONLINE BGE-LARGE RELATIONAL (3 seeds, DEV-CHECKPOINTED) ===", flush=True)
         runs = [train_nlp_dev_run(config, cache, dev_data, tag="online_sp", mode="online_sp", r=1024, seed=s) for s in seeds3]
         results_table = summary.get("test_results", {})
         results_table["online_sp"] = _summarize(runs)
         summary["test_results"] = results_table
         with open(summary_path, "w") as f:
             json.dump(summary, f, indent=2)
+
+    if args.stage == "phase2":
+        p2_path = os.path.join(config.results_dir, "summary_nlp_phase2.json")
+        p2: dict[str, Any] = {
+            "protocol": f"335M BGE-large -> 11.2M BERT-mini, 50k NLI, {args.precision}, strict STS-B dev selection",
+            "fp16_cache_bytes": int(cache["teacher_feats_fp16"].numel() * cache["teacher_feats_fp16"].element_size()),
+            "teacher_bytes": int(cache["teacher_bytes"]),
+            "teacher_stsb_spearman": float(cache["teacher_stsb_spearman"]),
+            "teacher_stsb_pearson": float(cache["teacher_stsb_pearson"]),
+        }
+        if os.path.exists(p2_path):
+            with open(p2_path) as f:
+                p2.update(json.load(f))
+
+        print("\n=== PHASE 2 NLP STAGE 1: STS-B DEV SELECTION FOR 2-BIT LLOYD-MAX (seeds=[42, 123]) ===", flush=True)
+        vkd_kw = dict(bg_loss_mode="orth_cos", orth_param="matrix_exp", orth_w=0.0, proj_weight_decay=0.0)
+        dev_cands = [
+            ("p2_2bit_r128_l05", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.5, **vkd_kw)),
+            ("p2_2bit_r128_l10", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.0, **vkd_kw)),
+            ("p2_2bit_r128_l20", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=2.0, **vkd_kw)),
+            ("p2_2bit_r64_l10", dict(mode="simhash", r=64, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.0, **vkd_kw)),
+        ]
+        dev_res = {}
+        for tag, kw in dev_cands:
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in seeds_dev]
+            dev_res[tag] = _summarize(runs)
+        p2["dev_selection_2seed"] = dev_res
+        r128_tags = [t for t, _ in dev_cands if "r128" in t]
+        best_r128 = max(r128_tags, key=lambda k: dev_res[k]["dev_spearman_mean"])
+        best_r128_kw = dict(dev_cands)[best_r128]
+        p2["dev_selected_2bit_r128_tag"] = best_r128
+        print(f"\n>>> STRICT STS-B DEV WINNER (2-bit r=128): {best_r128} (Dev Sp={dev_res[best_r128]['dev_spearman_mean']:.2f}) <<<\n", flush=True)
+
+        print("=== PHASE 2 NLP STAGE 2: 5-SEED HELD-OUT EVALUATION (INCL. FIXED REIMERS WITH-HEAD) ===", flush=True)
+        lam_win = best_r128_kw["lam_bg"]
+        full_p2 = [
+            # Fixed Reimers & Gurevych (2020) Learned-Projector MSE: evaluated BOTH backbone & with-head!
+            ("p2_proj_mse_reimers_fixed", dict(mode="proj_mse_reimers", r=1024), seeds5),
+            # Locked 2-bit Global Lloyd-Max Dual (32 B/sent = 1.53 MB, 64x vs FP16 cache)
+            (best_r128, best_r128_kw, seeds5),
+            # Compact 2-bit Global Lloyd-Max Dual (16 B/sent = 781 KB, 128x vs FP16 cache)
+            ("p2_2bit_r64_l10", dict(mode="simhash", r=64, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.0, **vkd_kw), seeds5),
+            # Matched iso-byte 1-bit r=256 Dual (32 B/sent = 1.53 MB, upgraded orth_cos + matrix_exp + wd=0)
+            ("p2_1bit_r256_vkd", dict(mode="simhash", r=256, quant="1bit", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=lam_win, **vkd_kw), seeds5),
+            # Ablations on 2-bit r=128: Pointwise-Only & Relational-Only
+            ("p2_2bit_r128_pt_only", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=0.0, lam_bg=lam_win, **vkd_kw), seeds5),
+            ("p2_2bit_r128_rel_only", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.0, **vkd_kw), seeds5),
+            # True FP16 PCA-128 Dual ceiling (12.21 MB) & FP16 Full 1024-d Rel-Only (97.66 MB)
+            ("p2_fp16_pca128_dual", dict(mode="fp16_pca_dual", r=128, lam_rel=1.0, lam_bg=lam_win, **vkd_kw), seeds5),
+        ]
+        p2_table = p2.get("test_results", {})
+        for tag, kw, r_seeds in full_p2:
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in r_seeds]
+            p2_table[tag] = _summarize(runs)
+            p2["test_results"] = p2_table
+            with open(p2_path, "w") as f:
+                json.dump(p2, f, indent=2)
+
+        print("\n" + "=" * 116)
+        print("PHASE 2 HEADLESS NLP SUMMARY (335M BGE-large -> 11.2M BERT-mini, 5 seeds, honest 97.66 MB FP16 cache)")
+        print("=" * 116)
+        for tag, st in p2_table.items():
+            extra = ""
+            if "test_spearman_with_head_mean" in st:
+                extra = f" | WithHead(1024d): Sp={st['test_spearman_with_head_mean']:.2f}±{st['test_spearman_with_head_std']:.2f} Pr={st['test_pearson_with_head_mean']:.2f}"
+            print(
+                f"  {tag:<26s} | Dev Sp={st['dev_spearman_mean']:5.2f} | "
+                f"TEST Sp={st['test_spearman_mean']:5.2f}±{st['test_spearman_std']:.2f} "
+                f"Pr={st['test_pearson_mean']:5.2f}±{st['test_pearson_std']:.2f} | "
+                f"{st['storage_str']:>9s} ({st.get('compression_vs_fp16_cache', 0.0):5.1f}x vs FP16){extra}"
+            )
+        return
 
     print("\n" + "=" * 108)
     print("LEAK-FREE HEADLESS NLP SUMMARY (Epoch & Hyperparams selected STRICTLY on STS-B Dev; Evaluated on STS-B Test)")
