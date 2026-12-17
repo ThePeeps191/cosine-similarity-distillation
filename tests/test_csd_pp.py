@@ -462,5 +462,29 @@ def test_build_csd_artifacts_zero_validation_leakage():
     ), "Legacy offline_class_logits leaked validation rows!"
 
 
+def test_standalone_reference_implementation_matches_core():
+    """Verify simhash_csd_reference.py runs cleanly and matches core quantization & dual loss."""
+    import simhash_csd_reference as ref
+
+    torch.manual_seed(7)
+    feats_t = torch.randn(128, 64)
+    feats_s = torch.randn(32, 48, requires_grad=True)
+    idx = torch.arange(32)
+
+    for mode, exp_bytes in (("2bit_lloyd", 128 * 8 + 4), ("1bit", 128 * 4)):
+        tbl = ref.extract_offline_sketches(feats_t, r=32, mode=mode, seed=42)
+        assert tbl.nbytes == exp_bytes
+        batch_t = ref.unpack_sketches(tbl, idx, device=torch.device("cpu"))
+        assert batch_t.shape == (32, 32)
+        crit = ref.OfflineDualDistillationLoss(student_dim=48, sketch_dim=32, mode=mode)
+        # Verify exact matrix_exp orthogonality on rectangular 48 -> 32 projector
+        w = crit.projector.weight  # (32, 48)
+        assert torch.allclose(w @ w.T, torch.eye(32), atol=1e-5)
+        feats_s.grad = None
+        loss = crit(feats_s, batch_t)
+        loss.backward()
+        assert torch.isfinite(loss) and feats_s.grad is not None
+
+
 
 

@@ -53,6 +53,7 @@ MODULES = [
     "scripts.generate_method_diagram",
     "scripts.generate_figures",
     "scripts.storage_audit",
+    "simhash_csd_reference",
     "main",
 ]
 
