@@ -1,0 +1,122 @@
+{
+  "protocol": "CIFAR-100 ResNet-56 (72.50%) -> ResNet-20, 240 ep CRD (BS=64, lr=0.05, MultiStep [150,180,210]), strict IEEE FP32",
+  "seeds": [
+    42,
+    123,
+    456
+  ],
+  "locked_hps": {
+    "lam_rel": 5.0,
+    "lam_bp": 15.0,
+    "lam_bp_r32": 15.0,
+    "lam_bp_1bit": 15.0,
+    "lam_bp_fp16": 10.0,
+    "kd_alpha": 0.5,
+    "dkd_beta": 8.0,
+    "dist_beta": 1.0,
+    "dist_gamma": 1.0
+  },
+  "methods": {
+    "p2_crd_ce": {
+      "n_seeds": 3,
+      "final_mean": 69.18,
+      "final_std": 0.35,
+      "best_mean": 69.52,
+      "best_std": 0.38,
+      "tta_mean": 69.4,
+      "per_seed_final": [
+        69.13,
+        69.55,
+        68.86
+      ],
+      "per_seed_best": [
+        69.55,
+        69.89,
+        69.13
+      ],
+      "storage_bytes": 0,
+      "storage_str": "0 B",
+      "sec_per_epoch": 7.6
+    },
+    "p2_crd_2bit_r64_dual": {
+      "n_seeds": 3,
+      "final_mean": 70.75,
+      "final_std": 0.29,
+      "best_mean": 71.1,
+      "best_std": 0.21,
+      "tta_mean": 70.81,
+      "per_seed_final": [
+        71.08,
+        70.55,
+        70.61
+      ],
+      "per_seed_best": [
+        71.34,
+        70.98,
+        70.98
+      ],
+      "storage_bytes": 800008,
+      "storage_str": "781.26 KB",
+      "sec_per_epoch": 14.02
+    },
+    "p2_crd_2bit_r32_dual": {
+      "n_seeds": 3,
+      "final_mean": 70.67,
+      "final_std": 0.52,
+      "best_mean": 70.84,
+      "best_std": 0.48,
+      "tta_mean": 70.23,
+      "per_seed_final": [
+        70.07,
+        71.04,
+        70.89
+      ],
+      "per_seed_best": [
+        70.29,
+        71.17,
+        71.07
+      ],
+      "storage_bytes": 400008,
+      "storage_str": "390.63 KB",
+      "sec_per_epoch": 14.06
+    },
+    "p2_crd_fp16_pca_r64_dual": {
+      "n_seeds": 3,
+      "final_mean": 71.02,
+      "final_std": 0.13,
+      "best_mean": 71.28,
+      "best_std": 0.23,
+      "tta_mean": 70.7,
+      "per_seed_final": [
+        71.05,
+        71.14,
+        70.88
+      ],
+      "per_seed_best": [
+        71.06,
+        71.51,
+        71.28
+      ],
+      "storage_bytes": 6400004,
+      "storage_str": "6.10 MB",
+      "sec_per_epoch": 14.02
+    }
+  },
+  "vs_2bit_r64_final": {
+    "p2_crd_ce": {
+      "delta_pp": 1.57,
+      "welch_p": 0.00431,
+      "paired_p": 0.03242
+    },
+    "p2_crd_2bit_r32_dual": {
+      "delta_pp": 0.08,
+      "welch_p": 0.83093,
+      "paired_p": 0.88024
+    },
+    "p2_crd_fp16_pca_r64_dual": {
+      "delta_pp": -0.28,
+      "welch_p": 0.23634,
+      "paired_p": 0.26224
+    }
+  }
+}
