@@ -422,5 +422,45 @@ def test_trainer_strict_zero_test_peeking_when_val_fraction_positive(tmp_path, m
     assert isinstance(hist["best_val_acc"], float)
 
 
+def test_build_csd_artifacts_zero_validation_leakage():
+    """Perturbing held-out validation rows must not alter ANY training artifact (incl. legacy class branches)."""
+    from simhash_csd.core import build_csd_artifacts, dequantize_fingerprints
+
+    torch.manual_seed(99)
+    N, K = 200, 10
+    td1 = {
+        "l2": torch.randn(N, 32),
+        "l3": torch.randn(N, 64),
+        "logits": torch.randn(N, K),
+        "labels": torch.arange(N, dtype=torch.long) % K,
+        "classifier_weight": torch.randn(K, 64),
+    }
+    td2 = {k: v.clone() for k, v in td1.items()}
+    # Massively perturb held-out validation rows [160:200]
+    td2["l2"][160:] += 50.0
+    td2["l3"][160:] -= 50.0
+    td2["logits"][160:] += 100.0
+
+    tr_idx = torch.arange(160, dtype=torch.long)
+    a1 = build_csd_artifacts(td1, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True, seed=42, train_indices=tr_idx)
+    a2 = build_csd_artifacts(td2, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True, seed=42, train_indices=tr_idx)
+
+    s1 = dequantize_fingerprints(a1["sample_jl_artifacts"]["l3"])[tr_idx]
+    s2 = dequantize_fingerprints(a2["sample_jl_artifacts"]["l3"])[tr_idx]
+    assert torch.equal(s1, s2), "Training sketches leaked validation rows!"
+    assert torch.equal(
+        dequantize_fingerprints(a1["class_artifacts"]["class_gram"]),
+        dequantize_fingerprints(a2["class_artifacts"]["class_gram"]),
+    ), "Legacy class_gram leaked validation rows!"
+    assert torch.equal(
+        dequantize_fingerprints(a1["class_artifacts"]["class_anchor_profile"]),
+        dequantize_fingerprints(a2["class_artifacts"]["class_anchor_profile"]),
+    ), "Legacy class_anchor_profile leaked validation rows!"
+    assert torch.equal(
+        dequantize_fingerprints(a1["offline_class_logits"]),
+        dequantize_fingerprints(a2["offline_class_logits"]),
+    ), "Legacy offline_class_logits leaked validation rows!"
+
+
 
 

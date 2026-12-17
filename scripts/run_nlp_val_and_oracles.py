@@ -31,6 +31,7 @@ _os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
@@ -94,34 +95,42 @@ def train_nlp_dev_run(
     tau: float = 0.07,
     batch_size: int = 128,
     overwrite: bool = False,
+    eval_test: bool = True,
 ) -> dict[str, Any]:
     """Run a single leak-free NLP distillation experiment (epoch selection on STS-B dev ONLY).
 
-    Supported modes:
-      - ``proj_mse_reimers``  : Unconstrained Linear(256, 1024), raw uncentered .mean() MSE;
-                                evaluated BOTH on 256-d backbone AND through its 1024-d learned head!
-      - ``fp32_stiefel_1024`` : Centered L2-norm 1024-d FP16-cached + Stiefel W, alpha=1.0 sum-MSE
-      - ``fp32_stiefel_pca``  : Centered L2-norm r-dim FP16 PCA + Stiefel W, alpha=1.0 sum-MSE
-      - ``fp32_rel_oracle``   : Centered L2-norm 1024-d FP16-cached relational (same loss) only
-      - ``fp32_dual_oracle``  : Centered L2-norm 1024-d FP16-cached Rel + 1024-d Stiefel pointwise
-      - ``fp32_pca_dual``     : Centered L2-norm 1024-d FP16-cached Rel + r-dim PCA Stiefel pointwise
-      - ``int8_rel``          : Iso-storage INT8 JL relational only (r=32 -> 1.62 MB)
-      - ``simhash``           : 1-bit SimHash or 2-bit global Lloyd-Max (Rel-Only if lam_bg=0,
-                                Pointwise-Only if lam_rel=0, Dual otherwise)
-      - ``online_sp``         : Live Online FP32 Relational (Same Loss, 335M BGE-large, dev-checkpointed)
+    When ``eval_test=False`` (e.g. Stage 1 dev hyperparameter screening), STS-B test is
+    NEVER evaluated or printed.
     """
-    out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_s{seed}_e{epochs}.json")
+    prec_tag = "bf16" if config.use_amp else "fp32"
+    cfg_sig = {
+        "mode": mode, "r": r, "quant": quant, "use_pca_rand_orth": use_pca_rand_orth,
+        "lam_rel": lam_rel, "lam_bg": lam_bg, "orth_w": orth_w, "bg_loss_mode": bg_loss_mode,
+        "orth_param": orth_param, "proj_weight_decay": proj_weight_decay, "epochs": epochs,
+        "seed": seed, "lr": lr, "tau": tau, "batch_size": batch_size, "prec": prec_tag,
+    }
+    cfg_hash = hashlib.sha1(json.dumps(cfg_sig, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+    split_suffix = "" if eval_test else "_devonly"
+    out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_{prec_tag}_{cfg_hash}_s{seed}_e{epochs}{split_suffix}.json")
     if os.path.exists(out_json) and not overwrite:
         with open(out_json) as f:
             res = json.load(f)
-        print(
-            f"[SKIP] {tag} s{seed} | Dev Sp={res['dev_spearman']:.2f} Pr={res['dev_pearson']:.2f} | "
-            f"Test Sp={res['test_spearman']:.2f} Pr={res['test_pearson']:.2f} ({res['storage_str']})",
-            flush=True,
-        )
-        return res
+        if res.get("config_hash") == cfg_hash:
+            t_msg = (
+                f"Test Sp={res['test_spearman']:.2f} Pr={res['test_pearson']:.2f}"
+                if res.get("test_spearman") is not None else "DEV-ONLY (zero test peeking)"
+            )
+            print(
+                f"[SKIP] {tag} s{seed} ({prec_tag}) | Dev Sp={res['dev_spearman']:.2f} Pr={res['dev_pearson']:.2f} | "
+                f"{t_msg} ({res['storage_str']})",
+                flush=True,
+            )
+            return res
 
     set_seed(seed)
+    if torch.cuda.is_available() and not config.use_amp:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
     device = config.device
     feats_fp16 = cache["teacher_feats_fp16"]
     feats_raw = feats_fp16.float()
@@ -147,9 +156,9 @@ def train_nlp_dev_run(
         storage_bytes = fp16_cache_bytes
     elif mode == "fp32_stiefel_pca":
         R, eta_r = make_pca_rand_orth_matrix(f_centered, r, seed=seed)
-        bg_table = F.normalize(f_centered @ R, p=2, dim=1).to(device)
+        bg_table = F.normalize((f_centered @ R).half().float(), p=2, dim=1).to(device)
         bg_alpha = 1.0
-        storage_bytes = N * r * 2  # FP16 PCA cache
+        storage_bytes = N * r * 2  # FP16 PCA cache (rounded to FP16)
     elif mode == "fp32_rel_oracle":
         rel_table = f_centered.to(device)
         storage_bytes = fp16_cache_bytes
@@ -327,26 +336,31 @@ def train_nlp_dev_run(
     sync_device(device)
     sec_per_ep = (time.time() - t0) / epochs
 
-    # Evaluate the DEV-selected checkpoint ONCE on held-out STS-B TEST!
+    # Evaluate the DEV-selected checkpoint ONCE on held-out STS-B TEST (ONLY when eval_test=True!)
     assert best_state is not None
-    student.load_state_dict({k: v.to(device) for k, v in best_state.items()})
-    test_sp, test_pr = eval_stsb(
-        student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
-        device, config.use_amp, config.amp_dtype, pool="mean",
-    )
-
+    test_sp: float | None = None
+    test_pr: float | None = None
     test_sp_head: float | None = None
     test_pr_head: float | None = None
-    if proj_head is not None and best_state_head is not None and best_proj_state is not None:
-        student.load_state_dict({k: v.to(device) for k, v in best_state_head.items()})
-        proj_head.load_state_dict({k: v.to(device) for k, v in best_proj_state.items()})
-        test_sp_head, test_pr_head = eval_stsb(
+    if eval_test:
+        student.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+        test_sp, test_pr = eval_stsb(
             student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
-            device, config.use_amp, config.amp_dtype, pool="mean", proj_head=proj_head,
+            device, config.use_amp, config.amp_dtype, pool="mean",
         )
+        if proj_head is not None and best_state_head is not None and best_proj_state is not None:
+            student.load_state_dict({k: v.to(device) for k, v in best_state_head.items()})
+            proj_head.load_state_dict({k: v.to(device) for k, v in best_proj_state.items()})
+            test_sp_head, test_pr_head = eval_stsb(
+                student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
+                device, config.use_amp, config.amp_dtype, pool="mean", proj_head=proj_head,
+            )
 
     res = {
         "tag": tag,
+        "config_hash": cfg_hash,
+        "precision": prec_tag,
+        "eval_test": bool(eval_test),
         "mode": mode,
         "r": r,
         "quant": quant,
@@ -377,12 +391,14 @@ def train_nlp_dev_run(
     with open(out_json, "w") as f:
         json.dump(res, f, indent=2)
     head_msg = (
-        f" | WithHead(1024d,+{res['head_params']//1000}k) Dev={best_dev_sp_head:.2f} Test Sp={test_sp_head:.2f} Pr={test_pr_head:.2f}"
-        if test_sp_head is not None else ""
+        f" | WithHead(1024d,+{res['head_params']//1000}k) Dev={best_dev_sp_head:.2f}"
+        + (f" Test Sp={test_sp_head:.2f} Pr={test_pr_head:.2f}" if test_sp_head is not None else "")
+        if proj_head is not None else ""
     )
+    t_msg = f"Test Sp={test_sp:.2f} Pr={test_pr:.2f}" if test_sp is not None else "DEV-ONLY (zero test peeking)"
     print(
-        f"[DONE] {tag} s{seed} (ep={best_ep}) | Dev Sp={best_dev_sp:.2f} Pr={best_dev_pr:.2f} | "
-        f"Test Sp={test_sp:.2f} Pr={test_pr:.2f}{head_msg} | {res['storage_str']} | {sec_per_ep:.1f}s/ep",
+        f"[DONE] {tag} s{seed} ({prec_tag}, ep={best_ep}) | Dev Sp={best_dev_sp:.2f} Pr={best_dev_pr:.2f} | "
+        f"{t_msg}{head_msg} | {res['storage_str']} | {sec_per_ep:.1f}s/ep",
         flush=True,
     )
     del student, online_teacher, proj_head, bg_proj, rel_table, bg_table
@@ -393,25 +409,26 @@ def train_nlp_dev_run(
 def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     dev_sp = [r["dev_spearman"] for r in runs]
     dev_pr = [r["dev_pearson"] for r in runs]
-    test_sp = [r["test_spearman"] for r in runs]
-    test_pr = [r["test_pearson"] for r in runs]
+    has_test = runs[0].get("test_spearman") is not None
+    test_sp = [r["test_spearman"] for r in runs] if has_test else []
+    test_pr = [r["test_pearson"] for r in runs] if has_test else []
     out: dict[str, Any] = {
         "n_seeds": len(runs),
         "dev_spearman_mean": float(np.mean(dev_sp)),
         "dev_spearman_std": float(np.std(dev_sp, ddof=1)) if len(runs) > 1 else 0.0,
         "dev_pearson_mean": float(np.mean(dev_pr)),
         "dev_pearson_std": float(np.std(dev_pr, ddof=1)) if len(runs) > 1 else 0.0,
-        "test_spearman_mean": float(np.mean(test_sp)),
-        "test_spearman_std": float(np.std(test_sp, ddof=1)) if len(runs) > 1 else 0.0,
-        "test_pearson_mean": float(np.mean(test_pr)),
-        "test_pearson_std": float(np.std(test_pr, ddof=1)) if len(runs) > 1 else 0.0,
+        "test_spearman_mean": float(np.mean(test_sp)) if has_test else None,
+        "test_spearman_std": float(np.std(test_sp, ddof=1)) if has_test and len(runs) > 1 else (0.0 if has_test else None),
+        "test_pearson_mean": float(np.mean(test_pr)) if has_test else None,
+        "test_pearson_std": float(np.std(test_pr, ddof=1)) if has_test and len(runs) > 1 else (0.0 if has_test else None),
         "storage_bytes": int(runs[0].get("storage_bytes", 0)),
         "storage_str": runs[0]["storage_str"],
         "compression_vs_teacher": runs[0]["compression_vs_teacher"],
         "compression_vs_fp16_cache": runs[0].get("compression_vs_fp16_cache"),
         "sec_per_epoch": float(np.mean([r["sec_per_epoch"] for r in runs])),
-        "per_seed_test_spearman": test_sp,
-        "per_seed_test_pearson": test_pr,
+        "per_seed_test_spearman": test_sp if has_test else None,
+        "per_seed_test_pearson": test_pr if has_test else None,
     }
     if runs[0].get("test_spearman_with_head") is not None:
         dev_sp_h = [r["dev_spearman_with_head"] for r in runs]
@@ -464,7 +481,7 @@ def main() -> None:
         ]
         dev_scores = {}
         for tag, kw in dev_candidates:
-            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in seeds_dev]
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, eval_test=False, **kw) for s in seeds_dev]
             dev_scores[tag] = _summarize(runs)
         summary["dev_selection_2seed"] = dev_scores
 
@@ -542,7 +559,7 @@ def main() -> None:
         ]
         dev_res = {}
         for tag, kw in dev_cands:
-            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, **kw) for s in seeds_dev]
+            runs = [train_nlp_dev_run(config, cache, dev_data, tag=tag, seed=s, eval_test=False, **kw) for s in seeds_dev]
             dev_res[tag] = _summarize(runs)
         p2["dev_selection_2seed"] = dev_res
         r128_tags = [t for t, _ in dev_cands if "r128" in t]

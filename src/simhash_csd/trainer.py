@@ -383,14 +383,19 @@ def train_student(
     Strict zero-test-peeking guarantee: whenever ``val_fraction > 0.0``, the held-out
     test loader is NEVER evaluated, saved, or printed.
     """
-    # Normalize alias: online_fp32_rel is the accurate name for sp_online (same centered KL+MSE loss)
+    # Normalize alias: online_fp32_rel / online_fp32_dual are accurate names for sp_online / sp_dual_online
     if method == "online_fp32_rel":
         method = "sp_online"
+    elif method == "online_fp32_dual":
+        method = "sp_dual_online"
     prev_det = torch.backends.cudnn.deterministic
     prev_bench = torch.backends.cudnn.benchmark
     set_seed(seed)
     torch.backends.cudnn.deterministic = prev_det
     torch.backends.cudnn.benchmark = prev_bench
+    if torch.cuda.is_available() and not config.use_amp:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
     os.makedirs(config.results_dir, exist_ok=True)
     device = config.device
     teacher_ckpt = teacher_ckpt or os.path.join(config.results_dir, f"teacher_{teacher_arch}_s42.pth")
@@ -398,6 +403,7 @@ def train_student(
     needs_index = method in (
         "csd_v41_sample", "csd_rel", "csd_pp", "csd_sample_proj",
         "csd_anchor_sample", "offline_sparse_kd", "offline_dist_oracle",
+        "offline_dkd_oracle", "offline_kd_oracle",
         "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
     test_loader = None
@@ -472,6 +478,7 @@ def train_student(
 
     offline_methods = {
         "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
+        "offline_dkd_oracle", "offline_kd_oracle",
         "csd_v41_class", "csd_v41_sample",
         "csd_proto_random", "csd_proto", "csd_rel",
         "csd_sample_proj", "csd_anchor_sample", "csd_pp",
@@ -545,7 +552,7 @@ def train_student(
                 offline_logits_table = unpack_sparse_topk(artifacts["offline_sparse_logits"], device=device)
                 storage_bytes = artifacts["storage_bytes"]["offline_sparse_logits"]
 
-            elif method == "offline_dist_oracle":
+            elif method in ("offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
                 offline_logits_table = teacher_data["logits"].float().to(device)
                 storage_bytes = compute_pack_bytes(teacher_data["logits"].float())
 
@@ -764,7 +771,7 @@ def train_student(
                 device.type, dtype=config.amp_dtype,
                 enabled=config.use_amp and device.type in ("cuda", "mps"),
             ):
-                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle"):
+                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -958,6 +965,24 @@ def train_student(
                 ce = F.cross_entropy(logits_f, y)
                 dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=dist_beta, gamma=dist_gamma, scale_by_t2=dist_scale_t2)
                 loss = ce + dist
+
+            elif method == "offline_dkd_oracle":
+                assert offline_logits_table is not None and idx is not None
+                t_logits = offline_logits_table[idx]
+                ce = F.cross_entropy(logits_f, y)
+                dkd = dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
+                loss = ce + warm_scale * dkd
+
+            elif method == "offline_kd_oracle":
+                assert offline_logits_table is not None and idx is not None
+                t_logits = offline_logits_table[idx]
+                ce = F.cross_entropy(logits_f, y)
+                kd = F.kl_div(
+                    F.log_softmax(logits_f / kd_temp, dim=1),
+                    F.softmax(t_logits / kd_temp, dim=1),
+                    reduction="batchmean",
+                ) * (kd_temp * kd_temp)
+                loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
 
             elif method in ("csd_v41_class", "csd_v41_sample"):
                 assert f_l3_f is not None and R3_shared is not None and fp_l3_table is not None

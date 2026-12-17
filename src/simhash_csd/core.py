@@ -764,15 +764,19 @@ def build_csd_artifacts(
     sample_jl_l3 = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
     sample_jl_l2 = quantize_fingerprints(phi_l2, mode=quant, fit_indices=fit_idx)
 
-    # Teacher class prototypes A_T: (K, C_T), unit-norm
+    # Teacher class prototypes A_T: (K, C_T), unit-norm (strictly fit on fit_idx when provided)
+    src_idx_cls = fit_idx if fit_idx is not None else torch.arange(f_l3.shape[0])
+    src_labels_cls = labels[src_idx_cls]
     proto_l3 = torch.zeros(num_classes, f_l3.shape[1])
     proto_l2 = torch.zeros(num_classes, f_l2.shape[1])
     class_logits = torch.zeros(num_classes, num_classes)
     for c in range(num_classes):
-        mask = labels == c
-        proto_l3[c] = c_l3[mask].mean(dim=0)
-        proto_l2[c] = c_l2[mask].mean(dim=0)
-        class_logits[c] = logits[mask].mean(dim=0)
+        mask_src = src_labels_cls == c
+        if mask_src.any():
+            rows = src_idx_cls[mask_src]
+            proto_l3[c] = c_l3[rows].mean(dim=0)
+            proto_l2[c] = c_l2[rows].mean(dim=0)
+            class_logits[c] = logits[rows].mean(dim=0)
 
     proto_l3_norm = F.normalize(proto_l3, p=2, dim=1)
     proto_l2_norm = F.normalize(proto_l2, p=2, dim=1)
@@ -788,10 +792,12 @@ def build_csd_artifacts(
     # Measures how similar each image's centered teacher feature is to every class prototype
     sample_anchor_cos = c_l3 @ proto_l3_norm.T  # (N, K) in [-1, 1]
 
-    # Empirical class-averaged semantic cosine profile: (K, K)
+    # Empirical class-averaged semantic cosine profile: (K, K) (fit strictly on src_idx_cls)
     class_anchor_profile = torch.zeros(num_classes, num_classes)
     for c in range(num_classes):
-        class_anchor_profile[c] = sample_anchor_cos[labels == c].mean(dim=0)
+        mask_src = src_labels_cls == c
+        if mask_src.any():
+            class_anchor_profile[c] = sample_anchor_cos[src_idx_cls[mask_src]].mean(dim=0)
 
     # Also compute teacher classifier-weight cosine similarities (normalized W_T)
     W_T_norm = F.normalize(W_T, p=2, dim=1)

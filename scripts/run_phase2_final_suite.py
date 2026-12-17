@@ -29,6 +29,7 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
         _sys.path.insert(0, _p)
 
 import argparse
+import hashlib
 import json
 import os
 from typing import Any
@@ -90,6 +91,27 @@ def _pack(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _config_hash(
+    cfg: Config,
+    student_arch: str,
+    teacher_arch: str,
+    teacher_ckpt: str,
+    seed: int,
+    epochs: int,
+    kwargs: dict[str, Any],
+) -> str:
+    sig = {
+        "student_arch": student_arch,
+        "teacher_arch": teacher_arch,
+        "teacher_ckpt": os.path.basename(teacher_ckpt),
+        "seed": seed,
+        "epochs": epochs,
+        "use_amp": bool(cfg.use_amp),
+        "kwargs": kwargs,
+    }
+    return hashlib.sha1(json.dumps(sig, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:10]
+
+
 def _run_if_missing(
     cfg: Config,
     teacher_data: dict[str, Any] | None,
@@ -102,19 +124,22 @@ def _run_if_missing(
     save_last_ckpt: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    chash = _config_hash(cfg, student_arch, teacher_arch, teacher_ckpt, seed, epochs, kwargs)
     hist_path = os.path.join(cfg.results_dir, f"{tag}_{student_arch}_s{seed}_e{epochs}_history.json")
     last_ckpt_path = os.path.join(cfg.results_dir, f"{tag}_{student_arch}_s{seed}_e{epochs}_last.pth")
     if os.path.exists(hist_path) and (not save_last_ckpt or os.path.exists(last_ckpt_path)):
         with open(hist_path) as f:
             h = json.load(f)
-        if h.get("last_test_acc") is not None:
+        if h.get("last_test_acc") is not None and h.get("config_hash") == chash:
             print(
                 f"[SKIP] {tag} ({student_arch}) s{seed}: Final {h['last_test_acc']:.2f}% | "
                 f"Best {h['best_test_acc']:.2f}% | {h['storage_str']} | {h['sec_per_epoch']:.2f}s/ep",
                 flush=True,
             )
             return h
-    return train_student(
+        elif h.get("last_test_acc") is not None and h.get("config_hash") != chash:
+            print(f"[RE-RUN] Config hash changed for {tag} s{seed} (saved={h.get('config_hash')}, now={chash})", flush=True)
+    h = train_student(
         config=cfg,
         student_arch=student_arch,
         teacher_arch=teacher_arch,
@@ -127,6 +152,10 @@ def _run_if_missing(
         save_last_ckpt=save_last_ckpt,
         **kwargs,
     )
+    h["config_hash"] = chash
+    with open(hist_path, "w") as f:
+        json.dump(h, f, indent=2)
+    return h
 
 
 def _dual_base(lam_rel: float, lam_bp: float, warmup: int) -> dict[str, Any]:
@@ -152,7 +181,9 @@ def run_r56_r20_stage(
     stage: str,
     seeds: list[int],
     lam_bp: float,
+    lam_bp_r32: float,
     lam_bp_1bit: float,
+    lam_bp_fp16: float,
     kd_alpha: float,
     dkd_beta: float,
     dist_beta: float,
@@ -178,13 +209,16 @@ def run_r56_r20_stage(
     core_specs: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         ("p2_crd_ce", dict(method="baseline"), td56),
         ("p2_crd_2bit_r64_dual", {**_dual_base(5.0, lam_bp, 20), "r": 64, "quant": "2bit_lloyd"}, td56),
-        ("p2_crd_2bit_r32_dual", {**_dual_base(5.0, lam_bp, 20), "r": 32, "quant": "2bit_lloyd"}, td56),
+        ("p2_crd_2bit_r32_dual", {**_dual_base(5.0, lam_bp_r32, 20), "r": 32, "quant": "2bit_lloyd"}, td56),
         ("p2_crd_1bit_r64_dual", {**_dual_base(5.0, lam_bp_1bit, 20), "r": 64, "quant": "1bit", "use_pca_rand_orth": False}, td56),
+        ("p2_crd_1bit_r128_dual", {**_dual_base(5.0, lam_bp_1bit, 20), "r": 128, "quant": "1bit", "use_pca_rand_orth": False}, td56),
         ("p2_crd_1bit_r64_rel", dict(method="csd_rel", r=64, quant="1bit", orthogonal=True, center=True, use_multi_layer=False, lam_rel=5.0, tau_rel=0.15, warmup_epochs=20), td56),
         ("p2_crd_2bit_r64_pt", {**_dual_base(0.0, lam_bp, 20), "r": 64, "quant": "2bit_lloyd"}, td56),
         ("p2_crd_2bit_r64_rel", dict(method="csd_rel", r=64, quant="2bit_lloyd", orthogonal=True, center=True, use_multi_layer=False, use_pca_rand_orth=True, lam_rel=5.0, tau_rel=0.15, warmup_epochs=20), td56),
+        ("p2_crd_2bit_r64_unconstrained", {**_dual_base(5.0, lam_bp, 20), "r": 64, "quant": "2bit_lloyd", "bussgang_mode": "linear_cos", "bussgang_orth_param": "soft"}, td56),
         ("p2_crd_lsh_bce_r64", dict(method="csd_rel", r=64, quant="1bit", orthogonal=True, center=True, use_multi_layer=False, lam_rel=0.0, tau_rel=0.15, warmup_epochs=20, bussgang_mode="orth_bce", lam_bussgang=5.0, bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0, bussgang_bce_temp=0.5), td56),
-        ("p2_crd_fp16_pca_r64_dual", {**_dual_base(5.0, lam_bp, 20), "r": 64, "quant": "fp16"}, td56),
+        ("p2_crd_fp16_pca_r64_dual", {**_dual_base(5.0, lam_bp_fp16, 20), "r": 64, "quant": "fp16"}, td56),
+        ("p2_crd_offline_8view_dkd", dict(method="offline_dkd_oracle", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=dkd_beta, warmup_epochs=20), td56),
         ("p2_crd_ctrl_class_mean", {**_dual_base(5.0, lam_bp, 20), "r": 64, "quant": "2bit_lloyd", "class_mean_control": True}, td56),
         ("p2_crd_ctrl_within_shuf", {**_dual_base(5.0, lam_bp, 20), "r": 64, "quant": "2bit_lloyd"}, td56_shuf),
     ]
@@ -193,6 +227,7 @@ def run_r56_r20_stage(
         ("p2_crd_dkd_online", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=dkd_beta, warmup_epochs=20), td56),
         ("p2_crd_dist_online", dict(method="dist_online", kd_temp=4.0, dist_beta=dist_beta, dist_gamma=dist_gamma, dist_scale_t2=True), td56),
         ("p2_crd_online_fp32_rel", dict(method="online_fp32_rel", center=True, lam_rel=5.0, tau_rel=0.15, warmup_epochs=20), td56),
+        ("p2_crd_online_fp32_dual", dict(method="online_fp32_dual", center=True, lam_rel=5.0, tau_rel=0.15, warmup_epochs=20, bussgang_mode="orth_cos", lam_bussgang=lam_bp_fp16, bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0), td56),
         ("p2_crd_tung_sp_online", dict(method="tung_sp_online", tung_sp_gamma=3000.0), td56),
     ]
 
@@ -207,7 +242,9 @@ def run_r56_r20_stage(
         "locked_hps": {
             "lam_rel": 5.0,
             "lam_bp": lam_bp,
+            "lam_bp_r32": lam_bp_r32,
             "lam_bp_1bit": lam_bp_1bit,
+            "lam_bp_fp16": lam_bp_fp16,
             "kd_alpha": kd_alpha,
             "dkd_beta": dkd_beta,
             "dist_beta": dist_beta,
@@ -591,11 +628,13 @@ def main() -> None:
     )
     p.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 456])
     p.add_argument("--lam-bp", type=float, default=15.0)
+    p.add_argument("--lam-bp-r32", type=float, default=10.0)
     p.add_argument("--lam-bp-1bit", type=float, default=10.0)
-    p.add_argument("--kd-alpha", type=float, default=0.9)
-    p.add_argument("--dkd-beta", type=float, default=2.0)
-    p.add_argument("--dist-beta", type=float, default=2.0)
-    p.add_argument("--dist-gamma", type=float, default=2.0)
+    p.add_argument("--lam-bp-fp16", type=float, default=10.0)
+    p.add_argument("--kd-alpha", type=float, default=0.5)
+    p.add_argument("--dkd-beta", type=float, default=8.0)
+    p.add_argument("--dist-beta", type=float, default=1.0)
+    p.add_argument("--dist-gamma", type=float, default=1.0)
     p.add_argument("--only", nargs="+", default=None)
     args = p.parse_args()
 
@@ -603,11 +642,14 @@ def main() -> None:
     cfg.use_amp = False
     cfg.use_compile = False
     cfg.results_dir = "results"
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
     only = set(args.only) if args.only else None
 
     if args.stage in ("r56_r20_core", "r56_r20_online"):
         run_r56_r20_stage(
-            cfg, args.stage, args.seeds, args.lam_bp, args.lam_bp_1bit,
+            cfg, args.stage, args.seeds, args.lam_bp, args.lam_bp_r32, args.lam_bp_1bit, args.lam_bp_fp16,
             args.kd_alpha, args.dkd_beta, args.dist_beta, args.dist_gamma, only=only,
         )
     elif args.stage == "r32x4_r8x4":

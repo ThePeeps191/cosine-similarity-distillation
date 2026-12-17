@@ -180,6 +180,39 @@ def get_core_specs() -> list[tuple[str, dict[str, Any]]]:
             "proto_mode": "logits", "lam_proto": 1.0, "tau_proto": 0.20, "proto_t_temp": 4.0,
             "proto_kl_weight": 1.0, "proto_dist_weight": 0.0, "proto_gram_weight": 0.0,
         }),
+        # Round 3b (Astra Checkpoint 1 recommendations):
+        # 1) Pure non-target prototype dark knowledge (alpha=0, beta=2, since CE handles target class)
+        ("p2v_2bit_r64_proto_nckd", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+            "proto_mode": "logits", "lam_proto": 1.0, "tau_proto": 0.20, "proto_t_temp": 4.0,
+            "proto_kl_weight": 0.0, "proto_dist_weight": 0.0, "proto_gram_weight": 0.0,
+            "proto_dkd_alpha": 0.0, "proto_dkd_beta": 2.0,
+        }),
+        # 2) Matched unconstrained linear cosine projector at lam_bp=15 (isolates Stiefel matrix_exp!)
+        ("p2v_2bit_r64_unconstrained_l15", {
+            **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "linear_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "soft", "proj_weight_decay": 0.0,
+        }),
+        # 3) Iso-byte 16 B/img 1-bit r=128 at lam_bp=10 & 15 (fair equal-budget 1-bit vs 2-bit r=64!)
+        ("p2v_1bit_r128_vkd_l10", {
+            **base_rel, "r": 128, "quant": "1bit", "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 10.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        ("p2v_1bit_r128_vkd_l15", {
+            **base_rel, "r": 128, "quant": "1bit", "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
+        # 4) Iso-byte 8 B/img 2-bit r=32 at lam_bp=15
+        ("p2v_2bit_r32_l15", {
+            **base_rel, "r": 32, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 5.0,
+            "bussgang_mode": "orth_cos", "lam_bussgang": 15.0, "bussgang_orth_weight": 0.0,
+            "bussgang_orth_param": "matrix_exp", "proj_weight_decay": 0.0,
+        }),
         # Axis 2b-pt-l10: Matched Pointwise-Only ablation at lam_bp=10.0
         ("p2v_2bit_r64_pt_l10", {
             **base_rel, "r": 64, "quant": "2bit_lloyd", "use_pca_rand_orth": True, "lam_rel": 0.0,
