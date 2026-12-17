@@ -353,7 +353,7 @@ def test_norm_uint8_and_vkd_orthogonal_parametrization_and_tung_sp():
         assert proj.orth_penalty().item() == 0.0
         x = F.normalize(torch.randn(16, 32), dim=1).requires_grad_(True)
         t = torch.randn(16, 64)
-        for mode in ("orth_cos", "orth_smooth_l1", "orth_l2_raw", "orth_bce"):
+        for mode in ("orth_cos", "orth_smooth_l1", "orth_l2_raw", "orth_bce", "bn_mse", "bn_logsum", "bn_smooth_l1"):
             x.grad = None
             proj.zero_grad()
             loss = bussgang_1bit_loss(proj, x, t, mode=mode, bce_temp=0.5)

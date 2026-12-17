@@ -591,6 +591,19 @@ def bussgang_1bit_loss(
         scale = math.sqrt(float(r)) / max(float(bce_temp), 1e-6)
         loss = F.binary_cross_entropy_with_logits(z_s * scale, targets)
         return loss + orth_weight * projector.orth_penalty()
+    elif mode in ("bn_mse", "bn_logsum", "bn_smooth_l1"):
+        # Differentiable affine-free batch standardization (SRD AAAI 2024 / VkD CVPR 2024):
+        # Standardizes each coordinate across the mini-batch (dim=0), preserving per-sample
+        # feature magnitudes encoded in 2-bit center_std sketches at zero extra bytes.
+        zs_bn = (z_s - z_s.mean(dim=0, keepdim=True)) / z_s.var(dim=0, unbiased=False, keepdim=True).add(1e-5).sqrt()
+        zt_bn = (t_f - t_f.mean(dim=0, keepdim=True)) / t_f.var(dim=0, unbiased=False, keepdim=True).add(1e-5).sqrt()
+        if mode == "bn_mse":
+            loss = F.mse_loss(zs_bn, zt_bn)
+        elif mode == "bn_smooth_l1":
+            loss = F.smooth_l1_loss(zs_bn, zt_bn)
+        else:
+            loss = torch.log1p((zs_bn - zt_bn).pow(2).sum(dim=1)).mean()
+        return loss + orth_weight * projector.orth_penalty()
     else:
         raise ValueError(f"Unknown bussgang_mode: {mode}")
 
