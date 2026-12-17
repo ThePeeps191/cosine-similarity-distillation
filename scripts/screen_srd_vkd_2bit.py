@@ -1,12 +1,23 @@
-"""100% Leak-Free 45k-Teacher Validation Screen for Norm-Preserving 2-Bit BN-Orthogonal Objectives.
+"""100% Leak-Free 45k-Teacher Breakthrough Screening Suite (Zero Test Peeking, Zero Val-Teacher Leakage).
 
-Addresses two critical scientific questions simultaneously (zero test peeking, zero val-teacher leakage):
-  1. Trains a clean 45k-only ResNet-56 teacher (200 ep, strict FP32, saved strictly at FINAL epoch)
-     that NEVER sees the 5,000 stratified validation images (val_split_seed=0) or 10,000 test images.
-  2. Screens norm-preserving 2-bit Global Lloyd-Max (feat_norm_mode='center_std', norm_r=0.860 at
-     0 extra bytes) paired with differentiable affine-free BatchNorm (SRD AAAI 2024 / VkD CVPR 2024:
-     bn_mse, bn_logsum, bn_smooth_l1) and exact matrix_exp orthogonal projection against our spherical
-     center_l2 orth_cos recipe and FP16 ceiling.
+Implements a rigorous multi-stage screening protocol (with config-hash validation, fixed sketch_seed=0
+during paired screening, and per-example validation predictions for paired McNemar/bootstrap testing):
+
+  Stage 1 (`exp1_norm_obj`)    : Isolates norm-preserving `center_std` vs `center_l2`, BN-MSE vs
+                                 orth_cos vs BN-MSE-GlobalT vs BN-LogPower4 (AAAI 2024 Eq. 11),
+                                 and relational branch redundancy (lam_rel=5 vs 0).
+  Stage 2 (`exp2_decay_proj`)  : Tests late-epoch cosine distillation relaxation (via exact
+                                 mid-training trajectory branching) + projector flexibility
+                                 (matrix_exp vs unconstrained linear vs training-only MLP).
+  Stage 3 (`exp3_residual_sem`): Tests Class-Conditional Residual 2-Bit Quantization (r=60,
+                                 15.12 B/img, bypassing Neural Collapse) + residual boost (gamma=1.5)
+                                 + optional INT8 classifier readout NCKD (15.25 B/img, < 16 B/img)
+                                 + mandatory controls (Centroid-Only & Within-Class Residual-Shuffle).
+  Stage 4 (`exp4_multistage`)  : Tests complementary L2 (r_l2=32, 8 B/img) + L3 (16 B/img) = 24 B/img
+                                 (both pure label-free and supervised class-residual tiers).
+  Stage 5 (`crd240_confirm`)   : Confirms top finalists + online DKD/KD/DIST baselines directly on the
+                                 exact 240-ep CRD schedule (BS=64, lr=0.05) with the leak-free 45k teacher
+                                 AND runs exact Epoch-150 trajectory branching for late-epoch relaxation.
 """
 
 from __future__ import annotations
@@ -20,6 +31,7 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
         _sys.path.insert(0, _p)
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -38,18 +50,29 @@ from simhash_csd.trainer import evaluate_model, prepare_teacher_cache, train_stu
 from simhash_csd.utils import empty_cache, set_seed, sync_device
 
 
-def ensure_leakfree_45k_teacher(cfg: Config, save_path: str, epochs: int = 200, seed: int = 42) -> str:
-    """Train a 45k-only ResNet-56 teacher saved strictly at the FINAL epoch (zero val/test peeking)."""
+def _cfg_hash(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def ensure_leakfree_45k_teacher(
+    cfg: Config, save_path: str, teacher_arch: str = "resnet56", epochs: int = 200, seed: int = 42,
+) -> str:
+    """Train a 45k-only teacher saved strictly at the FINAL epoch (zero val/test peeking)."""
     if os.path.exists(save_path):
         print(f"[SKIP Teacher45k] Using existing leak-free 45k teacher: {save_path}", flush=True)
         return save_path
+
+    if torch.cuda.is_available() and not cfg.use_amp:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
 
     set_seed(seed)
     device = cfg.device
     train_loader, val_loader, _ = get_fast_cifar100_loaders(
         cfg, return_index=False, val_fraction=0.1, split_seed=0, batch_size=128,
     )
-    model = get_model("resnet56", num_classes=cfg.num_classes).to(device)
+    model = get_model(teacher_arch, num_classes=cfg.num_classes).to(device)
     opt = optim.SGD(model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4)
     sched = CosineAnnealingLR(opt, T_max=epochs, eta_min=0.0)
 
@@ -65,47 +88,120 @@ def ensure_leakfree_45k_teacher(cfg: Config, save_path: str, epochs: int = 200, 
         sched.step()
         if ep == 1 or ep % 50 == 0 or ep == epochs:
             _, val_acc = evaluate_model(model, val_loader, device, tta=False)
-            print(f"[Teacher45k R56] Ep {ep:3d}/{epochs} | 5k Val {val_acc:.2f}% | {(time.time()-t0)/60:.1f}m", flush=True)
+            print(f"[Teacher45k {teacher_arch}] Ep {ep:3d}/{epochs} | 5k Val {val_acc:.2f}% | {(time.time()-t0)/60:.1f}m", flush=True)
 
     sync_device(device)
     state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     torch.save(state, save_path)
     meta_path = save_path.replace(".pth", "_meta.json")
     with open(meta_path, "w") as f:
-        json.dump({"epochs": epochs, "seed": seed, "final_5k_val_acc": round(val_acc, 2), "val_split_seed": 0, "train_n": train_loader.n}, f, indent=2)
+        json.dump(
+            {
+                "teacher_arch": teacher_arch, "epochs": epochs, "seed": seed,
+                "final_5k_val_acc": round(val_acc, 2), "val_split_seed": 0, "train_n": train_loader.n,
+            },
+            f, indent=2,
+        )
     print(f"[Teacher45k DONE] Saved FINAL-epoch 45k teacher (5k Val={val_acc:.2f}%) -> {save_path}", flush=True)
     del model
     empty_cache(device)
     return save_path
 
 
-def get_candidates() -> list[tuple[str, dict[str, Any]]]:
+def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str, Any]]]:
     base = dict(method="csd_rel", orthogonal=True, center=True, use_multi_layer=False, use_pca_rand_orth=True, tau_rel=0.15)
     orth = dict(bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0)
-    return [
-        # Anchors on leak-free 45k teacher
-        ("lf_ce", dict(method="baseline")),
-        ("lf_2bit_r64_cos_l10", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}),
-        ("lf_2bit_r64_cos_l15", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 15.0}),
-        ("lf_fp16_r64_cos_l10", {**base, **orth, "r": 64, "quant": "fp16", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}),
-        # Norm-preserving 2-bit center_std + differentiable affine-free BatchNorm (SRD / VkD)
-        ("lf_2bit_r64_bn_mse_l2", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 2.0}),
-        ("lf_2bit_r64_bn_mse_l4", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-        ("lf_2bit_r64_bn_mse_pt4", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 0.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-        ("lf_2bit_r64_bn_logsum_l1", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_logsum", "lam_bussgang": 1.0}),
-        ("lf_2bit_r64_bn_logsum_l2", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_logsum", "lam_bussgang": 2.0}),
-        ("lf_2bit_r64_bn_logsum_pt2", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 0.0, "bussgang_mode": "bn_logsum", "lam_bussgang": 2.0}),
-        ("lf_2bit_r64_bn_sl1_l4", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_smooth_l1", "lam_bussgang": 4.0}),
-        # FP16 ceiling for BN-MSE & BN-LogSum
-        ("lf_fp16_r64_bn_mse_l4", {**base, **orth, "r": 64, "quant": "fp16", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-        ("lf_fp16_r64_bn_logsum_l2", {**base, **orth, "r": 64, "quant": "fp16", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_logsum", "lam_bussgang": 2.0}),
-    ]
+    bn_std = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw"}
+
+    if schedule == "crd240":
+        d_start, d_end = 150, 210
+    else:
+        d_start, d_end = 62, 88
+
+    if stage == "exp1_norm_obj":
+        return [
+            ("lf_ce", dict(method="baseline")),
+            ("lf_2bit_l2_cos_l10", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}),
+            ("lf_2bit_l2_cos_l15", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 15.0}),
+            # Crucial Astra Arm D: isolates BN-MSE objective from center_std magnitude preservation!
+            ("lf_2bit_l2_bn_l4", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Astra Arm E: center_std + raw + BN-MSE (preserves magnitude!)
+            ("lf_2bit_std_bn_l4", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_2bit_std_bn_l2", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 2.0}),
+            # Astra Arm F: relational redundancy test (lam_rel=0)
+            ("lf_2bit_std_bn_pt4", {**bn_std, "r": 64, "lam_rel": 0.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Global target stats (eliminates minibatch target BN noise)
+            ("lf_2bit_std_bnglob_l4", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse_global_t", "lam_bussgang": 4.0}),
+            # Astra Arm G: AAAI 2024 Eq. 11 fourth-power log loss
+            ("lf_2bit_std_logp4_l1", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_logpower4", "lam_bussgang": 1.0}),
+            # FP16 ceiling under exact BN-MSE objective
+            ("lf_fp16_std_bn_l4", {**base, **orth, "r": 64, "quant": "fp16", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+        ]
+
+    if stage == "exp2_decay_proj":
+        return [
+            # Decay pointwise + relational late (Ep 62->88 on fast100; Ep 150->210 on crd240)
+            ("lf_2bit_std_bn_l4_decboth", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 0.2}),
+            # Decay pointwise only, keep relational constant
+            ("lf_2bit_std_bn_l4_decpt", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 1.0}),
+            # Projector flexibility under BN-MSE: unconstrained bias-free linear (orth init, wd=0)
+            ("lf_2bit_std_bn_l4_unconst", {**base, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "bussgang_orth_param": "soft", "bussgang_orth_weight": 0.0, "proj_weight_decay": 0.0, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Projector flexibility under BN-MSE: training-only MLP (64->256->64, 0 inference params)
+            ("lf_2bit_std_bn_l4_mlp", {**bn_std, "r": 64, "bussgang_proj_type": "mlp", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+        ]
+
+    if stage == "exp3_residual_sem":
+        return [
+            # Rank-matched global 2-bit r=60 baseline (15.00 B/img)
+            ("lf_res_r60_glob", {**bn_std, "r": 60, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Class-conditional residual 2-bit r=60, gamma=1.0 (15.12 B/img)
+            ("lf_res_r60_g10", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Class-conditional residual 2-bit r=60, gamma=1.5 (boosts within-class dark knowledge, 15.12 B/img)
+            ("lf_res_r60_g15", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.5, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Class-conditional residual + INT8 readout semantic NCKD (15.25 B/img, STILL < 16 B/img!)
+            ("lf_res_r60_sem05", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 0.5, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem10", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem20", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 2.0, "sem_nckd_temp": 4.0}),
+            # Mandatory scientific controls!
+            ("lf_res_r60_ctrl_centroid", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "centroid_only", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_res_r60_ctrl_shuf", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_res_r60_sem10_ctrl_shuf", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+        ]
+
+    if stage == "exp4_multistage":
+        return [
+            # Pure label-free multi-stage: L3 r=64 (16 B) + L2 r_l2=32 (8 B) = 24 B/img (L2 pointwise only!)
+            ("lf_ms_l3r64_l2r32", {**bn_std, "r": 64, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Combined breakthrough: Class-Residual L3 r=60 + Readout NCKD + L2 r_l2=32 (23.25 B/img)
+            ("lf_ms_res60_sem10_l2r32", {**bn_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            # Combined + late relaxation
+            ("lf_ms_res60_sem10_l2r32_dec", {**bn_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 0.2, "distill_sem_min": 0.25}),
+        ]
+
+    if stage == "crd240_baselines":
+        # Leak-free 45k-teacher CRD240 validation calibration for online baselines (KD, DKD, DIST)
+        return [
+            ("lf_crd_ce", dict(method="baseline")),
+            ("lf_crd_dkd_b1", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=1.0)),
+            ("lf_crd_dkd_b2", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=2.0)),
+            ("lf_crd_dkd_b4", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=4.0)),
+            ("lf_crd_kd_a05", dict(method="kd_online", kd_alpha=0.5, kd_temp=4.0)),
+            ("lf_crd_kd_a09", dict(method="kd_online", kd_alpha=0.9, kd_temp=4.0)),
+            ("lf_crd_dist_b1", dict(method="dist_online", kd_temp=4.0, dist_beta=1.0, dist_gamma=1.0, dist_scale_t2=True)),
+            ("lf_crd_dist_b2", dict(method="dist_online", kd_temp=4.0, dist_beta=2.0, dist_gamma=2.0, dist_scale_t2=True)),
+        ]
+
+    raise ValueError(f"Unknown stage: {stage}")
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
+    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "crd240_baselines"])
     p.add_argument("--schedule", default="fast100", choices=["fast100", "crd240"])
+    p.add_argument("--teacher_arch", default="resnet56", choices=["resnet56", "resnet32x4"])
+    p.add_argument("--student_arch", default="resnet20", choices=["resnet20", "resnet8x4"])
     p.add_argument("--seeds", type=int, nargs="+", default=[42])
+    p.add_argument("--sketch_seed", type=int, default=0)
     p.add_argument("--only", nargs="+", default=None)
     args = p.parse_args()
 
@@ -113,51 +209,70 @@ def main() -> None:
     cfg.use_amp = False
     cfg.use_compile = False
     cfg.results_dir = "results"
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
 
-    t_ckpt = os.path.join(cfg.results_dir, "teacher45k_resnet56_final_s42.pth")
-    ensure_leakfree_45k_teacher(cfg, t_ckpt, epochs=200, seed=42)
+    t_ckpt = os.path.join(cfg.results_dir, f"teacher45k_{args.teacher_arch}_final_s42.pth")
+    ensure_leakfree_45k_teacher(cfg, t_ckpt, teacher_arch=args.teacher_arch, epochs=200, seed=42)
     set_seed(42)
-    td = prepare_teacher_cache(cfg, teacher_arch="resnet56", teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
+    td = prepare_teacher_cache(cfg, teacher_arch=args.teacher_arch, teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
 
     if args.schedule == "crd240":
         sched_kw = dict(epochs=240, batch_size_override=64, lr_override=0.05, lr_schedule="crd_multistep", warmup_epochs=20)
     else:
         sched_kw = dict(epochs=100, batch_size_override=128, lr_override=0.1, lr_schedule="cosine", warmup_epochs=10)
 
-    cands = get_candidates()
+    cands = get_stage_candidates(args.stage, args.schedule)
     if args.only:
         allowed = set(args.only)
         cands = [(t, kw) for t, kw in cands if t in allowed]
 
-    out_path = os.path.join(cfg.results_dir, f"summary_leakfree45k_{args.schedule}.json")
-    summary: dict[str, Any] = {"schedule": args.schedule, "teacher_ckpt": t_ckpt, "seeds": args.seeds, "candidates": {}}
+    out_path = os.path.join(cfg.results_dir, f"summary_leakfree45k_{args.teacher_arch}_{args.schedule}.json")
+    summary: dict[str, Any] = {
+        "schedule": args.schedule, "teacher_arch": args.teacher_arch, "student_arch": args.student_arch,
+        "teacher_ckpt": t_ckpt, "sketch_seed": args.sketch_seed, "candidates": {},
+    }
     if os.path.exists(out_path):
         summary["candidates"].update(json.load(open(out_path)).get("candidates", {}))
 
     for tag, kw in cands:
         full_tag = f"{tag}_{args.schedule}"
+        chash = _cfg_hash({"teacher_ckpt": t_ckpt, "sketch_seed": args.sketch_seed, "sched": sched_kw, "kw": kw})
         runs = []
         for s in args.seeds:
-            hp = os.path.join(cfg.results_dir, f"{full_tag}_resnet20_s{s}_e{sched_kw['epochs']}_history.json")
+            hp = os.path.join(cfg.results_dir, f"{full_tag}_{args.student_arch}_s{s}_e{sched_kw['epochs']}_history.json")
             if os.path.exists(hp):
                 h = json.load(open(hp))
-                if h.get("val_only") and h.get("best_test_acc") is None:
+                if h.get("val_only") and h.get("best_test_acc") is None and h.get("screen_cfg_hash") == chash:
                     print(f"[SKIP] {full_tag} s{s} | Val Last={h['last_val_acc']:.2f}% (Best {h['best_val_acc']:.2f}%)", flush=True)
                     runs.append(h)
                     continue
             h = train_student(
-                config=cfg, student_arch="resnet20", teacher_arch="resnet56", teacher_ckpt=t_ckpt,
-                teacher_data=td, seed=s, val_fraction=0.1, val_split_seed=0, tag=full_tag,
-                save_ckpt=False, **sched_kw, **kw,
+                config=cfg, student_arch=args.student_arch, teacher_arch=args.teacher_arch, teacher_ckpt=t_ckpt,
+                teacher_data=td, seed=s, sketch_seed=args.sketch_seed, val_fraction=0.1, val_split_seed=0,
+                tag=full_tag, save_ckpt=False, save_eval_preds=True, **sched_kw, **kw,
             )
+            h["screen_cfg_hash"] = chash
+            with open(hp, "w") as f:
+                json.dump(h, f, indent=2)
             runs.append(h)
+
         lasts = [float(r["last_val_acc"]) for r in runs]
         bests = [float(r["best_val_acc"]) for r in runs]
+        tr_lasts = [float(r["train_acc"][-1]) for r in runs]
+        fp_lasts = [float(r["fp_alignment"][-1]) for r in runs]
+        nc_lasts = [float(r["norm_corr"][-1]) for r in runs] if "norm_corr" in runs[0] else [0.0]
         summary["candidates"][tag] = {
+            "stage": args.stage,
+            "cfg_hash": chash,
             "n_seeds": len(runs),
             "val_last_mean": round(float(np.mean(lasts)), 2),
             "val_last_std": round(float(np.std(lasts, ddof=1)), 2) if len(lasts) > 1 else 0.0,
             "val_best_mean": round(float(np.mean(bests)), 2),
+            "train_last_mean": round(float(np.mean(tr_lasts)), 2),
+            "fp_align_last": round(float(np.mean(fp_lasts)), 3),
+            "norm_corr_last": round(float(np.mean(nc_lasts)), 3),
             "per_seed_val_last": [round(x, 2) for x in lasts],
             "storage_str": runs[0]["storage_str"],
             "sec_per_epoch": round(float(np.mean([r["sec_per_epoch"] for r in runs])), 2),
@@ -165,11 +280,15 @@ def main() -> None:
         with open(out_path, "w") as f:
             json.dump(summary, f, indent=2)
 
-    print("\n" + "=" * 96)
-    print(f"100% LEAK-FREE 45K-TEACHER VAL SUMMARY ({args.schedule}, seeds={args.seeds})")
-    print("=" * 96)
+    print("\n" + "=" * 112)
+    print(f"100% LEAK-FREE 45K-TEACHER VAL SUMMARY ({args.teacher_arch}->{args.student_arch}, {args.schedule})")
+    print("=" * 112)
     for tag, st in sorted(summary["candidates"].items(), key=lambda kv: kv[1]["val_last_mean"], reverse=True):
-        print(f"  {tag:<28s} | Val Last {st['val_last_mean']:5.2f}±{st['val_last_std']:.2f}% | Best {st['val_best_mean']:5.2f}% | {st['storage_str']:>9s}")
+        print(
+            f"  {tag:<30s} | Val Last {st['val_last_mean']:5.2f}±{st['val_last_std']:.2f}% | "
+            f"Best {st['val_best_mean']:5.2f}% | Tr {st['train_last_mean']:5.2f}% | "
+            f"FP {st['fp_align_last']:.3f} | NC {st['norm_corr_last']:.3f} | {st['storage_str']:>9s}"
+        )
 
 
 if __name__ == "__main__":

@@ -486,5 +486,149 @@ def test_standalone_reference_implementation_matches_core():
         assert torch.isfinite(loss) and feats_s.grad is not None
 
 
+def test_class_residual_readout_bn_modes_and_zero_leakage():
+    """Verify class-conditional residual coding, INT8 readout, BN modes, MLP projector, and zero val leakage."""
+    from simhash_csd.core import (
+        BussgangProjector,
+        MLPProjector,
+        build_csd_artifacts,
+        bussgang_1bit_loss,
+        nckd_loss_fn,
+        reconstruct_l3_sketches,
+    )
+
+    torch.manual_seed(101)
+    N, K, C = 200, 10, 64
+    labels = torch.arange(N, dtype=torch.long) % K
+    class_centers = torch.randn(K, C) * 2.0
+    f_l3 = class_centers[labels] + 0.4 * torch.randn(N, C)
+    W_T = torch.randn(K, C)
+    b_T = torch.randn(K)
+    logits = f_l3 @ W_T.T + b_T
+    td1 = {
+        "l2": torch.randn(N, 32),
+        "l3": f_l3,
+        "logits": logits,
+        "labels": labels,
+        "classifier_weight": W_T,
+    }
+    td2 = {k: v.clone() for k, v in td1.items()}
+    td2["l2"][160:] += 75.0
+    td2["l3"][160:] -= 75.0
+    td2["logits"][160:] += 150.0
+    tr_idx = torch.arange(160, dtype=torch.long)
+
+    a1 = build_csd_artifacts(
+        td1, num_classes=K, r=60, r_l2=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        save_classifier_readout=True, seed=42, train_indices=tr_idx,
+    )
+    a2 = build_csd_artifacts(
+        td2, num_classes=K, r=60, r_l2=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        save_classifier_readout=True, seed=42, train_indices=tr_idx,
+    )
+    fp1, z1 = reconstruct_l3_sketches(a1["sample_jl_artifacts"], labels=labels, train_indices=tr_idx)
+    fp2, z2 = reconstruct_l3_sketches(a2["sample_jl_artifacts"], labels=labels, train_indices=tr_idx)
+    assert z1 is not None and z2 is not None
+    assert torch.equal(fp1[tr_idx], fp2[tr_idx]), "Class-residual sketches leaked validation rows!"
+    assert torch.equal(z1[tr_idx], z2[tr_idx]), "Classifier readout logits leaked validation rows!"
+
+    # Controls: centroid_only has zero within-class variance; shuffle_residual preserves norms/centroids
+    fp_c, _ = reconstruct_l3_sketches(a1["sample_jl_artifacts"], labels=labels, residual_control="centroid_only")
+    fp_s, _ = reconstruct_l3_sketches(a1["sample_jl_artifacts"], labels=labels, residual_control="shuffle_residual", train_indices=tr_idx)
+    c0_rows = tr_idx[labels[tr_idx] == 0]
+    assert fp_c[c0_rows].std(dim=0).max().item() < 1e-6
+    assert fp_s[c0_rows].std(dim=0).mean().item() > 1e-3
+
+    # NCKD loss gradient & BN modes + MLP projector
+    s_logits = torch.randn(16, K, requires_grad=True)
+    l_nckd = nckd_loss_fn(s_logits, z1[:16], labels[:16], T=4.0)
+    l_nckd.backward()
+    assert torch.isfinite(l_nckd) and s_logits.grad is not None
+
+    t_stats = (fp1[tr_idx].mean(0, keepdim=True), fp1[tr_idx].var(0, unbiased=False, keepdim=True).add(1e-5).sqrt())
+    for proj in (BussgangProjector(64, 60, orth_param="matrix_exp"), MLPProjector(64, 60, hidden_dim=128)):
+        for mode in ("bn_mse", "bn_mse_global_t", "bn_logpower4", "bn_logsum"):
+            x = torch.randn(16, 64, requires_grad=True)
+            loss = bussgang_1bit_loss(proj, x, fp1[:16], mode=mode, orth_weight=0.0, target_stats=t_stats)
+            loss.backward()
+            assert torch.isfinite(loss) and x.grad is not None
+
+
+def test_trainer_resume_branching_and_distill_decay(tmp_path, monkeypatch):
+    """Verify exact mid-training resume checkpointing and distillation relaxation run cleanly."""
+    import simhash_csd.trainer as tr
+    from simhash_csd.config import Config
+
+    class DummyIndexedLoader:
+        def __init__(self, n: int, return_index: bool):
+            self.n = n
+            self.return_index = return_index
+            self.original_indices = torch.arange(n, dtype=torch.long)
+            self.labels = torch.arange(n, dtype=torch.long) % 10
+
+        def __len__(self):
+            return 1
+
+        def __iter__(self):
+            g = torch.Generator().manual_seed(0)
+            x = torch.randn(8, 3, 32, 32, generator=g)
+            y = torch.arange(8, dtype=torch.long) % 10
+            if self.return_index:
+                yield x, y, torch.arange(8, dtype=torch.long)
+            else:
+                yield x, y
+
+    def fake_loaders(config, return_index=False, val_fraction=0.0, split_seed=0, batch_size=None):
+        return DummyIndexedLoader(8, return_index), DummyIndexedLoader(8, False), DummyIndexedLoader(8, False)
+
+    monkeypatch.setattr(tr, "get_fast_cifar100_loaders", fake_loaders)
+    cfg = Config()
+    cfg.device = torch.device("cpu")
+    cfg.use_amp = False
+    cfg.use_compile = False
+    cfg.num_classes = 10
+    cfg.results_dir = str(tmp_path)
+
+    torch.manual_seed(5)
+    td = {
+        "l2": torch.randn(16, 32),
+        "l3": torch.randn(16, 64),
+        "logits": torch.randn(16, 10),
+        "labels": torch.arange(16, dtype=torch.long) % 10,
+        "classifier_weight": torch.randn(10, 64),
+    }
+    resume_p = str(tmp_path / "ep1_branch.pt")
+    h1 = tr.train_student(
+        cfg, method="csd_rel", student_arch="resnet20", teacher_data=td,
+        epochs=2, seed=42, sketch_seed=0, r=60, r_l2=16, quant="2bit_lloyd",
+        use_pca_rand_orth=True, use_multi_layer=True, bussgang_multi_layer=True,
+        l2_rel_weight=0.0, l2_weight=0.25, feat_norm_mode="center_std", student_bg_norm="raw",
+        residual_mode="class_residual", lam_sem_nckd=0.5,
+        bussgang_mode="bn_mse", bussgang_orth_param="matrix_exp", bussgang_orth_weight=0.0,
+        proj_weight_decay=0.0, lam_rel=2.0, lam_bussgang=4.0,
+        val_fraction=0.1, val_split_seed=0, save_ckpt=False, save_eval_preds=True,
+        save_resume_at_epoch=1, save_resume_path=resume_p, tag="branch_base",
+    )
+    assert os.path.exists(resume_p)
+    assert len(h1["ce_loss"]) == 2 and len(h1["sem_loss"]) == 2 and len(h1["last_eval_preds"]) == 8
+
+    h2 = tr.train_student(
+        cfg, method="csd_rel", student_arch="resnet20", teacher_data=td,
+        epochs=2, seed=42, sketch_seed=0, r=60, r_l2=16, quant="2bit_lloyd",
+        use_pca_rand_orth=True, use_multi_layer=True, bussgang_multi_layer=True,
+        l2_rel_weight=0.0, l2_weight=0.25, feat_norm_mode="center_std", student_bg_norm="raw",
+        residual_mode="class_residual", lam_sem_nckd=0.5,
+        bussgang_mode="bn_mse", bussgang_orth_param="matrix_exp", bussgang_orth_weight=0.0,
+        proj_weight_decay=0.0, lam_rel=2.0, lam_bussgang=4.0,
+        distill_decay_start=1, distill_decay_end=2, distill_pt_min=0.125, distill_rel_min=0.2,
+        val_fraction=0.1, val_split_seed=0, save_ckpt=False,
+        resume_from_path=resume_p, tag="branch_decay",
+    )
+    assert len(h2["val_acc"]) == 2 and h2["val_only"] is True
+
+
+
 
 

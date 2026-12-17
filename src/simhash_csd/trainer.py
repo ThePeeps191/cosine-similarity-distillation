@@ -43,6 +43,7 @@ from simhash_csd.config import Config
 from simhash_csd.core import (
     BussgangProjector,
     CRDLoss,
+    MLPProjector,
     ProjectorHead,
     ResidualRelHead,
     SimHashRelationalQueue,
@@ -62,6 +63,8 @@ from simhash_csd.core import (
     dkd_loss_fn,
     extract_teacher_features,
     make_random_matrix,
+    nckd_loss_fn,
+    reconstruct_l3_sketches,
     rkd_loss_fn,
     simhash_prototype_dist_loss,
     tung_sp_loss_fn,
@@ -305,7 +308,9 @@ def train_student(
     teacher_data: dict[str, torch.Tensor] | None = None,
     epochs: int = 200,
     seed: int = 42,
+    sketch_seed: int | None = None,
     r: int = 32,
+    r_l2: int | None = None,
     quant: str = "int8",
     orthogonal: bool = True,
     top_m: int = 12,
@@ -335,7 +340,7 @@ def train_student(
     denoise_knn: int = 0,
     denoise_tau: float = 0.10,
     use_rel_head: bool = False,
-    bussgang_mode: str = "none",  # "none", "orth_cos", "orth_mse", "orth_smooth_l1", "orth_l2_raw", "linear_mse", "linear_cos", "orth_bce"
+    bussgang_mode: str = "none",  # "none", "orth_cos", "orth_mse", "orth_smooth_l1", "orth_l2_raw", "linear_mse", "linear_cos", "orth_bce", "bn_mse", "bn_mse_global_t", "bn_logsum", "bn_logpower4", "bn_smooth_l1"
     lam_bussgang: float = 0.0,
     bussgang_orth_weight: float = 1.0,
     bussgang_unnorm: bool = False,
@@ -344,6 +349,7 @@ def train_student(
     bussgang_multi_layer: bool = False,
     bussgang_exact_orth: bool = False,
     bussgang_orth_param: str = "soft",  # "soft", "newton_schulz", "cayley", "matrix_exp"
+    bussgang_proj_type: str = "linear",  # "linear", "mlp"
     bussgang_use_bias: bool = False,
     bussgang_bce_temp: float = 1.0,
     proj_weight_decay: float | None = None,
@@ -353,9 +359,20 @@ def train_student(
     save_norm_uint8: bool = False,
     whiten_beta: float = 0.0,
     class_mean_control: bool = False,
+    residual_mode: str = "none",        # "none", "class_residual"
+    residual_boost: float = 1.0,
+    residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
+    lam_sem_nckd: float = 0.0,
+    sem_nckd_temp: float = 4.0,
+    distill_decay_start: int = 0,
+    distill_decay_end: int = 0,
+    distill_pt_min: float = 1.0,
+    distill_rel_min: float = 1.0,
+    distill_sem_min: float = 1.0,
     tung_sp_gamma: float = 3000.0,
     gram_weight: float = 0.5,
     l2_weight: float = 0.2,
+    l2_rel_weight: float | None = None,
     tau_rel: float = 0.15,
     tau_anchor: float = 0.10,
     kd_alpha: float = 0.9,
@@ -377,6 +394,10 @@ def train_student(
     tag: str | None = None,
     save_ckpt: bool = True,
     save_last_ckpt: bool = False,
+    save_resume_at_epoch: int = 0,
+    save_resume_path: str | None = None,
+    resume_from_path: str | None = None,
+    save_eval_preds: bool = False,
 ) -> dict[str, Any]:
     """Train a student model under any baseline or offline/online distillation method.
 
@@ -461,8 +482,8 @@ def train_student(
     proj_l3: nn.Module | None = None
     proj_l2: nn.Module | None = None
     rel_head_l3: nn.Module | None = None
-    bussgang_proj_l3: BussgangProjector | None = None
-    bussgang_proj_l2: BussgangProjector | None = None
+    bussgang_proj_l3: nn.Module | None = None
+    bussgang_proj_l2: nn.Module | None = None
     bussgang_alpha_l3: float | None = None
     bussgang_alpha_l2: float | None = None
     R3_shared: torch.Tensor | None = None
@@ -470,11 +491,16 @@ def train_student(
     fp_l3_table: torch.Tensor | None = None
     fp_l2_table: torch.Tensor | None = None
     norm_l3_table: torch.Tensor | None = None
+    readout_logits_table: torch.Tensor | None = None
+    t_l3_global_stats: tuple[torch.Tensor, torch.Tensor] | None = None
+    t_l2_global_stats: tuple[torch.Tensor, torch.Tensor] | None = None
     class_gram_T: torch.Tensor | None = None
     anchor_profile_table: torch.Tensor | None = None
     offline_logits_table: torch.Tensor | None = None
     is_1bit = (quant == "1bit")
     rel_is_1bit = is_1bit
+    eff_sketch_seed = seed if sketch_seed is None else int(sketch_seed)
+    eff_l2_rel_weight = l2_weight if l2_rel_weight is None else float(l2_rel_weight)
 
     offline_methods = {
         "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
@@ -534,7 +560,7 @@ def train_student(
             tr_idx_fit = train_loader.original_indices if val_fraction > 0.0 else None
             artifacts = build_csd_artifacts(
                 teacher_data, num_classes=config.num_classes,
-                r=r, quant=quant, orthogonal=orthogonal, seed=seed,
+                r=r, r_l2=r_l2, quant=quant, orthogonal=orthogonal, seed=eff_sketch_seed,
                 top_m=top_m, center=center, use_itq=use_itq,
                 use_pca_rand_orth=use_pca_rand_orth,
                 train_indices=tr_idx_fit,
@@ -542,6 +568,8 @@ def train_student(
                 feat_norm_mode=feat_norm_mode,
                 save_norm_uint8=save_norm_uint8,
                 class_mean_control=class_mean_control,
+                residual_mode=residual_mode,
+                save_classifier_readout=(lam_sem_nckd > 0.0),
             )
 
             if method == "offline_class_kd":
@@ -579,7 +607,17 @@ def train_student(
 
             elif method == "csd_rel":
                 sja = artifacts["sample_jl_artifacts"]
-                fp_l3_table = dequantize_fingerprints(sja["l3"], device=device)
+                fp_l3_table, readout_logits_table = reconstruct_l3_sketches(
+                    sja,
+                    labels=teacher_data["labels"],
+                    device=device,
+                    residual_boost=residual_boost,
+                    residual_control=residual_control,
+                    shuffle_seed=eff_sketch_seed,
+                    train_indices=tr_idx_fit,
+                )
+                if residual_mode == "class_residual":
+                    rel_is_1bit = False
                 if "norm_l3" in sja:
                     norm_l3_table = dequantize_norms_uint8(sja["norm_l3"], device=device)
                 if lsh_batch_bits > 0 and is_1bit:
@@ -587,16 +625,36 @@ def train_student(
                 if use_multi_layer:
                     fp_l2_table = dequantize_fingerprints(sja["l2"], device=device)
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_multi"]
+                elif residual_mode == "class_residual" and residual_control == "centroid_only":
+                    storage_bytes = artifacts["storage_bytes"]["csd_rel_l3_centroids_only"]
+                    if "classifier_readout" in sja:
+                        storage_bytes += compute_pack_bytes(sja["classifier_readout"])
                 else:
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_l3"]
+                # Global per-coordinate target statistics fit strictly on training rows (0 extra disk bytes)
+                fit_rows_dev = train_loader.original_indices.to(device=device, dtype=torch.long)
+                t3_fit = fp_l3_table[fit_rows_dev]
+                t_l3_global_stats = (
+                    t3_fit.mean(dim=0, keepdim=True),
+                    t3_fit.var(dim=0, unbiased=False, keepdim=True).add(1e-5).sqrt(),
+                )
+                if fp_l2_table is not None:
+                    t2_fit = fp_l2_table[fit_rows_dev]
+                    t_l2_global_stats = (
+                        t2_fit.mean(dim=0, keepdim=True),
+                        t2_fit.var(dim=0, unbiased=False, keepdim=True).add(1e-5).sqrt(),
+                    )
                 if use_rel_head:
                     rel_head_l3 = ResidualRelHead(s_l3_dim).to(device)
                     extra_modules.append(rel_head_l3)
                 if bussgang_mode != "none" and lam_bussgang > 0.0:
-                    bussgang_proj_l3 = BussgangProjector(
-                        s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth,
-                        orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
-                    ).to(device)
+                    if bussgang_proj_type == "mlp":
+                        bussgang_proj_l3 = MLPProjector(s_l3_dim, fp_l3_table.shape[1]).to(device)
+                    else:
+                        bussgang_proj_l3 = BussgangProjector(
+                            s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth,
+                            orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+                        ).to(device)
                     extra_modules.append(bussgang_proj_l3)
                     if bussgang_alpha_override is not None:
                         bussgang_alpha_l3 = float(bussgang_alpha_override)
@@ -605,10 +663,13 @@ def train_student(
                     elif not is_1bit:
                         bussgang_alpha_l3 = 1.0
                     if bussgang_multi_layer and use_multi_layer and fp_l2_table is not None:
-                        bussgang_proj_l2 = BussgangProjector(
-                            s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth,
-                            orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
-                        ).to(device)
+                        if bussgang_proj_type == "mlp":
+                            bussgang_proj_l2 = MLPProjector(s_l2_dim, fp_l2_table.shape[1]).to(device)
+                        else:
+                            bussgang_proj_l2 = BussgangProjector(
+                                s_l2_dim, fp_l2_table.shape[1], exact_orth=bussgang_exact_orth,
+                                orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+                            ).to(device)
                         extra_modules.append(bussgang_proj_l2)
                         if bussgang_alpha_override is not None:
                             bussgang_alpha_l2 = float(bussgang_alpha_override)
@@ -728,33 +789,73 @@ def train_student(
     history: dict[str, Any] = {
         "method": method, "tag": tag or method,
         "student_arch": student_arch, "teacher_arch": teacher_arch,
-        "seed": seed, "epochs": epochs, "r": r, "quant": quant,
+        "seed": seed, "sketch_seed": eff_sketch_seed, "epochs": epochs, "r": r, "quant": quant,
         "storage_bytes": storage_bytes, "storage_str": format_bytes(storage_bytes),
         "teacher_forwards_train": teacher_forwards_train,
         "student_params": count_parameters(raw_student),
         "train_loss": [], "train_acc": [], "val_acc": [], "fp_alignment": [],
+        "ce_loss": [], "rel_loss": [], "pt_loss": [], "sem_loss": [], "norm_corr": [],
     }
     best_acc = 0.0
     best_state = None
+    start_epoch = 1
+
+    # Optional mid-training checkpoint resume (enables exact trajectory branching e.g. at Ep 150)
+    if resume_from_path is not None and os.path.exists(resume_from_path):
+        ckpt = torch.load(resume_from_path, map_location="cpu", weights_only=False)
+        raw_student.load_state_dict(ckpt["student"])
+        for m, sd in zip(extra_modules, ckpt["extra_modules"]):
+            m.load_state_dict(sd)
+        optimizer.load_state_dict(ckpt["optimizer"])
+        scheduler.load_state_dict(ckpt["scheduler"])
+        ema_mean_l3.copy_(ckpt["ema_mean_l3"].to(device))
+        ema_mean_l2.copy_(ckpt["ema_mean_l2"].to(device))
+        ema_initialized = bool(ckpt["ema_initialized"])
+        best_acc = float(ckpt["best_acc"])
+        best_state = ckpt["best_state"]
+        start_epoch = int(ckpt["epoch"]) + 1
+        for k_h in ("train_loss", "train_acc", "val_acc", "fp_alignment", "ce_loss", "rel_loss", "pt_loss", "sem_loss", "norm_corr"):
+            if k_h in ckpt.get("history", {}):
+                history[k_h] = list(ckpt["history"][k_h])
+        if "cpu_rng" in ckpt:
+            torch.set_rng_state(ckpt["cpu_rng"])
+        if device.type == "mps" and "mps_rng" in ckpt and ckpt["mps_rng"] is not None:
+            torch.mps.set_rng_state(ckpt["mps_rng"])
+        elif device.type == "cuda" and "cuda_rng" in ckpt and ckpt["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(ckpt["cuda_rng"])
 
     sync_device(device)
     t_start = time.time()
     epoch_times: list[float] = []
 
-    for epoch in range(1, epochs + 1):
+    for epoch in range(start_epoch, epochs + 1):
         sync_device(device)
         t_ep = time.time()
         student.train()
         for m in extra_modules:
             m.train()
 
-        # Linear warmup for distillation losses
+        # Linear warmup + optional late-epoch cosine distillation relaxation
         if warmup_epochs > 0 and epoch <= warmup_epochs:
             warm_scale = epoch / float(warmup_epochs)
         else:
             warm_scale = 1.0
+        if distill_decay_end > distill_decay_start > 0 and epoch >= distill_decay_start:
+            prog = min(max((epoch - distill_decay_start) / float(distill_decay_end - distill_decay_start), 0.0), 1.0)
+            dec = 0.5 * (1.0 + math.cos(math.pi * prog))
+        else:
+            dec = 1.0
+        pt_scale = warm_scale * (distill_pt_min + (1.0 - distill_pt_min) * dec)
+        rel_scale = warm_scale * (distill_rel_min + (1.0 - distill_rel_min) * dec)
+        sem_scale = warm_scale * (distill_sem_min + (1.0 - distill_sem_min) * dec)
 
         r_loss_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_ce_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_rel_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_pt_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_sem_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_fp_t = torch.zeros((), device=device, dtype=torch.float32)
+        r_ncorr_t = torch.zeros((), device=device, dtype=torch.float32)
         correct_t = torch.zeros((), device=device, dtype=torch.long)
         r_fp_sim, total = 0.0, 0
 
@@ -1040,30 +1141,34 @@ def train_student(
                 else:
                     s3_norm = F.normalize(f_l3_f, p=2, dim=1)
                 s3_rel = rel_head_l3(s3_norm) if rel_head_l3 is not None else s3_norm
+                t3_batch = fp_l3_table[idx]
                 loss = ce
-                if lam_rel > 0.0:
+                bs_cur = x.size(0)
+                r_ce_t += ce.detach() * bs_cur
+                if lam_rel > 0.0 and rel_scale > 0.0:
                     sq, tq = rel_queue_l3.get() if (rel_queue_l3 is not None and epoch > 5) else (None, None)
                     l_rel = csd_jl_relational_loss(
-                        s3_rel, fp_l3_table[idx], is_1bit=rel_is_1bit, tau=tau_rel,
+                        s3_rel, t3_batch, is_1bit=rel_is_1bit, tau=tau_rel,
                         kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
                         corr_weight=rel_corr_weight, snr_weight=rel_snr_weight,
                         s_queue=sq, t_queue=tq,
                     )
                     if rel_queue_l3 is not None:
-                        rel_queue_l3.enqueue(s3_rel, fp_l3_table[idx])
-                    if use_multi_layer and f_l2_f is not None and fp_l2_table is not None:
+                        rel_queue_l3.enqueue(s3_rel, t3_batch)
+                    if use_multi_layer and eff_l2_rel_weight > 0.0 and f_l2_f is not None and fp_l2_table is not None:
                         if feat_norm_mode == "layer_norm":
                             s2_norm = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
                         else:
                             s2_norm = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
                         l_rel2 = csd_jl_relational_loss(
-                            s2_norm, fp_l2_table[idx], is_1bit=rel_is_1bit, tau=tau_rel,
+                            s2_norm, fp_l2_table[idx], is_1bit=is_1bit, tau=tau_rel,
                             kl_weight=rel_kl_weight, mse_weight=rel_mse_weight,
                         )
-                        l_rel = l_rel + l2_weight * l_rel2
-                    loss = loss + (warm_scale * lam_rel) * l_rel
+                        l_rel = l_rel + eff_l2_rel_weight * l_rel2
+                    loss = loss + (rel_scale * lam_rel) * l_rel
+                    r_rel_t += l_rel.detach() * bs_cur
 
-                if bussgang_proj_l3 is not None and lam_bussgang > 0.0:
+                if bussgang_proj_l3 is not None and lam_bussgang > 0.0 and pt_scale > 0.0:
                     if student_bg_norm == "center_unnorm":
                         d3 = (f_l3_f - ema_mean_l3) if center else f_l3_f
                         s_rms = d3.norm(p=2, dim=1).pow(2).mean().sqrt().detach().clamp(min=1e-6)
@@ -1078,25 +1183,49 @@ def train_student(
                         s_bg = s3_norm
                     batch_norms = norm_l3_table[idx] if norm_l3_table is not None else None
                     l_bg = bussgang_1bit_loss(
-                        bussgang_proj_l3, s_bg, fp_l3_table[idx],
+                        bussgang_proj_l3, s_bg, t3_batch,
                         mode=bussgang_mode, orth_weight=bussgang_orth_weight,
                         bussgang_alpha=bussgang_alpha_l3,
                         bce_temp=bussgang_bce_temp,
                         target_norms=batch_norms,
+                        target_stats=t_l3_global_stats,
                     )
+                    # Lightweight zero-sync alignment & norm-correlation diagnostics
+                    with torch.no_grad():
+                        z_s_diag = bussgang_proj_l3(s_bg.detach())
+                        r_fp_t += F.cosine_similarity(z_s_diag, t3_batch, dim=1, eps=1e-8).mean() * bs_cur
+                        sn = (f_l3_f.detach() - ema_mean_l3).norm(p=2, dim=1)
+                        tn = t3_batch.norm(p=2, dim=1)
+                        sn_c = sn - sn.mean()
+                        tn_c = tn - tn.mean()
+                        denom = (sn_c.norm() * tn_c.norm()).clamp(min=1e-8)
+                        r_ncorr_t += ((sn_c * tn_c).sum() / denom) * bs_cur
                     if bussgang_proj_l2 is not None and f_l2_f is not None and fp_l2_table is not None:
-                        if feat_norm_mode == "layer_norm":
-                            s2_norm_bg = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
+                        if student_bg_norm == "raw":
+                            s2_bg = f_l2_f
+                        elif student_bg_norm == "layer_norm" or feat_norm_mode == "layer_norm":
+                            s2_bg = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
+                        elif student_bg_norm == "center_unnorm":
+                            d2 = (f_l2_f - ema_mean_l2) if center else f_l2_f
+                            s2_rms = d2.norm(p=2, dim=1).pow(2).mean().sqrt().detach().clamp(min=1e-6)
+                            s2_bg = d2 / s2_rms
                         else:
-                            s2_norm_bg = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
+                            s2_bg = center_and_normalize(f_l2_f, ema_mean_l2 if center else None) if center else F.normalize(f_l2_f, p=2, dim=1)
                         l_bg2 = bussgang_1bit_loss(
-                            bussgang_proj_l2, s2_norm_bg, fp_l2_table[idx],
+                            bussgang_proj_l2, s2_bg, fp_l2_table[idx],
                             mode=bussgang_mode, orth_weight=bussgang_orth_weight,
                             bussgang_alpha=bussgang_alpha_l2,
                             bce_temp=bussgang_bce_temp,
+                            target_stats=t_l2_global_stats,
                         )
                         l_bg = l_bg + l2_weight * l_bg2
-                    loss = loss + (warm_scale * lam_bussgang) * l_bg
+                    loss = loss + (pt_scale * lam_bussgang) * l_bg
+                    r_pt_t += l_bg.detach() * bs_cur
+
+                if readout_logits_table is not None and lam_sem_nckd > 0.0 and sem_scale > 0.0:
+                    l_sem = nckd_loss_fn(logits_f, readout_logits_table[idx], y, T=sem_nckd_temp)
+                    loss = loss + (sem_scale * lam_sem_nckd) * l_sem
+                    r_sem_t += l_sem.detach() * bs_cur
 
                 if t_proto_sketches is not None and lam_proto > 0.0:
                     if proto_mode == "ema" and ema_s_centroids is not None and ema_s_seen is not None:
@@ -1255,30 +1384,63 @@ def train_student(
 
         train_loss = r_loss_t.item() / total
         train_acc = 100.0 * correct_t.item() / total
-        fp_align = r_fp_sim / total
+        fp_align = (r_fp_t.item() / total) if (method == "csd_rel" and bussgang_proj_l3 is not None) else (r_fp_sim / total)
         _, eval_acc = evaluate_model(raw_student, eval_loader, device, tta=False)
 
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
         history["val_acc"].append(eval_acc)
         history["fp_alignment"].append(fp_align)
+        history["ce_loss"].append(r_ce_t.item() / total)
+        history["rel_loss"].append(r_rel_t.item() / total)
+        history["pt_loss"].append(r_pt_t.item() / total)
+        history["sem_loss"].append(r_sem_t.item() / total)
+        history["norm_corr"].append(r_ncorr_t.item() / total)
 
         if eval_acc > best_acc:
             best_acc = eval_acc
             best_state = _unwrap_state_dict(raw_student)
+
+        if save_resume_at_epoch > 0 and epoch == save_resume_at_epoch and save_resume_path is not None:
+            os.makedirs(os.path.dirname(save_resume_path) or ".", exist_ok=True)
+            resume_blob = {
+                "epoch": epoch,
+                "student": _unwrap_state_dict(raw_student),
+                "extra_modules": [{k: v.detach().cpu().clone() for k, v in m.state_dict().items()} for m in extra_modules],
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "ema_mean_l3": ema_mean_l3.detach().cpu().clone(),
+                "ema_mean_l2": ema_mean_l2.detach().cpu().clone(),
+                "ema_initialized": ema_initialized,
+                "best_acc": best_acc,
+                "best_state": best_state,
+                "history": {k_h: list(history[k_h]) for k_h in ("train_loss", "train_acc", "val_acc", "fp_alignment", "ce_loss", "rel_loss", "pt_loss", "sem_loss", "norm_corr")},
+                "cpu_rng": torch.get_rng_state(),
+                "mps_rng": torch.mps.get_rng_state() if device.type == "mps" else None,
+                "cuda_rng": torch.cuda.get_rng_state() if device.type == "cuda" else None,
+            }
+            torch.save(resume_blob, save_resume_path)
 
         if epoch == 1 or epoch % 25 == 0 or epoch == epochs:
             elapsed = (time.time() - t_start) / 60.0
             print(
                 f"[{tag or method} {student_arch} s={seed}] Ep {epoch:3d}/{epochs} | "
                 f"Loss {train_loss:.4f} | Tr {train_acc:.2f}% | Val {eval_acc:.2f}% | "
-                f"Best {best_acc:.2f}% | FP {fp_align:.3f} | {elapsed:.1f}m",
+                f"Best {best_acc:.2f}% | FP {fp_align:.3f} | NC {history['norm_corr'][-1]:.3f} | {elapsed:.1f}m",
                 flush=True,
             )
 
     run_name = f"{tag or method}_{student_arch}_s{seed}_e{epochs}"
     last_state = _unwrap_state_dict(raw_student)
     assert best_state is not None
+
+    if save_eval_preds:
+        raw_student.eval()
+        preds_list: list[torch.Tensor] = []
+        with torch.no_grad():
+            for bx, _ in eval_loader:
+                preds_list.append(raw_student(bx).argmax(dim=1).cpu())
+        history["last_eval_preds"] = torch.cat(preds_list, dim=0).tolist()
 
     history["best_val_acc"] = best_acc
     history["last_val_acc"] = history["val_acc"][-1]
