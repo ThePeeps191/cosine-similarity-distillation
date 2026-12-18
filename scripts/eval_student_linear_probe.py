@@ -107,12 +107,23 @@ def probe_student_vs_teacher(
         ).item()
     )
 
+    # 4. Held-out Test Centered Feature Norm Correlation (magnitude/margin preservation)
+    s_norm_te = (s_te - s_mu).norm(p=2, dim=1)
+    t_norm_te = (t_te - t_mu).norm(p=2, dim=1)
+    norm_pearson = float(
+        F.cosine_similarity(
+            (s_norm_te - s_norm_te.mean()).unsqueeze(0),
+            (t_norm_te - t_norm_te.mean()).unsqueeze(0),
+        ).item()
+    )
+
     return {
         "test_ridge_cos": round(ridge_cos, 4),
         "test_ridge_r2": round(ridge_r2, 4),
         "test_procrustes_cos": round(proc_cos, 4),
         "test_gram_mae": round(gram_mae, 4),
         "test_gram_pearson": round(gram_pearson, 4),
+        "test_norm_pearson": round(norm_pearson, 4),
     }
 
 
@@ -151,7 +162,8 @@ def run_probe_suite(
         results["probes"][name] = {"ckpt": ckpt, **metrics}
         print(
             f"[Probe] {name:<26s} | Ridge cos={metrics['test_ridge_cos']:.4f} (R2={metrics['test_ridge_r2']:.4f}) | "
-            f"Procrustes cos={metrics['test_procrustes_cos']:.4f} | Test Gram r={metrics['test_gram_pearson']:.4f} (MAE={metrics['test_gram_mae']:.4f})",
+            f"Procrustes cos={metrics['test_procrustes_cos']:.4f} | Test Gram r={metrics['test_gram_pearson']:.4f} (MAE={metrics['test_gram_mae']:.4f}) | "
+            f"Norm r={metrics['test_norm_pearson']:.4f}",
             flush=True,
         )
 
