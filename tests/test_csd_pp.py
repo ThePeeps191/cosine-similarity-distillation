@@ -549,7 +549,7 @@ def test_class_residual_readout_bn_modes_and_zero_leakage():
 
     t_stats = (fp1[tr_idx].mean(0, keepdim=True), fp1[tr_idx].var(0, unbiased=False, keepdim=True).add(1e-5).sqrt())
     for proj in (BussgangProjector(64, 60, orth_param="matrix_exp"), MLPProjector(64, 60, hidden_dim=128)):
-        for mode in ("bn_mse", "bn_mse_global_t", "bn_logpower4", "bn_logsum"):
+        for mode in ("orth_cos_norm", "bn_mse", "bn_mse_global_t", "bn_logpower4", "bn_logsum"):
             x = torch.randn(16, 64, requires_grad=True)
             loss = bussgang_1bit_loss(proj, x, fp1[:16], mode=mode, orth_weight=0.0, target_stats=t_stats)
             loss.backward()

@@ -1177,6 +1177,8 @@ def train_student(
                         s_bg = F.layer_norm(f_l3_f, (f_l3_f.shape[1],)) / math.sqrt(float(f_l3_f.shape[1]))
                     elif student_bg_norm == "raw":
                         s_bg = f_l3_f
+                    elif student_bg_norm == "center_raw":
+                        s_bg = (f_l3_f - ema_mean_l3) if center else f_l3_f
                     elif bussgang_unnorm:
                         s_bg = (f_l3_f - ema_mean_l3) if center else f_l3_f
                     else:
@@ -1203,6 +1205,8 @@ def train_student(
                     if bussgang_proj_l2 is not None and f_l2_f is not None and fp_l2_table is not None:
                         if student_bg_norm == "raw":
                             s2_bg = f_l2_f
+                        elif student_bg_norm == "center_raw":
+                            s2_bg = (f_l2_f - ema_mean_l2) if center else f_l2_f
                         elif student_bg_norm == "layer_norm" or feat_norm_mode == "layer_norm":
                             s2_bg = F.layer_norm(f_l2_f, (f_l2_f.shape[1],)) / math.sqrt(float(f_l2_f.shape[1]))
                         elif student_bg_norm == "center_unnorm":

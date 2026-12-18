@@ -600,6 +600,15 @@ def bussgang_1bit_loss(
     if mode == "orth_cos":
         loss = (1.0 - F.cosine_similarity(z_s, b_unit, dim=1, eps=1e-8)).mean()
         return loss + reg
+    elif mode == "orth_cos_norm":
+        # Decoupled directional cosine + scale-invariant per-sample norm correlation (0 extra bytes!)
+        l_dir = (1.0 - F.cosine_similarity(z_s, b_unit, dim=1, eps=1e-8)).mean()
+        sn = z_s.norm(p=2, dim=1)
+        tn = t_f.norm(p=2, dim=1)
+        sn_c = sn - sn.mean()
+        tn_c = tn - tn.mean()
+        l_mag = 1.0 - F.cosine_similarity(sn_c.unsqueeze(0), tn_c.unsqueeze(0), dim=1, eps=1e-8).squeeze(0)
+        return l_dir + 0.1 * l_mag + reg
     elif mode == "orth_mse":
         target = b_unit * target_norms.float().unsqueeze(1) if target_norms is not None else b_unit
         loss = (z_s * alpha - target).pow(2).sum(dim=1).mean()

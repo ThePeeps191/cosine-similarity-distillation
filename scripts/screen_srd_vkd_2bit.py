@@ -139,43 +139,55 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
         ]
 
     if stage == "exp2_decay_proj":
+        cos_l2 = {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
+        cos_std_norm = {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "lam_rel": 5.0, "bussgang_mode": "orth_cos_norm", "lam_bussgang": 10.0}
         return [
-            # Decay pointwise + relational late (Ep 62->88 on fast100; Ep 150->210 on crd240)
-            ("lf_2bit_std_bn_l4_decboth", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 0.2}),
-            # Decay pointwise only, keep relational constant
-            ("lf_2bit_std_bn_l4_decpt", {**bn_std, "r": 64, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 1.0}),
-            # Projector flexibility under BN-MSE: unconstrained bias-free linear (orth init, wd=0)
-            ("lf_2bit_std_bn_l4_unconst", {**base, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "raw", "bussgang_orth_param": "soft", "bussgang_orth_weight": 0.0, "proj_weight_decay": 0.0, "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-            # Projector flexibility under BN-MSE: training-only MLP (64->256->64, 0 inference params)
-            ("lf_2bit_std_bn_l4_mlp", {**bn_std, "r": 64, "bussgang_proj_type": "mlp", "lam_rel": 5.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Decoupled directional orth_cos + scale-invariant per-sample norm correlation (0 extra bytes!)
+            ("lf_2bit_std_cosnorm_l10", cos_std_norm),
+            # FP16 orth_cos ceiling anchor on leak-free 45k teacher
+            ("lf_fp16_l2_cos_l10", {**cos_l2, "quant": "fp16"}),
+            # Online DKD beta=2 anchor on leak-free 45k teacher
+            ("lf_dkd_b2", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=2.0)),
+            # Late-epoch relaxation on winning orth_cos (decay both vs decay pt only)
+            ("lf_2bit_cos_l10_decboth", {**cos_l2, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.15, "distill_rel_min": 0.2}),
+            ("lf_2bit_cos_l10_decpt", {**cos_l2, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.15, "distill_rel_min": 1.0}),
+            # Training-only MLP projector under winning orth_cos
+            ("lf_2bit_cos_l10_mlp", {**cos_l2, "bussgang_proj_type": "mlp"}),
         ]
 
     if stage == "exp3_residual_sem":
+        cos_std = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
         return [
-            # Rank-matched global 2-bit r=60 baseline (15.00 B/img)
-            ("lf_res_r60_glob", {**bn_std, "r": 60, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            # Rank-matched global 2-bit r=60 baseline (15.00 B/img) under winning orth_cos
+            ("lf_res_r60_glob", {**cos_std, "r": 60}),
             # Class-conditional residual 2-bit r=60, gamma=1.0 (15.12 B/img)
-            ("lf_res_r60_g10", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_res_r60_g10", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0}),
             # Class-conditional residual 2-bit r=60, gamma=1.5 (boosts within-class dark knowledge, 15.12 B/img)
-            ("lf_res_r60_g15", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.5, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_res_r60_g15", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.5}),
+            # Class-conditional residual + decoupled norm correlation (15.12 B/img)
+            ("lf_res_r60_g10_norm", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos_norm"}),
             # Class-conditional residual + INT8 readout semantic NCKD (15.25 B/img, STILL < 16 B/img!)
-            ("lf_res_r60_sem05", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 0.5, "sem_nckd_temp": 4.0}),
-            ("lf_res_r60_sem10", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
-            ("lf_res_r60_sem20", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 2.0, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem05", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 0.5, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem10", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem20", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 2.0, "sem_nckd_temp": 4.0}),
             # Mandatory scientific controls!
-            ("lf_res_r60_ctrl_centroid", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "centroid_only", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-            ("lf_res_r60_ctrl_shuf", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
-            ("lf_res_r60_sem10_ctrl_shuf", {**bn_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_ctrl_centroid", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "centroid_only"}),
+            ("lf_res_r60_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual"}),
+            ("lf_res_r60_sem10_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
         ]
 
     if stage == "exp4_multistage":
+        cos_l2 = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
+        cos_std = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
         return [
             # Pure label-free multi-stage: L3 r=64 (16 B) + L2 r_l2=32 (8 B) = 24 B/img (L2 pointwise only!)
-            ("lf_ms_l3r64_l2r32", {**bn_std, "r": 64, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0}),
+            ("lf_ms_l3r64_l2r32", {**cos_l2, "r": 64, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.35, "l2_rel_weight": 0.0}),
+            # Pure label-free multi-stage with L2 relational + pointwise
+            ("lf_ms_l3r64_l2r32_both", {**cos_l2, "r": 64, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.35, "l2_rel_weight": 0.35}),
             # Combined breakthrough: Class-Residual L3 r=60 + Readout NCKD + L2 r_l2=32 (23.25 B/img)
-            ("lf_ms_res60_sem10_l2r32", {**bn_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            ("lf_ms_res60_sem10_l2r32", {**cos_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.35, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
             # Combined + late relaxation
-            ("lf_ms_res60_sem10_l2r32_dec", {**bn_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.25, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_rel": 2.0, "bussgang_mode": "bn_mse", "lam_bussgang": 4.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.125, "distill_rel_min": 0.2, "distill_sem_min": 0.25}),
+            ("lf_ms_res60_sem10_l2r32_dec", {**cos_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.35, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.15, "distill_rel_min": 0.2, "distill_sem_min": 0.25}),
         ]
 
     if stage == "crd240_baselines":
