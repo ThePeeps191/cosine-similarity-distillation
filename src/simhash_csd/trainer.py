@@ -364,6 +364,9 @@ def train_student(
     residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
     lam_sem_nckd: float = 0.0,
     sem_nckd_temp: float = 4.0,
+    sem_loss_mode: str = "nckd",        # "nckd", "dkd", "kd", "dist"
+    sem_dkd_alpha: float = 1.0,
+    sem_dkd_beta: float = 2.0,
     distill_decay_start: int = 0,
     distill_decay_end: int = 0,
     distill_pt_min: float = 1.0,
@@ -1227,7 +1230,19 @@ def train_student(
                     r_pt_t += l_bg.detach() * bs_cur
 
                 if readout_logits_table is not None and lam_sem_nckd > 0.0 and sem_scale > 0.0:
-                    l_sem = nckd_loss_fn(logits_f, readout_logits_table[idx], y, T=sem_nckd_temp)
+                    z_hat_b = readout_logits_table[idx]
+                    if sem_loss_mode == "dkd":
+                        l_sem = dkd_loss_fn(logits_f, z_hat_b, y, T=sem_nckd_temp, alpha=sem_dkd_alpha, beta=sem_dkd_beta)
+                    elif sem_loss_mode == "kd":
+                        l_sem = F.kl_div(
+                            F.log_softmax(logits_f / sem_nckd_temp, dim=1),
+                            F.softmax(z_hat_b / sem_nckd_temp, dim=1),
+                            reduction="batchmean",
+                        ) * (sem_nckd_temp * sem_nckd_temp)
+                    elif sem_loss_mode == "dist":
+                        l_sem = dist_loss_fn(logits_f, z_hat_b, T=sem_nckd_temp, beta=sem_dkd_alpha, gamma=sem_dkd_beta, scale_by_t2=True)
+                    else:
+                        l_sem = nckd_loss_fn(logits_f, z_hat_b, y, T=sem_nckd_temp)
                     loss = loss + (sem_scale * lam_sem_nckd) * l_sem
                     r_sem_t += l_sem.detach() * bs_cur
 

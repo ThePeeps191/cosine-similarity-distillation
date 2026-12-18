@@ -190,6 +190,26 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_ms_res60_sem10_l2r32_dec", {**cos_std, "r": 60, "r_l2": 32, "use_multi_layer": True, "bussgang_multi_layer": True, "l2_weight": 0.35, "l2_rel_weight": 0.0, "residual_mode": "class_residual", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.15, "distill_rel_min": 0.2, "distill_sem_min": 0.25}),
         ]
 
+    if stage == "exp5_unified_readout":
+        cos_std = {**base, **orth, "r": 60, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "bussgang_mode": "orth_cos"}
+        return [
+            # Unified 15.25 B/img (<16 B/img): Readout-DKD(1,2) ONLY (zero feature loss -> isolates readout vs live DKD!)
+            ("lf_uni_dkd_only", {**cos_std, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
+            # Unified 15.25 B/img: Balanced Feature Dual (rel=2.5, pt=5.0) + Readout-DKD(1,2)
+            ("lf_uni_dual_dkd_bal", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
+            # Unified 15.25 B/img: Full Feature Dual (rel=5.0, pt=10.0) + Readout-DKD(1,2)
+            ("lf_uni_dual_dkd_full", {**cos_std, "lam_rel": 5.0, "lam_bussgang": 10.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
+            # Unified 15.25 B/img: Balanced Feature Dual + Readout-KD (Hinton KL, T=4)
+            ("lf_uni_dual_kd", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "kd", "sem_nckd_temp": 4.0}),
+            # Unified 15.25 B/img: Balanced Feature Dual + Readout-DIST (1,1, T=4)
+            ("lf_uni_dual_dist", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dist", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 1.0, "sem_nckd_temp": 4.0}),
+            # Unified + late-epoch relaxation (Ep 62->88 fast100; Ep 150->210 crd240)
+            ("lf_uni_dual_dkd_bal_dec", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.2, "distill_rel_min": 0.2, "distill_sem_min": 0.5}),
+            # Mandatory scientific controls!
+            ("lf_uni_ctrl_centroid_dkd", {**cos_std, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
+            ("lf_uni_ctrl_shuf_dkd", {**cos_std, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
+        ]
+
     if stage == "crd240_baselines":
         # Leak-free 45k-teacher CRD240 validation calibration for online baselines (KD, DKD, DIST)
         return [
@@ -208,7 +228,7 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "crd240_baselines"])
+    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "crd240_baselines"])
     p.add_argument("--schedule", default="fast100", choices=["fast100", "crd240"])
     p.add_argument("--teacher_arch", default="resnet56", choices=["resnet56", "resnet32x4"])
     p.add_argument("--student_arch", default="resnet20", choices=["resnet20", "resnet8x4"])
