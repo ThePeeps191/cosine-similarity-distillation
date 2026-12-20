@@ -62,6 +62,7 @@ from simhash_csd.core import (
     dist_loss_fn,
     dkd_loss_fn,
     extract_teacher_features,
+    logit_standardize,
     make_random_matrix,
     nckd_loss_fn,
     reconstruct_l3_sketches,
@@ -69,6 +70,7 @@ from simhash_csd.core import (
     simhash_prototype_dist_loss,
     tung_sp_loss_fn,
     unpack_sparse_topk,
+    zkd_loss_fn,
 )
 from simhash_csd.data import get_fast_cifar100_loaders
 from simhash_csd.models import get_model
@@ -454,7 +456,7 @@ def train_student(
     teacher_forwards_train = 0
     extra_modules: list[nn.Module] = []
 
-    if method in ("kd_online", "fitnet_online", "sp_online", "sp_dual_online", "tung_sp_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
+    if method in ("kd_online", "zkd_online", "fitnet_online", "sp_online", "sp_dual_online", "tung_sp_online", "dist_online", "dkd_online", "rkd_online", "crd_online"):
         online_teacher = get_model(teacher_arch, num_classes=config.num_classes).to(device)
         online_teacher.load_state_dict(torch.load(teacher_ckpt, map_location=device, weights_only=True))
         online_teacher.eval()
@@ -875,7 +877,7 @@ def train_student(
                 device.type, dtype=config.amp_dtype,
                 enabled=config.use_amp and device.type in ("cuda", "mps"),
             ):
-                if method in ("baseline", "label_smooth", "kd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
+                if method in ("baseline", "label_smooth", "kd_online", "zkd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -929,6 +931,17 @@ def train_student(
                     reduction="batchmean",
                 ) * (kd_temp * kd_temp)
                 loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
+
+            elif method == "zkd_online":
+                assert online_teacher is not None
+                with torch.no_grad():
+                    with torch.autocast(
+                        device.type, dtype=config.amp_dtype,
+                        enabled=config.use_amp and device.type in ("cuda", "mps"),
+                    ):
+                        t_logits = online_teacher(x).float()
+                ce = F.cross_entropy(logits_f, y)
+                loss = ce + kd_alpha * zkd_loss_fn(logits_f, t_logits, T=kd_temp)
 
             elif method == "dist_online":
                 assert online_teacher is not None
@@ -1233,6 +1246,15 @@ def train_student(
                     z_hat_b = readout_logits_table[idx]
                     if sem_loss_mode == "dkd":
                         l_sem = dkd_loss_fn(logits_f, z_hat_b, y, T=sem_nckd_temp, alpha=sem_dkd_alpha, beta=sem_dkd_beta)
+                    elif sem_loss_mode == "zdkd":
+                        l_sem = dkd_loss_fn(
+                            logit_standardize(logits_f), logit_standardize(z_hat_b),
+                            y, T=sem_nckd_temp, alpha=sem_dkd_alpha, beta=sem_dkd_beta,
+                        )
+                    elif sem_loss_mode == "zkd":
+                        l_sem = zkd_loss_fn(logits_f, z_hat_b, T=sem_nckd_temp)
+                    elif sem_loss_mode == "znckd":
+                        l_sem = nckd_loss_fn(logit_standardize(logits_f), logit_standardize(z_hat_b), y, T=sem_nckd_temp)
                     elif sem_loss_mode == "kd":
                         l_sem = F.kl_div(
                             F.log_softmax(logits_f / sem_nckd_temp, dim=1),

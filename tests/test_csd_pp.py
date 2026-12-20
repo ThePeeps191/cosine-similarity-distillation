@@ -544,11 +544,18 @@ def test_class_residual_readout_bn_modes_and_zero_leakage():
     assert fp_c[c0_rows].std(dim=0).max().item() < 1e-6
     assert fp_s[c0_rows].std(dim=0).mean().item() > 1e-3
 
-    # NCKD loss gradient & BN modes + MLP projector
+    # NCKD & Z-score standardized KD loss gradients + BN modes + MLP projector
+    from simhash_csd.core import zkd_loss_fn
     s_logits = torch.randn(16, K, requires_grad=True)
     l_nckd = nckd_loss_fn(s_logits, z1[:16], labels[:16], T=4.0)
     l_nckd.backward()
     assert torch.isfinite(l_nckd) and s_logits.grad is not None
+    s_logits.grad = None
+    l_zkd = zkd_loss_fn(s_logits, z1[:16], T=2.0)
+    l_zkd.backward()
+    assert torch.isfinite(l_zkd) and s_logits.grad is not None
+    # Verify scale invariance of Z-KD to teacher logit rescaling
+    assert torch.allclose(zkd_loss_fn(s_logits.detach(), z1[:16], T=2.0), zkd_loss_fn(s_logits.detach(), z1[:16] * 3.5 + 2.0, T=2.0), atol=1e-5)
 
     t_stats = (fp1[tr_idx].mean(0, keepdim=True), fp1[tr_idx].var(0, unbiased=False, keepdim=True).add(1e-5).sqrt())
     for proj in (BussgangProjector(64, 60, orth_param="matrix_exp"), MLPProjector(64, 60, hidden_dim=128)):

@@ -173,6 +173,10 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             # Variance-calibrated (closed-form 4-byte gamma*) Class-Residual (15.12-15.25 B/img)
             ("lf_res_r60_auto", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": "auto"}),
             ("lf_res_r60_auto_sem10", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": "auto", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            # Unified 15.25 B/img: Logit-Standardized Z-KD (Sun et al., CVPR 2024: T=2, w=9) — immune to teacher overconfidence & quantization shrinkage!
+            ("lf_uni_zkd_only", {**cos_std, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_uni_dual_zkd", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_uni_dual_zdkd", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "zdkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 2.0}),
             # Mandatory scientific controls!
             ("lf_res_r60_ctrl_centroid", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "centroid_only"}),
             ("lf_res_r60_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual"}),
@@ -208,6 +212,10 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_uni_dual_dist", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dist", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 1.0, "sem_nckd_temp": 4.0}),
             # Unified + late-epoch relaxation (Ep 62->88 fast100; Ep 150->210 crd240)
             ("lf_uni_dual_dkd_bal_dec", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0, "distill_decay_start": d_start, "distill_decay_end": d_end, "distill_pt_min": 0.2, "distill_rel_min": 0.2, "distill_sem_min": 0.5}),
+            # Unified 15.25 B/img: Logit-Standardized Z-KD (Sun et al., CVPR 2024: T=2, w=9) — immune to teacher overconfidence & quantization shrinkage!
+            ("lf_uni_zkd_only", {**cos_std, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_uni_dual_zkd", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_uni_dual_zdkd", {**cos_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "zdkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 2.0}),
             # Mandatory scientific controls!
             ("lf_uni_ctrl_centroid_dkd", {**cos_std, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
             ("lf_uni_ctrl_shuf_dkd", {**cos_std, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
@@ -235,6 +243,10 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_r8x4_readout_dkd8_only", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             # Arm E: Matched Live Online DKD beta=8 reference (28.4 MB teacher)
             ("lf_r8x4_online_dkd8", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
+            # Arm C-zkd: Calibrated/g10 Class-Residual r=124 Dual + Logit-Standardized Z-KD (Sun et al., CVPR 2024: T=2, w=9)
+            ("lf_r8x4_uni_r124_zkd", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r8x4_readout_zkd_only", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r8x4_online_zkd", dict(method="zkd_online", kd_alpha=9.0, kd_temp=2.0)),
             # Arm F: Mandatory controls for Arm C (Centroid-only & Shuffled-residual!)
             ("lf_r8x4_ctrl_centroid_dkd8", {**res_g10, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             ("lf_r8x4_ctrl_shuf_dkd8", {**res_g10, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),

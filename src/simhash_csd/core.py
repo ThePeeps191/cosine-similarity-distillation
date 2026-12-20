@@ -1118,6 +1118,26 @@ class SimHashRelationalQueue:
         self.filled = min(self.queue_size, self.filled + B)
 
 
+def logit_standardize(logits: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+    """Per-sample Z-score logit standardization (Sun et al., CVPR 2024)."""
+    mean = logits.mean(dim=-1, keepdim=True)
+    std = logits.std(dim=-1, keepdim=True)
+    return (logits - mean) / (std + eps)
+
+
+def zkd_loss_fn(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    T: float = 2.0,
+) -> torch.Tensor:
+    """Logit-Standardized Knowledge Distillation (Sun et al., CVPR 2024): T^2 * KL(z_t~ || z_s~)."""
+    zs = logit_standardize(student_logits)
+    zt = logit_standardize(teacher_logits)
+    log_ps = F.log_softmax(zs / T, dim=1)
+    pt = F.softmax(zt / T, dim=1)
+    return F.kl_div(log_ps, pt, reduction="batchmean") * (T * T)
+
+
 def nckd_loss_fn(
     student_logits: torch.Tensor,
     teacher_logits: torch.Tensor,
