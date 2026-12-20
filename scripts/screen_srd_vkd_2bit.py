@@ -217,26 +217,27 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
         # Decisive R32x4 -> R8x4 experiment (85.5% between-class energy -> 6.9x distortion leverage!)
         # Matched feature weights (lam_rel=2.5, lam_pt=5.0) across A/B/C for exact causal comparison;
         # official R32x4 DKD uses alpha=1.0, beta=8.0, T=4.0.
+        # Uses gamma=1.0 primary (outperformed gamma*=1.09 on both R56 seeds) + auto ablation.
         glob_l2 = {**base, **orth, "r": 128, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "bussgang_mode": "orth_cos"}
-        res_std = {**base, **orth, "r": 124, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": "auto", "bussgang_mode": "orth_cos"}
+        res_g10 = {**base, **orth, "r": 124, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
         return [
             ("lf_r8x4_ce", dict(method="baseline")),
-            # Arm A: Global 2-bit r=128 Dual (32 B/img, incumbent — both matched weights and standard weights)
+            # Arm A: Global 2-bit r=128 Dual (32 B/img, incumbent — matched weights and standard weights)
             ("lf_r8x4_glob_r128_m", {**glob_l2, "lam_rel": 2.5, "lam_bussgang": 5.0}),
             ("lf_r8x4_glob_r128_std", {**glob_l2, "lam_rel": 5.0, "lam_bussgang": 10.0}),
-            # Arm B: Calibrated Class-Residual r=124 Dual feature-only (31.25 B/img, codec improvement)
-            ("lf_r8x4_res_r124_auto", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0}),
-            # Arm C: Calibrated Class-Residual r=124 Dual + Readout DKD(1,8) (31.51 B/img, UNIFIED!)
-            ("lf_r8x4_uni_r124_dkd8", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
-            # Arm C2: Calibrated Class-Residual r=124 Dual + Readout NCKD(8) (pure non-target readout!)
-            ("lf_r8x4_uni_r124_nckd8", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 8.0, "sem_loss_mode": "nckd", "sem_nckd_temp": 4.0}),
+            # Arm B: Class-Residual r=124 Dual feature-only (31.25 B/img, codec improvement)
+            ("lf_r8x4_res_r124_g10", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0}),
+            # Arm C: Class-Residual r=124 Dual + Readout DKD(1,8) (31.51 B/img, UNIFIED!)
+            ("lf_r8x4_uni_r124_dkd8", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            # Arm C-auto: Variance-calibrated gamma* ablation on R32x4
+            ("lf_r8x4_uni_r124_dkd8_auto", {**res_g10, "residual_boost": "auto", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             # Arm D: Readout DKD(1,8) ONLY (31.51 B/img, CE training speed — tests necessity of feature losses!)
-            ("lf_r8x4_readout_dkd8_only", {**res_std, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_readout_dkd8_only", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             # Arm E: Matched Live Online DKD beta=8 reference (28.4 MB teacher)
             ("lf_r8x4_online_dkd8", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
             # Arm F: Mandatory controls for Arm C (Centroid-only & Shuffled-residual!)
-            ("lf_r8x4_ctrl_centroid_dkd8", {**res_std, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
-            ("lf_r8x4_ctrl_shuf_dkd8", {**res_std, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_ctrl_centroid_dkd8", {**res_g10, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_ctrl_shuf_dkd8", {**res_g10, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
         ]
 
     if stage == "crd240_baselines":
