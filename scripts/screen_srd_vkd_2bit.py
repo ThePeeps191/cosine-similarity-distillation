@@ -247,9 +247,36 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_r8x4_uni_r124_zkd", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
             ("lf_r8x4_readout_zkd_only", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
             ("lf_r8x4_online_zkd", dict(method="zkd_online", kd_alpha=9.0, kd_temp=2.0)),
+            # Arm D-glob / D-ctrl: Readout-only ablation ladder isolating class-residual vs global vs centroid vs shuffled!
+            ("lf_r8x4_readout_glob_dkd8", {**base, **orth, "r": 128, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_ctrl_centroid_dkd8_ro", {**res_g10, "residual_control": "centroid_only", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_ctrl_shuf_dkd8_ro", {**res_g10, "residual_control": "shuffle_residual", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             # Arm F: Mandatory controls for Arm C (Centroid-only & Shuffled-residual!)
             ("lf_r8x4_ctrl_centroid_dkd8", {**res_g10, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
             ("lf_r8x4_ctrl_shuf_dkd8", {**res_g10, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+        ]
+
+    if stage == "exp7_r56_crd240_breakthrough":
+        # Leak-free 45k R56 -> R20 exact CRD240 breakthrough test: Z-score Logit Standardization (Sun et al., CVPR 2024)
+        # on 15.25 B/img Class-Residual Readout (eliminates R56 z_std=3.79 overconfidence & quantization shrinkage!)
+        glob_l2 = {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "bussgang_mode": "orth_cos"}
+        res_g10 = {**base, **orth, "r": 60, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
+        return [
+            ("lf_r20_ce", dict(method="baseline")),
+            ("lf_r20_glob_2bit_l10", {**glob_l2, "lam_rel": 5.0, "lam_bussgang": 10.0}),
+            # 15.25 B/img Readout-Only Z-KD (T=2, w=9) & Z-DKD (T=2, a=1, b=8) — CE training speed!
+            ("lf_r20_readout_zkd", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r20_readout_zdkd8", {**res_g10, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "zdkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 2.0}),
+            # 15.25 B/img Unified Feature Dual + Readout Z-KD & Z-DKD!
+            ("lf_r20_uni_dual_zkd", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r20_uni_dual_zdkd8", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "zdkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 2.0}),
+            # Live Online Z-KD (T=2, w=9) & Online DKD(1,2) references
+            ("lf_r20_online_zkd", dict(method="zkd_online", kd_alpha=9.0, kd_temp=2.0)),
+            ("lf_r20_online_dkd2", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=2.0)),
+            # Mandatory controls: Global 2-bit Readout Z-KD, Centroid-Only, Within-Class Shuffled!
+            ("lf_r20_readout_glob_zkd", {**base, **orth, "r": 64, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r20_ctrl_centroid_zkd", {**res_g10, "residual_control": "centroid_only", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
+            ("lf_r20_ctrl_shuf_zkd", {**res_g10, "residual_control": "shuffle_residual", "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}),
         ]
 
     if stage == "crd240_baselines":
@@ -270,7 +297,7 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "exp6_r32x4_decisive", "crd240_baselines"])
+    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "exp6_r32x4_decisive", "exp7_r56_crd240_breakthrough", "crd240_baselines"])
     p.add_argument("--schedule", default="fast100", choices=["fast100", "crd240"])
     p.add_argument("--teacher_arch", default="resnet56", choices=["resnet56", "resnet32x4"])
     p.add_argument("--student_arch", default="resnet20", choices=["resnet20", "resnet8x4"])
