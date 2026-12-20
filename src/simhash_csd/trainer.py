@@ -360,7 +360,7 @@ def train_student(
     whiten_beta: float = 0.0,
     class_mean_control: bool = False,
     residual_mode: str = "none",        # "none", "class_residual"
-    residual_boost: float = 1.0,
+    residual_boost: float | str = 1.0,  # float gamma or "auto" for closed-form variance calibration
     residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
     lam_sem_nckd: float = 0.0,
     sem_nckd_temp: float = 4.0,

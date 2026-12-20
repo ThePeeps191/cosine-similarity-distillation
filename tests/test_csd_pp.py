@@ -528,9 +528,12 @@ def test_class_residual_readout_bn_modes_and_zero_leakage():
         feat_norm_mode="center_std", residual_mode="class_residual",
         save_classifier_readout=True, seed=42, train_indices=tr_idx,
     )
-    fp1, z1 = reconstruct_l3_sketches(a1["sample_jl_artifacts"], labels=labels, train_indices=tr_idx)
-    fp2, z2 = reconstruct_l3_sketches(a2["sample_jl_artifacts"], labels=labels, train_indices=tr_idx)
+    fp1, z1 = reconstruct_l3_sketches(a1["sample_jl_artifacts"], labels=labels, residual_boost="auto", train_indices=tr_idx)
+    fp2, z2 = reconstruct_l3_sketches(a2["sample_jl_artifacts"], labels=labels, residual_boost="auto", train_indices=tr_idx)
     assert z1 is not None and z2 is not None
+    assert "residual_gamma" in a1["sample_jl_artifacts"]
+    assert torch.equal(a1["sample_jl_artifacts"]["residual_gamma"], a2["sample_jl_artifacts"]["residual_gamma"]), "residual_gamma leaked val rows!"
+    assert a1["sample_jl_artifacts"]["residual_gamma"].item() > 1.0, "Lloyd-Max shrinkage should yield gamma* > 1.0"
     assert torch.equal(fp1[tr_idx], fp2[tr_idx]), "Class-residual sketches leaked validation rows!"
     assert torch.equal(z1[tr_idx], z2[tr_idx]), "Classifier readout logits leaked validation rows!"
 

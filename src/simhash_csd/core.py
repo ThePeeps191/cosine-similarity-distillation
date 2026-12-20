@@ -829,19 +829,30 @@ def build_csd_artifacts(
     phi_l3 = c_l3 @ R3  # (N, r)
     phi_l2 = c_l2 @ R2  # (N, r2_eff)
     class_centroids_l3_pack: dict[str, Any] | None = None
+    residual_gamma_val: torch.Tensor | None = None
     if residual_mode == "class_residual":
         # Factor out class centroids in projected space (strictly fit on src_idx_fit),
         # pack centroids in INT8 (0.12-0.25 B/img amortized), and spend the 2-bit
         # Lloyd-Max budget exclusively on within-class dark-knowledge residuals.
         m_c = torch.zeros(num_classes, phi_l3.shape[1], dtype=torch.float32)
+        m_c_full = torch.zeros(num_classes, c_l3.shape[1], dtype=torch.float32)
         for c in range(num_classes):
             mask_src = src_labels_fit == c
             if mask_src.any():
-                m_c[c] = phi_l3[src_idx_fit[mask_src]].mean(dim=0)
+                rows_c = src_idx_fit[mask_src]
+                m_c[c] = phi_l3[rows_c].mean(dim=0)
+                m_c_full[c] = c_l3[rows_c].mean(dim=0)
         class_centroids_l3_pack = quantize_fingerprints(m_c, mode="int8")
         m_c_hat = dequantize_fingerprints(class_centroids_l3_pack)
         e_l3 = phi_l3 - m_c_hat[labels]
         sample_jl_l3 = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
+        # Closed-form variance calibration scalar (4 bytes total, fit strictly on src_idx_fit)
+        # correcting Lloyd-Max residual shrinkage so decoded features match true within-class energy.
+        e_true_fit = c_l3[src_idx_fit] - m_c_full[src_labels_fit]
+        e_hat_fit = dequantize_fingerprints(sample_jl_l3)[src_idx_fit]
+        true_energy = e_true_fit.pow(2).sum()
+        quant_energy = e_hat_fit.pow(2).sum().clamp(min=1e-12)
+        residual_gamma_val = (true_energy / quant_energy).sqrt().reshape(1).to(torch.float32)
     elif residual_mode == "none":
         sample_jl_l3 = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
     else:
@@ -919,6 +930,8 @@ def build_csd_artifacts(
         sample_jl_artifacts["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         sample_jl_artifacts["class_centroids_l3"] = class_centroids_l3_pack
+    if residual_gamma_val is not None:
+        sample_jl_artifacts["residual_gamma"] = residual_gamma_val
     if readout_pack is not None:
         sample_jl_artifacts["classifier_readout"] = readout_pack
 
@@ -935,6 +948,8 @@ def build_csd_artifacts(
         l3_pack_for_bytes["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         l3_pack_for_bytes["class_centroids_l3"] = class_centroids_l3_pack
+    if residual_gamma_val is not None:
+        l3_pack_for_bytes["residual_gamma"] = residual_gamma_val
     if readout_pack is not None:
         l3_pack_for_bytes["classifier_readout"] = readout_pack
 
@@ -979,7 +994,7 @@ def reconstruct_l3_sketches(
     sample_jl_artifacts: dict[str, Any],
     labels: torch.Tensor | None = None,
     device: torch.device | str = "cpu",
-    residual_boost: float = 1.0,
+    residual_boost: float | str = 1.0,
     residual_control: str = "none",
     shuffle_seed: int = 0,
     train_indices: torch.Tensor | None = None,
@@ -987,8 +1002,9 @@ def reconstruct_l3_sketches(
     """Decode L3 sketches (supporting class-conditional residual decoding + optional logit readout).
 
     Returns ``(fp_l3_table, readout_logits_table)``.
-    For class-residual artifacts, ``fp_l3_table`` uses ``residual_boost`` (gamma) for
-    feature supervision while ``readout_logits_table`` (if present) reconstructs logits
+    For class-residual artifacts, ``fp_l3_table`` uses ``residual_boost`` (a float gamma or
+    ``"auto"`` to apply the closed-form training-fitted variance-calibration scalar gamma*)
+    for feature supervision, while ``readout_logits_table`` (if present) reconstructs logits
     from the unboosted (gamma=1.0) decoded feature sketches so logit scales remain faithful.
     """
     raw_l3 = dequantize_fingerprints(sample_jl_artifacts["l3"], device=device)
@@ -996,6 +1012,10 @@ def reconstruct_l3_sketches(
         assert labels is not None, "labels required to decode class-residual sketches"
         y_dev = labels.to(device=device, dtype=torch.long)
         m_hat = dequantize_fingerprints(sample_jl_artifacts["class_centroids_l3"], device=device)
+        if residual_boost == "auto":
+            gamma = float(sample_jl_artifacts["residual_gamma"].item()) if "residual_gamma" in sample_jl_artifacts else 1.0
+        else:
+            gamma = float(residual_boost)
         if residual_control == "centroid_only":
             fp_base = m_hat[y_dev]
             fp_feat = fp_base
@@ -1010,10 +1030,10 @@ def reconstruct_l3_sketches(
                     perm = c_rows[torch.randperm(len(c_rows), generator=gen)]
                     e_shuf[c_rows.to(device)] = raw_l3[perm.to(device)]
             fp_base = m_hat[y_dev] + e_shuf
-            fp_feat = m_hat[y_dev] + float(residual_boost) * e_shuf
+            fp_feat = m_hat[y_dev] + gamma * e_shuf
         elif residual_control == "none":
             fp_base = m_hat[y_dev] + raw_l3
-            fp_feat = m_hat[y_dev] + float(residual_boost) * raw_l3
+            fp_feat = m_hat[y_dev] + gamma * raw_l3
         else:
             raise ValueError(f"Unknown residual_control: {residual_control}")
     else:

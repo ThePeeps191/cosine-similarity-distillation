@@ -170,10 +170,13 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_res_r60_sem05", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 0.5, "sem_nckd_temp": 4.0}),
             ("lf_res_r60_sem10", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
             ("lf_res_r60_sem20", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": 1.0, "lam_sem_nckd": 2.0, "sem_nckd_temp": 4.0}),
+            # Variance-calibrated (closed-form 4-byte gamma*) Class-Residual (15.12-15.25 B/img)
+            ("lf_res_r60_auto", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": "auto"}),
+            ("lf_res_r60_auto_sem10", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_boost": "auto", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
             # Mandatory scientific controls!
             ("lf_res_r60_ctrl_centroid", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "centroid_only"}),
             ("lf_res_r60_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual"}),
-            ("lf_res_r60_sem10_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
+            ("lf_res_r60_sem10_ctrl_shuf", {**cos_std, "r": 60, "residual_mode": "class_residual", "residual_control": "shuffle_residual", "residual_boost": "auto", "lam_sem_nckd": 1.0, "sem_nckd_temp": 4.0}),
         ]
 
     if stage == "exp4_multistage":
@@ -210,6 +213,32 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("lf_uni_ctrl_shuf_dkd", {**cos_std, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 2.0, "sem_nckd_temp": 4.0}),
         ]
 
+    if stage == "exp6_r32x4_decisive":
+        # Decisive R32x4 -> R8x4 experiment (85.5% between-class energy -> 6.9x distortion leverage!)
+        # Matched feature weights (lam_rel=2.5, lam_pt=5.0) across A/B/C for exact causal comparison;
+        # official R32x4 DKD uses alpha=1.0, beta=8.0, T=4.0.
+        glob_l2 = {**base, **orth, "r": 128, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "bussgang_mode": "orth_cos"}
+        res_std = {**base, **orth, "r": 124, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": "auto", "bussgang_mode": "orth_cos"}
+        return [
+            ("lf_r8x4_ce", dict(method="baseline")),
+            # Arm A: Global 2-bit r=128 Dual (32 B/img, incumbent — both matched weights and standard weights)
+            ("lf_r8x4_glob_r128_m", {**glob_l2, "lam_rel": 2.5, "lam_bussgang": 5.0}),
+            ("lf_r8x4_glob_r128_std", {**glob_l2, "lam_rel": 5.0, "lam_bussgang": 10.0}),
+            # Arm B: Calibrated Class-Residual r=124 Dual feature-only (31.25 B/img, codec improvement)
+            ("lf_r8x4_res_r124_auto", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0}),
+            # Arm C: Calibrated Class-Residual r=124 Dual + Readout DKD(1,8) (31.51 B/img, UNIFIED!)
+            ("lf_r8x4_uni_r124_dkd8", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            # Arm C2: Calibrated Class-Residual r=124 Dual + Readout NCKD(8) (pure non-target readout!)
+            ("lf_r8x4_uni_r124_nckd8", {**res_std, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 8.0, "sem_loss_mode": "nckd", "sem_nckd_temp": 4.0}),
+            # Arm D: Readout DKD(1,8) ONLY (31.51 B/img, CE training speed — tests necessity of feature losses!)
+            ("lf_r8x4_readout_dkd8_only", {**res_std, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            # Arm E: Matched Live Online DKD beta=8 reference (28.4 MB teacher)
+            ("lf_r8x4_online_dkd8", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
+            # Arm F: Mandatory controls for Arm C (Centroid-only & Shuffled-residual!)
+            ("lf_r8x4_ctrl_centroid_dkd8", {**res_std, "residual_control": "centroid_only", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("lf_r8x4_ctrl_shuf_dkd8", {**res_std, "residual_control": "shuffle_residual", "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+        ]
+
     if stage == "crd240_baselines":
         # Leak-free 45k-teacher CRD240 validation calibration for online baselines (KD, DKD, DIST)
         return [
@@ -228,10 +257,11 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "crd240_baselines"])
+    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "exp6_r32x4_decisive", "crd240_baselines"])
     p.add_argument("--schedule", default="fast100", choices=["fast100", "crd240"])
     p.add_argument("--teacher_arch", default="resnet56", choices=["resnet56", "resnet32x4"])
     p.add_argument("--student_arch", default="resnet20", choices=["resnet20", "resnet8x4"])
+    p.add_argument("--teacher_epochs", type=int, default=0, help="0 = auto (200 for resnet56, 120 for resnet32x4)")
     p.add_argument("--seeds", type=int, nargs="+", default=[42])
     p.add_argument("--sketch_seed", type=int, default=0)
     p.add_argument("--only", nargs="+", default=None)
@@ -245,8 +275,9 @@ def main() -> None:
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
 
+    t_ep = args.teacher_epochs if args.teacher_epochs > 0 else (120 if args.teacher_arch == "resnet32x4" else 200)
     t_ckpt = os.path.join(cfg.results_dir, f"teacher45k_{args.teacher_arch}_final_s42.pth")
-    ensure_leakfree_45k_teacher(cfg, t_ckpt, teacher_arch=args.teacher_arch, epochs=200, seed=42)
+    ensure_leakfree_45k_teacher(cfg, t_ckpt, teacher_arch=args.teacher_arch, epochs=t_ep, seed=42)
     set_seed(42)
     td = prepare_teacher_cache(cfg, teacher_arch=args.teacher_arch, teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
 
