@@ -710,6 +710,7 @@ def _get_cifar_confirm_registry(teacher_arch: str, student_arch: str) -> tuple[d
         ("ctrl_centroid", {**res_g10, **pred_ro, "residual_control": "centroid_only"}),
         ("ctrl_shuf", {**res_g10, **pred_ro, "residual_control": "shuffle_residual"}),
         ("glob_readout", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
+        ("glob_unified", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", **pred_uni}),
         ("res_readout", {**res_g10, **pred_ro}),
         ("res_unified", {**res_g10, **pred_uni}),
         ("sparse_logits", dict(method="offline_sparse_kd", top_m=top_m_sp, **off_kw)),
