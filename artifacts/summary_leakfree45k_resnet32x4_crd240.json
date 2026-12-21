@@ -100,6 +100,38 @@
       ],
       "storage_str": "28.42 MB",
       "sec_per_epoch": 39.75
+    },
+    "lf_r8x4_uni_r124_zkd": {
+      "stage": "exp6_r32x4_decisive",
+      "cfg_hash": "f1e8fb23fa36",
+      "n_seeds": 1,
+      "val_last_mean": 75.2,
+      "val_last_std": 0.0,
+      "val_best_mean": 75.52,
+      "train_last_mean": 96.43,
+      "fp_align_last": 0.882,
+      "norm_corr_last": 0.204,
+      "per_seed_val_last": [
+        75.2
+      ],
+      "storage_str": "1.50 MB",
+      "sec_per_epoch": 25.08
+    },
+    "lf_r8x4_readout_zkd_only": {
+      "stage": "exp6_r32x4_decisive",
+      "cfg_hash": "7a3217d98188",
+      "n_seeds": 1,
+      "val_last_mean": 75.3,
+      "val_last_std": 0.0,
+      "val_best_mean": 75.72,
+      "train_last_mean": 96.84,
+      "fp_align_last": 0.0,
+      "norm_corr_last": 0.0,
+      "per_seed_val_last": [
+        75.3
+      ],
+      "storage_str": "1.50 MB",
+      "sec_per_epoch": 19.59
     }
   }
 }

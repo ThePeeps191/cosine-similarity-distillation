@@ -213,6 +213,23 @@ def quantize_fingerprints(
         scale = x_cpu.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
         q = torch.round(x_cpu / scale).clamp(-127, 127).to(torch.int8)
         return {"mode": "int8", "data": q, "scale": scale.half().squeeze(1), "shape": (N, r)}
+    elif mode == "4bit_lloyd":
+        x_fit = x_cpu[fit_indices.cpu().long()] if fit_indices is not None else x_cpu
+        sigma = x_fit.pow(2).mean().sqrt().clamp(min=1e-8)
+        z = (x_cpu / sigma).numpy()
+        _, thresh, _ = _gaussian_lloyd_max_codebook(4)
+        q = torch.from_numpy(np.searchsorted(thresh, z).astype(np.uint8))  # in [0, 15]
+        if r % 2 != 0:
+            q_pad = F.pad(q, (0, 1), value=0)
+        else:
+            q_pad = q
+        packed = ((q_pad[:, 0::2] << 4) | q_pad[:, 1::2]).contiguous()
+        return {
+            "mode": "4bit_lloyd",
+            "data": packed,
+            "sigma": sigma.reshape(1).to(torch.float32),
+            "shape": (N, r),
+        }
     elif mode == "2bit_lloyd":
         x_fit = x_cpu[fit_indices.cpu().long()] if fit_indices is not None else x_cpu
         sigma = x_fit.pow(2).mean().sqrt().clamp(min=1e-8)
@@ -264,6 +281,15 @@ def dequantize_fingerprints(pack: dict[str, Any], device: torch.device | str = "
         q = pack["data"].to(device=device, dtype=torch.float32)
         s = pack["scale"].to(device=device, dtype=torch.float32).unsqueeze(1)
         return q * s
+    elif mode == "4bit_lloyd":
+        packed = pack["data"].to(device=device)
+        hi = (packed >> 4) & 15
+        lo = packed & 15
+        codes = torch.stack([hi, lo], dim=2).reshape(N, -1)[:, :r].long()
+        levels, _, _ = _gaussian_lloyd_max_codebook(4)
+        lut = torch.from_numpy(levels).to(device=device, dtype=torch.float32)
+        sigma = pack["sigma"].to(device=device, dtype=torch.float32)
+        return lut[codes] * sigma
     elif mode == "2bit_lloyd":
         packed = pack["data"].to(device=device)
         b0 = (packed >> 6) & 3
@@ -306,6 +332,227 @@ def dequantize_norms_uint8(pack: dict[str, Any], device: torch.device | str = "c
     q = pack["data"].to(device=device, dtype=torch.float32)
     bounds = pack["bounds"].to(device=device, dtype=torch.float32)
     return bounds[0] + (q / 255.0) * bounds[1]
+
+
+_GAUSS_LLOYD_CACHE: dict[int, tuple[np.ndarray, np.ndarray, float]] = {}
+
+
+def _gaussian_lloyd_max_codebook(bits: int) -> tuple[np.ndarray, np.ndarray, float]:
+    """Exact 1D standard-Gaussian Lloyd-Max (levels, thresholds, normalized_mse) for b in 1..6."""
+    if bits in _GAUSS_LLOYD_CACHE:
+        return _GAUSS_LLOYD_CACHE[bits]
+    assert 1 <= bits <= 6
+    m = 1 << bits
+    # Symmetric initialization spanning [-2.5, +2.5]
+    levels = np.linspace(-2.5, 2.5, m, dtype=np.float64)
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    inv_sqrt2pi = 1.0 / math.sqrt(2.0 * math.pi)
+    for _ in range(120):
+        thresh = 0.5 * (levels[:-1] + levels[1:])
+        edges = np.concatenate(([-np.inf], thresh, [np.inf]))
+        new_levels = np.empty_like(levels)
+        for k in range(m):
+            a, b = edges[k], edges[k + 1]
+            pa = 0.0 if np.isneginf(a) else 0.5 * (1.0 + math.erf(a * inv_sqrt2))
+            pb = 1.0 if np.isposinf(b) else 0.5 * (1.0 + math.erf(b * inv_sqrt2))
+            mass = max(pb - pa, 1e-15)
+            fa = 0.0 if np.isneginf(a) else inv_sqrt2pi * math.exp(-0.5 * a * a)
+            fb = 0.0 if np.isposinf(b) else inv_sqrt2pi * math.exp(-0.5 * b * b)
+            new_levels[k] = (fa - fb) / mass
+        levels = new_levels
+    thresh = 0.5 * (levels[:-1] + levels[1:])
+    # Exact normalized MSE for optimal Lloyd-Max quantizer on N(0, 1): 1 - E[Q(X)^2]
+    edges = np.concatenate(([-np.inf], thresh, [np.inf]))
+    eq2 = 0.0
+    for k in range(m):
+        a, b = edges[k], edges[k + 1]
+        pa = 0.0 if np.isneginf(a) else 0.5 * (1.0 + math.erf(a * inv_sqrt2))
+        pb = 1.0 if np.isposinf(b) else 0.5 * (1.0 + math.erf(b * inv_sqrt2))
+        eq2 += (pb - pa) * (levels[k] ** 2)
+    nmse = max(0.0, 1.0 - eq2)
+    res = (levels.astype(np.float32), thresh.astype(np.float32), float(nmse))
+    _GAUSS_LLOYD_CACHE[bits] = res
+    return res
+
+
+def pack_mixed_bit_residual(
+    matrix: torch.Tensor,
+    labels: torch.Tensor,
+    target_total_bytes: int,
+    num_classes: int = 100,
+    fit_indices: torch.Tensor | None = None,
+    center_rows: bool = True,
+    max_bits: int = 5,
+    uniform_bits: int | None = None,
+    use_class_residual: bool = True,
+) -> dict[str, Any]:
+    """Exact-budget class-conditional residual transform codec (mixed-bit or uniform PCA).
+
+    Fits class centroids (INT8), within-class residual PCA basis (INT8), per-component
+    bit allocation (1..max_bits via greedy Gaussian marginal distortion reduction), and
+    Lloyd-Max scales strictly on ``fit_indices`` (zero validation leakage).
+    Packs codes into an exact tight bitstream strictly within ``target_total_bytes``.
+    """
+    x = matrix.detach().cpu().float()
+    if center_rows:
+        x = x - x.mean(dim=1, keepdim=True)
+    N, D = x.shape
+    y = labels.detach().cpu().long()
+    fit_idx = fit_indices.detach().cpu().long() if fit_indices is not None else torch.arange(N, dtype=torch.long)
+    y_fit = y[fit_idx]
+
+    if use_class_residual:
+        m_c = torch.zeros(num_classes, D, dtype=torch.float32)
+        for c in range(num_classes):
+            mask = y_fit == c
+            if mask.any():
+                m_c[c] = x[fit_idx[mask]].mean(dim=0)
+        centroids_pack = quantize_fingerprints(m_c, mode="int8")
+        m_hat = dequantize_fingerprints(centroids_pack)
+        e_all = x - m_hat[y]
+        centroid_bytes = compute_pack_bytes(centroids_pack)
+    else:
+        g_mean = x[fit_idx].mean(dim=0, keepdim=True)
+        centroids_pack = {"mode": "fp16", "data": g_mean.half(), "shape": (1, D)}
+        m_hat = g_mean.half().float()
+        e_all = x - m_hat
+        centroid_bytes = compute_pack_bytes(centroids_pack)
+
+    # Fit PCA strictly on training-row residuals
+    e_fit = e_all[fit_idx]
+    cov = (e_fit.T @ e_fit) / float(max(1, len(fit_idx)))
+    evals, evecs = torch.linalg.eigh(cov.double())
+    order = torch.argsort(evals, descending=True)
+    evals = evals[order].clamp(min=0.0).float()
+    V = evecs[:, order].float()  # (D, D)
+    # Drop null modes (e.g. constant-shift zero eigenvalue when center_rows=True)
+    valid_d = int((evals > 1e-10 * evals[0].clamp(min=1e-12)).sum().item())
+    valid_d = max(1, min(valid_d, D))
+    evals = evals[:valid_d]
+    V = V[:, :valid_d]
+
+    # Distortion factors D(b) for b = 0..max_bits
+    dist_tbl = [1.0] + [_gaussian_lloyd_max_codebook(b)[2] for b in range(1, max_bits + 1)]
+
+    # Allocate bits greedily while respecting exact total byte budget (shared tables + bitstream)
+    bits_alloc = np.zeros(valid_d, dtype=np.int32)
+    n_active = 0
+
+    def _cost_bytes(total_bits_per_sample: int, active_cols: int) -> int:
+        # V_active INT8: (D, active_cols) -> per-row scale is D*2 bytes if row-quantized,
+        # or per-column scale (active_cols * (D + 2)) when stored transposed (active_cols, D)!
+        v_bytes = active_cols * (D + 2) if active_cols > 0 else 0
+        meta_bytes = active_cols * 3  # FP16 sigma (2B) + uint8 bit-width (1B) per active PC
+        stream_bytes = (N * total_bits_per_sample + 7) // 8
+        return centroid_bytes + v_bytes + meta_bytes + stream_bytes + 4
+
+    if uniform_bits is not None:
+        ub = int(uniform_bits)
+        for j in range(valid_d):
+            if _cost_bytes((j + 1) * ub, j + 1) <= target_total_bytes:
+                bits_alloc[j] = ub
+            else:
+                break
+    else:
+        cur_bits = 0
+        while True:
+            best_j = -1
+            best_gain = -1.0
+            for j in range(valid_d):
+                b = int(bits_alloc[j])
+                if b >= max_bits:
+                    continue
+                next_active = n_active + (1 if b == 0 else 0)
+                if _cost_bytes(cur_bits + 1, next_active) > target_total_bytes:
+                    continue
+                gain = float(evals[j].item()) * (dist_tbl[b] - dist_tbl[b + 1])
+                if gain > best_gain:
+                    best_gain = gain
+                    best_j = j
+            if best_j < 0 or best_gain <= 0.0:
+                break
+            if bits_alloc[best_j] == 0:
+                n_active += 1
+            bits_alloc[best_j] += 1
+            cur_bits += 1
+
+    active_idx = np.where(bits_alloc > 0)[0]
+    active_bits = bits_alloc[active_idx].astype(np.uint8)
+    V_act = V[:, active_idx]  # (D, d_act)
+    # Quantize V_act^T (d_act, D) so each principal component column has its own INT8 scale
+    V_pack = quantize_fingerprints(V_act.T.contiguous(), mode="int8")
+    V_hat = dequantize_fingerprints(V_pack).T  # (D, d_act)
+
+    # Project residuals onto quantized basis and quantize each component with exact b_j-bit Lloyd-Max
+    coeffs = (e_all @ V_hat).numpy()  # (N, d_act)
+    coeffs_fit = coeffs[fit_idx.numpy()]
+    sigmas = np.sqrt(np.mean(coeffs_fit ** 2, axis=0)).clip(min=1e-8).astype(np.float32)
+
+    # Pack bitstream tightly into uint8 array
+    total_b = int(active_bits.sum())
+    bit_chunks: list[np.ndarray] = []
+    for k_col, b in enumerate(active_bits):
+        b_int = int(b)
+        _, thresh, _ = _gaussian_lloyd_max_codebook(b_int)
+        z_col = coeffs[:, k_col] / sigmas[k_col]
+        codes = np.searchsorted(thresh, z_col).astype(np.uint8)  # in [0, 2^b - 1]
+        for shift in range(b_int - 1, -1, -1):
+            bit_chunks.append(((codes >> shift) & 1).astype(np.uint8))
+    if bit_chunks:
+        bit_matrix = np.stack(bit_chunks, axis=1).reshape(-1)  # length N * total_b
+        packed_stream = torch.from_numpy(np.packbits(bit_matrix))
+    else:
+        packed_stream = torch.zeros(0, dtype=torch.uint8)
+
+    return {
+        "mode": "mixed_bit_residual",
+        "use_class_residual": use_class_residual,
+        "centroids": centroids_pack,
+        "V_T": V_pack,
+        "sigmas": torch.from_numpy(sigmas).half(),
+        "bits": torch.from_numpy(active_bits),
+        "stream": packed_stream,
+        "shape": (N, D),
+        "total_bits_per_sample": total_b,
+    }
+
+
+def unpack_mixed_bit_residual(
+    pack: dict[str, Any],
+    labels: torch.Tensor | None = None,
+    device: torch.device | str = "cpu",
+) -> torch.Tensor:
+    """Reconstruct dense (N, D) float32 matrix from a ``mixed_bit_residual`` pack."""
+    N, D = pack["shape"]
+    if pack["use_class_residual"]:
+        assert labels is not None
+        m_hat = dequantize_fingerprints(pack["centroids"], device="cpu")
+        base = m_hat[labels.detach().cpu().long()]
+    else:
+        base = dequantize_fingerprints(pack["centroids"], device="cpu").expand(N, D)
+
+    active_bits = pack["bits"].numpy().astype(np.int32)
+    total_b = int(active_bits.sum())
+    if total_b == 0:
+        return base.to(device=device, dtype=torch.float32)
+
+    raw_bits = np.unpackbits(pack["stream"].numpy())[: N * total_b].reshape(N, total_b)
+    sigmas = pack["sigmas"].float().numpy()
+    d_act = len(active_bits)
+    coeffs_hat = np.empty((N, d_act), dtype=np.float32)
+    pos = 0
+    for k_col, b in enumerate(active_bits):
+        b_int = int(b)
+        levels, _, _ = _gaussian_lloyd_max_codebook(b_int)
+        codes = np.zeros(N, dtype=np.int32)
+        for s in range(b_int):
+            codes = (codes << 1) | raw_bits[:, pos + s].astype(np.int32)
+        pos += b_int
+        coeffs_hat[:, k_col] = levels[codes] * sigmas[k_col]
+
+    V_hat = dequantize_fingerprints(pack["V_T"], device="cpu").T  # (D, d_act)
+    recon = base + torch.from_numpy(coeffs_hat) @ V_hat.T
+    return recon.to(device=device, dtype=torch.float32)
 
 
 def pack_sparse_topk(
@@ -738,6 +985,7 @@ def build_csd_artifacts(
     save_norm_uint8: bool = False,
     class_mean_control: bool = False,
     residual_mode: str = "none",
+    residual_fallback: str = "none",
     save_classifier_readout: bool = False,
 ) -> dict[str, Any]:
     """Construct compact, offline distillation artifacts from extracted teacher representations.
@@ -830,6 +1078,7 @@ def build_csd_artifacts(
     phi_l2 = c_l2 @ R2  # (N, r2_eff)
     class_centroids_l3_pack: dict[str, Any] | None = None
     residual_gamma_val: torch.Tensor | None = None
+    fallback_pack: dict[str, Any] | None = None
     if residual_mode == "class_residual":
         # Factor out class centroids in projected space (strictly fit on src_idx_fit),
         # pack centroids in INT8 (0.12-0.25 B/img amortized), and spend the 2-bit
@@ -845,7 +1094,43 @@ def build_csd_artifacts(
         class_centroids_l3_pack = quantize_fingerprints(m_c, mode="int8")
         m_c_hat = dequantize_fingerprints(class_centroids_l3_pack)
         e_l3 = phi_l3 - m_c_hat[labels]
-        sample_jl_l3 = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
+
+        if residual_fallback in ("argmax", "norm"):
+            # One-bit per-row fallback (0.125 B/row + 4 B global fallback scale):
+            # rows where label conditioning disagrees with teacher geometry fall back
+            # to the global quantizer, neutralizing mis-conditioned outlier error.
+            if residual_fallback == "argmax":
+                fb_mask = labels != logits.argmax(dim=1)
+            else:
+                fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
+            fit_res_idx = src_idx_fit[~fb_mask[src_idx_fit]]
+            fit_fb_idx = src_idx_fit[fb_mask[src_idx_fit]]
+            if len(fit_res_idx) == 0:
+                fit_res_idx = src_idx_fit
+            sigma_r = e_l3[fit_res_idx].pow(2).mean().sqrt().clamp(min=1e-8)
+            if len(fit_fb_idx) > 0:
+                sigma_g = phi_l3[fit_fb_idx].pow(2).mean().sqrt().clamp(min=1e-8)
+            else:
+                sigma_g = phi_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
+            # Rescale fallback rows into the shared quantizer's normalized unit coordinates
+            # so a single packed 2-bit table stores both groups with zero padding waste.
+            target_for_quant = torch.where(
+                fb_mask.unsqueeze(1),
+                phi_l3 * (sigma_r / sigma_g),
+                e_l3,
+            )
+            sample_jl_l3 = quantize_fingerprints(target_for_quant, mode=quant, fit_indices=fit_res_idx)
+            fallback_pack = {
+                "mode": "fallback_1bit",
+                "bits": torch.from_numpy(np.packbits(fb_mask.numpy().astype(np.uint8))),
+                "sigma_g": sigma_g.reshape(1).to(torch.float32),
+                "shape": (int(fb_mask.numel()),),
+            }
+        elif residual_fallback == "none":
+            sample_jl_l3 = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
+        else:
+            raise ValueError(f"Unknown residual_fallback: {residual_fallback}")
+
         # Closed-form variance calibration scalar (4 bytes total, fit strictly on src_idx_fit)
         # correcting Lloyd-Max residual shrinkage so decoded features match true within-class energy.
         e_true_fit = c_l3[src_idx_fit] - m_c_full[src_labels_fit]
@@ -930,6 +1215,8 @@ def build_csd_artifacts(
         sample_jl_artifacts["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         sample_jl_artifacts["class_centroids_l3"] = class_centroids_l3_pack
+    if fallback_pack is not None:
+        sample_jl_artifacts["residual_fallback"] = fallback_pack
     if residual_gamma_val is not None:
         sample_jl_artifacts["residual_gamma"] = residual_gamma_val
     if readout_pack is not None:
@@ -948,6 +1235,8 @@ def build_csd_artifacts(
         l3_pack_for_bytes["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         l3_pack_for_bytes["class_centroids_l3"] = class_centroids_l3_pack
+    if fallback_pack is not None:
+        l3_pack_for_bytes["residual_fallback"] = fallback_pack
     if residual_gamma_val is not None:
         l3_pack_for_bytes["residual_gamma"] = residual_gamma_val
     if readout_pack is not None:
@@ -1034,6 +1323,20 @@ def reconstruct_l3_sketches(
         elif residual_control == "none":
             fp_base = m_hat[y_dev] + raw_l3
             fp_feat = m_hat[y_dev] + gamma * raw_l3
+            if "residual_fallback" in sample_jl_artifacts:
+                fb = sample_jl_artifacts["residual_fallback"]
+                n_rows = int(fb["shape"][0])
+                fb_mask = torch.from_numpy(
+                    np.unpackbits(fb["bits"].numpy())[:n_rows].astype(bool)
+                ).to(device=device)
+                sigma_g = fb["sigma_g"].to(device=device, dtype=torch.float32)
+                if "sigma" in sample_jl_artifacts["l3"]:
+                    sigma_r = sample_jl_artifacts["l3"]["sigma"].to(device=device, dtype=torch.float32).clamp(min=1e-8)
+                    raw_global = raw_l3 * (sigma_g / sigma_r)
+                else:
+                    raw_global = raw_l3
+                fp_base = torch.where(fb_mask.unsqueeze(1), raw_global, fp_base)
+                fp_feat = torch.where(fb_mask.unsqueeze(1), raw_global, fp_feat)
         else:
             raise ValueError(f"Unknown residual_control: {residual_control}")
     else:

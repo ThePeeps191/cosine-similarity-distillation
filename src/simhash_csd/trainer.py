@@ -65,10 +65,12 @@ from simhash_csd.core import (
     logit_standardize,
     make_random_matrix,
     nckd_loss_fn,
+    pack_mixed_bit_residual,
     reconstruct_l3_sketches,
     rkd_loss_fn,
     simhash_prototype_dist_loss,
     tung_sp_loss_fn,
+    unpack_mixed_bit_residual,
     unpack_sparse_topk,
     zkd_loss_fn,
 )
@@ -166,14 +168,60 @@ def _unwrap_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
 # Teacher training & offline extraction
 # ============================================================================
 
+def _compute_offline_logit_loss(
+    logits_f: torch.Tensor,
+    t_logits: torch.Tensor,
+    y: torch.Tensor,
+    loss_mode: str,
+    kd_temp: float,
+    kd_alpha: float,
+    dkd_alpha: float,
+    dkd_beta: float,
+    dist_beta: float,
+    dist_gamma: float,
+    dist_scale_t2: bool,
+    warm_scale: float,
+) -> torch.Tensor:
+    """Shared matched logit distillation consumer for all offline logit baselines."""
+    ce = F.cross_entropy(logits_f, y)
+    if loss_mode == "kd":
+        kd = F.kl_div(
+            F.log_softmax(logits_f / kd_temp, dim=1),
+            F.softmax(t_logits / kd_temp, dim=1),
+            reduction="batchmean",
+        ) * (kd_temp * kd_temp)
+        return (1.0 - kd_alpha) * ce + kd_alpha * kd
+    if loss_mode == "dkd":
+        return ce + warm_scale * dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
+    if loss_mode == "zkd":
+        return ce + (warm_scale * kd_alpha) * zkd_loss_fn(logits_f, t_logits, T=kd_temp)
+    if loss_mode == "zdkd":
+        return ce + warm_scale * dkd_loss_fn(
+            logit_standardize(logits_f), logit_standardize(t_logits),
+            y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta,
+        )
+    if loss_mode == "dist":
+        return ce + dist_loss_fn(
+            logits_f, t_logits, T=kd_temp, beta=dist_beta, gamma=dist_gamma, scale_by_t2=dist_scale_t2,
+        )
+    raise ValueError(f"Unknown offline_logit_loss mode: {loss_mode}")
+
+
 def train_teacher_model(
     config: Config,
     arch: str = "resnet56",
     epochs: int = 200,
     seed: int = 42,
     save_path: str | None = None,
+    save_final_only: bool = False,
+    eval_test_during_train: bool = True,
 ) -> dict[str, Any]:
-    """Train a teacher model on CIFAR-100 with fast GPU loader + AMP + torch.compile."""
+    """Train a teacher model on CIFAR-100 with fast GPU loader + AMP + torch.compile.
+
+    When ``save_final_only=True``, saves strictly the final-epoch weights (eliminating
+    test-epoch checkpoint selection). When ``eval_test_during_train=False``, evaluates
+    the test set only once at the final epoch.
+    """
     set_seed(seed)
     os.makedirs(config.results_dir, exist_ok=True)
     save_path = save_path or os.path.join(config.results_dir, f"teacher_{arch}_s{seed}.pth")
@@ -190,6 +238,7 @@ def train_teacher_model(
 
     history: dict[str, Any] = {
         "arch": arch, "seed": seed, "epochs": epochs, "scheduler": config.scheduler,
+        "save_final_only": save_final_only,
         "params": count_parameters(raw_model),
         "size_bytes": get_model_size_bytes(raw_model),
         "train_loss": [], "train_acc": [], "test_acc": [],
@@ -218,40 +267,51 @@ def train_teacher_model(
         scheduler.step()
         train_loss = r_loss / total
         train_acc = 100.0 * correct / total
-        _, test_acc = evaluate_model(raw_model, test_loader, config.device, tta=False)
 
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
-        history["test_acc"].append(test_acc)
-
-        if test_acc > best_acc:
-            best_acc = test_acc
-            best_state = _unwrap_state_dict(raw_model)
+        if eval_test_during_train or epoch == epochs:
+            _, test_acc = evaluate_model(raw_model, test_loader, config.device, tta=False)
+            history["test_acc"].append(test_acc)
+            if test_acc > best_acc:
+                best_acc = test_acc
+                best_state = _unwrap_state_dict(raw_model)
+        else:
+            test_acc = float("nan")
+            history["test_acc"].append(None)
 
         if epoch == 1 or epoch % 20 == 0 or epoch == epochs:
             elapsed = (time.time() - t0) / 60.0
+            test_s = f"{test_acc:.2f}%" if not math.isnan(test_acc) else "N/A"
             print(
                 f"[Teacher {arch}] Ep {epoch:3d}/{epochs} | "
                 f"LR {optimizer.param_groups[0]['lr']:.5f} | "
                 f"Loss {train_loss:.4f} | Train {train_acc:.2f}% | "
-                f"Test {test_acc:.2f}% | Best {best_acc:.2f}% | {elapsed:.1f}m",
+                f"Test {test_s} | Best {best_acc:.2f}% | {elapsed:.1f}m",
                 flush=True,
             )
 
-    assert best_state is not None
-    torch.save(best_state, save_path)
-    raw_model.load_state_dict(best_state)
+    final_state = _unwrap_state_dict(raw_model)
+    saved_state = final_state if save_final_only else (best_state if best_state is not None else final_state)
+    torch.save(saved_state, save_path)
+    raw_model.load_state_dict(saved_state)
     _, tta_acc = evaluate_model(raw_model, test_loader, config.device, tta=True)
 
     history["best_acc"] = best_acc
     history["last_acc"] = history["test_acc"][-1]
+    history["saved_acc"] = history["last_acc"] if save_final_only else best_acc
     history["tta_acc"] = tta_acc
     history["wall_minutes"] = (time.time() - t0) / 60.0
 
     hist_path = save_path.replace(".pth", "_history.json")
     with open(hist_path, "w") as f:
         json.dump(history, f, indent=2)
-    print(f"[Teacher {arch}] DONE: Best={best_acc:.2f}%, TTA={tta_acc:.2f}% in {history['wall_minutes']:.1f}m", flush=True)
+    print(
+        f"[Teacher {arch}] DONE ({'FINAL-ONLY' if save_final_only else 'BEST'}): "
+        f"Saved={history['saved_acc']:.2f}%, Last={history['last_acc']:.2f}%, "
+        f"TTA={tta_acc:.2f}% in {history['wall_minutes']:.1f}m",
+        flush=True,
+    )
     empty_cache(config.device)
     return history
 
@@ -364,6 +424,12 @@ def train_student(
     residual_mode: str = "none",        # "none", "class_residual"
     residual_boost: float | str = 1.0,  # float gamma or "auto" for closed-form variance calibration
     residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
+    residual_fallback: str = "none",    # "none", "argmax", "norm" (1-bit per-row fallback)
+    offline_logit_loss: str = "default",  # "default", "kd", "dkd", "zkd", "zdkd", "dist"
+    target_total_bytes: int | None = None,
+    mixed_max_bits: int = 5,
+    mixed_uniform_bits: int | None = None,
+    mixed_use_class_residual: bool = True,
     lam_sem_nckd: float = 0.0,
     sem_nckd_temp: float = 4.0,
     sem_loss_mode: str = "nckd",        # "nckd", "dkd", "kd", "dist"
@@ -429,7 +495,8 @@ def train_student(
     needs_index = method in (
         "csd_v41_sample", "csd_rel", "csd_pp", "csd_sample_proj",
         "csd_anchor_sample", "offline_sparse_kd", "offline_dist_oracle",
-        "offline_dkd_oracle", "offline_kd_oracle",
+        "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
+        "offline_mixed_logit", "offline_uniform_logit",
         "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
     test_loader = None
@@ -509,7 +576,8 @@ def train_student(
 
     offline_methods = {
         "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
-        "offline_dkd_oracle", "offline_kd_oracle",
+        "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
+        "offline_mixed_logit", "offline_uniform_logit",
         "csd_v41_class", "csd_v41_sample",
         "csd_proto_random", "csd_proto", "csd_rel",
         "csd_sample_proj", "csd_anchor_sample", "csd_pp",
@@ -574,7 +642,11 @@ def train_student(
                 save_norm_uint8=save_norm_uint8,
                 class_mean_control=class_mean_control,
                 residual_mode=residual_mode,
-                save_classifier_readout=(lam_sem_nckd > 0.0),
+                residual_fallback=residual_fallback,
+                save_classifier_readout=(
+                    lam_sem_nckd > 0.0
+                    or method in ("offline_mixed_logit", "offline_uniform_logit")
+                ),
             )
 
             if method == "offline_class_kd":
@@ -585,9 +657,38 @@ def train_student(
                 offline_logits_table = unpack_sparse_topk(artifacts["offline_sparse_logits"], device=device)
                 storage_bytes = artifacts["storage_bytes"]["offline_sparse_logits"]
 
-            elif method in ("offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
-                offline_logits_table = teacher_data["logits"].float().to(device)
-                storage_bytes = compute_pack_bytes(teacher_data["logits"].float())
+            elif method in ("offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle"):
+                if quant == "fp16":
+                    raw_l = teacher_data["logits"].half()
+                    offline_logits_table = raw_l.float().to(device)
+                    storage_bytes = compute_pack_bytes(raw_l)
+                else:
+                    raw_l = teacher_data["logits"].float()
+                    offline_logits_table = raw_l.to(device)
+                    storage_bytes = compute_pack_bytes(raw_l)
+
+            elif method in ("offline_mixed_logit", "offline_uniform_logit"):
+                budget_b = (
+                    int(target_total_bytes)
+                    if target_total_bytes is not None
+                    else int(artifacts["storage_bytes"]["csd_rel_l3"])
+                )
+                u_bits = (2 if mixed_uniform_bits is None else int(mixed_uniform_bits)) if method == "offline_uniform_logit" else None
+                m_pack = pack_mixed_bit_residual(
+                    teacher_data["logits"],
+                    teacher_data["labels"],
+                    target_total_bytes=budget_b,
+                    num_classes=config.num_classes,
+                    fit_indices=tr_idx_fit,
+                    center_rows=True,
+                    max_bits=mixed_max_bits,
+                    uniform_bits=u_bits,
+                    use_class_residual=mixed_use_class_residual,
+                )
+                offline_logits_table = unpack_mixed_bit_residual(
+                    m_pack, labels=teacher_data["labels"], device=device,
+                )
+                storage_bytes = compute_pack_bytes(m_pack)
 
             elif method == "csd_proto":
                 ca = artifacts["class_artifacts"]
@@ -877,7 +978,12 @@ def train_student(
                 device.type, dtype=config.amp_dtype,
                 enabled=config.use_amp and device.type in ("cuda", "mps"),
             ):
-                if method in ("baseline", "label_smooth", "kd_online", "zkd_online", "dist_online", "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle"):
+                if method in (
+                    "baseline", "label_smooth", "kd_online", "zkd_online", "dist_online",
+                    "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
+                    "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
+                    "offline_mixed_logit", "offline_uniform_logit",
+                ):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -941,7 +1047,7 @@ def train_student(
                     ):
                         t_logits = online_teacher(x).float()
                 ce = F.cross_entropy(logits_f, y)
-                loss = ce + kd_alpha * zkd_loss_fn(logits_f, t_logits, T=kd_temp)
+                loss = ce + (warm_scale * kd_alpha) * zkd_loss_fn(logits_f, t_logits, T=kd_temp)
 
             elif method == "dist_online":
                 assert online_teacher is not None
@@ -1057,49 +1163,37 @@ def train_student(
             elif method == "offline_class_kd":
                 assert offline_logits_table is not None
                 t_logits = offline_logits_table[y]
-                ce = F.cross_entropy(logits_f, y)
-                kd = F.kl_div(
-                    F.log_softmax(logits_f / kd_temp, dim=1),
-                    F.softmax(t_logits / kd_temp, dim=1),
-                    reduction="batchmean",
-                ) * (kd_temp * kd_temp)
-                loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
+                lmode = "kd" if offline_logit_loss == "default" else offline_logit_loss
+                loss = _compute_offline_logit_loss(
+                    logits_f, t_logits, y, lmode, kd_temp, kd_alpha,
+                    dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
+                )
 
             elif method == "offline_sparse_kd":
                 assert offline_logits_table is not None and idx is not None
                 t_logits = offline_logits_table[idx]
-                ce = F.cross_entropy(logits_f, y)
-                kd = F.kl_div(
-                    F.log_softmax(logits_f / kd_temp, dim=1),
-                    F.softmax(t_logits / kd_temp, dim=1),
-                    reduction="batchmean",
-                ) * (kd_temp * kd_temp)
-                loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
+                lmode = "kd" if offline_logit_loss == "default" else offline_logit_loss
+                loss = _compute_offline_logit_loss(
+                    logits_f, t_logits, y, lmode, kd_temp, kd_alpha,
+                    dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
+                )
 
-            elif method == "offline_dist_oracle":
+            elif method in ("offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle", "offline_mixed_logit", "offline_uniform_logit"):
                 assert offline_logits_table is not None and idx is not None
                 t_logits = offline_logits_table[idx]
-                ce = F.cross_entropy(logits_f, y)
-                dist = dist_loss_fn(logits_f, t_logits, T=kd_temp, beta=dist_beta, gamma=dist_gamma, scale_by_t2=dist_scale_t2)
-                loss = ce + dist
-
-            elif method == "offline_dkd_oracle":
-                assert offline_logits_table is not None and idx is not None
-                t_logits = offline_logits_table[idx]
-                ce = F.cross_entropy(logits_f, y)
-                dkd = dkd_loss_fn(logits_f, t_logits, y, T=kd_temp, alpha=dkd_alpha, beta=dkd_beta)
-                loss = ce + warm_scale * dkd
-
-            elif method == "offline_kd_oracle":
-                assert offline_logits_table is not None and idx is not None
-                t_logits = offline_logits_table[idx]
-                ce = F.cross_entropy(logits_f, y)
-                kd = F.kl_div(
-                    F.log_softmax(logits_f / kd_temp, dim=1),
-                    F.softmax(t_logits / kd_temp, dim=1),
-                    reduction="batchmean",
-                ) * (kd_temp * kd_temp)
-                loss = (1.0 - kd_alpha) * ce + kd_alpha * kd
+                default_map = {
+                    "offline_dist_oracle": "dist",
+                    "offline_dkd_oracle": "dkd",
+                    "offline_kd_oracle": "kd",
+                    "offline_zkd_oracle": "zkd",
+                    "offline_mixed_logit": "zkd",
+                    "offline_uniform_logit": "zkd",
+                }
+                lmode = default_map[method] if offline_logit_loss == "default" else offline_logit_loss
+                loss = _compute_offline_logit_loss(
+                    logits_f, t_logits, y, lmode, kd_temp, kd_alpha,
+                    dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
+                )
 
             elif method in ("csd_v41_class", "csd_v41_sample"):
                 assert f_l3_f is not None and R3_shared is not None and fp_l3_table is not None

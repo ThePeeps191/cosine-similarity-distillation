@@ -639,6 +639,153 @@ def test_trainer_resume_branching_and_distill_decay(tmp_path, monkeypatch):
     assert len(h2["val_acc"]) == 2 and h2["val_only"] is True
 
 
+def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
+    """Verify 4-bit Lloyd-Max, mixed-bit class-residual codec budget & zero-leakage, and 1-bit fallback."""
+    from simhash_csd.core import (
+        build_csd_artifacts,
+        compute_pack_bytes,
+        dequantize_fingerprints,
+        pack_mixed_bit_residual,
+        quantize_fingerprints,
+        reconstruct_l3_sketches,
+        unpack_mixed_bit_residual,
+        zkd_loss_fn,
+    )
+
+    torch.manual_seed(202)
+    N, K, C = 250, 10, 48
+    tr_idx = torch.arange(200, dtype=torch.long)
+
+    # 1. 4-bit Lloyd-Max quantization & distortion (< 0.012 theoretical ~0.0095)
+    x = torch.randn(2000, 32) * 0.5
+    p4 = quantize_fingerprints(x, mode="4bit_lloyd", fit_indices=torch.arange(1500))
+    assert compute_pack_bytes(p4) == 2000 * 16 + 4
+    x4 = dequantize_fingerprints(p4)
+    rel_mse4 = ((x - x4).pow(2).mean() / x.pow(2).mean()).item()
+    assert 0.006 < rel_mse4 < 0.015, f"Unexpected 4-bit Lloyd-Max distortion: {rel_mse4}"
+
+    # 2. Mixed-bit class-residual codec: exact budget + zero validation leakage
+    labels = torch.arange(N, dtype=torch.long) % K
+    class_mu = torch.randn(K, K) * 3.0
+    logits1 = class_mu[labels] + 0.5 * torch.randn(N, K)
+    logits2 = logits1.clone()
+    logits2[200:] += 200.0  # massively perturb held-out val rows
+    budget = 250 * 4 + 500
+    pk1 = pack_mixed_bit_residual(logits1, labels, target_total_bytes=budget, num_classes=K, fit_indices=tr_idx)
+    pk2 = pack_mixed_bit_residual(logits2, labels, target_total_bytes=budget, num_classes=K, fit_indices=tr_idx)
+    assert compute_pack_bytes(pk1) <= budget
+    rec1 = unpack_mixed_bit_residual(pk1, labels=labels)
+    rec2 = unpack_mixed_bit_residual(pk2, labels=labels)
+    assert torch.equal(rec1[tr_idx], rec2[tr_idx]), "Mixed-bit residual codec leaked validation rows!"
+    zkl = zkd_loss_fn(rec1[tr_idx], logits1[tr_idx], T=2.0).item()
+    assert zkl < 0.05, f"Mixed-bit codec reconstruction Z-KL too high: {zkl}"
+
+    # 3. 1-bit fallback on mis-conditioned rows + zero validation leakage
+    f_centers = torch.randn(K, C) * 3.0
+    f_l3 = f_centers[labels] + 0.3 * torch.randn(N, C)
+    W_T = f_centers.clone()
+    logits_f = f_l3 @ W_T.T
+    # Corrupt 10% of conditioning labels while keeping teacher features & logits fixed
+    noisy_labels = labels.clone()
+    noisy_labels[:25] = (noisy_labels[:25] + 1) % K
+    td_a = {
+        "l2": torch.randn(N, 16), "l3": f_l3, "logits": logits_f,
+        "labels": noisy_labels, "classifier_weight": W_T,
+    }
+    td_b = {k: v.clone() for k, v in td_a.items()}
+    td_b["l3"][200:] -= 80.0
+    td_b["logits"][200:] += 80.0
+
+    a_plain = build_csd_artifacts(
+        td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_fallback="none", save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    a_fb1 = build_csd_artifacts(
+        td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_fallback="argmax", save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    a_fb2 = build_csd_artifacts(
+        td_b, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_fallback="argmax", save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    _, z_plain = reconstruct_l3_sketches(a_plain["sample_jl_artifacts"], labels=noisy_labels)
+    fp_fb1, z_fb1 = reconstruct_l3_sketches(a_fb1["sample_jl_artifacts"], labels=noisy_labels)
+    fp_fb2, z_fb2 = reconstruct_l3_sketches(a_fb2["sample_jl_artifacts"], labels=noisy_labels)
+    assert z_plain is not None and z_fb1 is not None and z_fb2 is not None
+    assert torch.equal(fp_fb1[tr_idx], fp_fb2[tr_idx]), "1-bit fallback leaked validation rows!"
+    assert torch.equal(z_fb1[tr_idx], z_fb2[tr_idx]), "1-bit fallback readout leaked validation rows!"
+    # Fallback must sharply lower Z-KL under 10% label perturbation!
+    zkl_plain = zkd_loss_fn(z_plain[tr_idx], logits_f[tr_idx], T=2.0).item()
+    zkl_fb = zkd_loss_fn(z_fb1[tr_idx], logits_f[tr_idx], T=2.0).item()
+    assert zkl_fb < 0.5 * zkl_plain, f"1-bit fallback failed to repair Z-KL: fb={zkl_fb:.4f} vs plain={zkl_plain:.4f}"
+    # Exact fallback overhead: ceil(N/8) + 4 bytes
+    diff_bytes = a_fb1["storage_bytes"]["csd_rel_l3"] - a_plain["storage_bytes"]["csd_rel_l3"]
+    assert diff_bytes == (N + 7) // 8 + 4
+
+
+def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch):
+    """Verify offline_mixed_logit, offline_class_kd (DKD/Z-KD), and offline_zkd_oracle train cleanly."""
+    import simhash_csd.trainer as tr
+    from simhash_csd.config import Config
+
+    class DummyLoader:
+        def __init__(self, n: int, return_index: bool):
+            self.n = n
+            self.return_index = return_index
+            self.original_indices = torch.arange(n, dtype=torch.long)
+            self.labels = torch.arange(n, dtype=torch.long) % 10
+
+        def __len__(self):
+            return 1
+
+        def __iter__(self):
+            x = torch.randn(8, 3, 32, 32)
+            y = torch.arange(8, dtype=torch.long) % 10
+            if self.return_index:
+                yield x, y, torch.arange(8, dtype=torch.long)
+            else:
+                yield x, y
+
+    monkeypatch.setattr(
+        tr, "get_fast_cifar100_loaders",
+        lambda config, return_index=False, val_fraction=0.0, split_seed=0, batch_size=None: (
+            DummyLoader(8, return_index), DummyLoader(8, False), DummyLoader(8, False)
+        ),
+    )
+    cfg = Config()
+    cfg.device = torch.device("cpu")
+    cfg.use_amp = False
+    cfg.use_compile = False
+    cfg.num_classes = 10
+    cfg.results_dir = str(tmp_path)
+
+    torch.manual_seed(7)
+    td = {
+        "l2": torch.randn(16, 32),
+        "l3": torch.randn(16, 64),
+        "logits": torch.randn(16, 10),
+        "labels": torch.arange(16, dtype=torch.long) % 10,
+        "classifier_weight": torch.randn(10, 64),
+    }
+    for method, kw in (
+        ("offline_mixed_logit", dict(r=32, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)),
+        ("offline_class_kd", dict(offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
+        ("offline_sparse_kd", dict(top_m=4, offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)),
+        ("offline_zkd_oracle", dict(quant="fp16", kd_temp=2.0, kd_alpha=9.0)),
+    ):
+        h = tr.train_student(
+            cfg, method=method, student_arch="resnet20", teacher_data=td,
+            epochs=1, seed=42, val_fraction=0.1, val_split_seed=0, save_ckpt=False,
+            tag=f"t_{method}", **kw,
+        )
+        assert h["val_only"] is True and h["best_test_acc"] is None
+        assert h["storage_bytes"] > 0
+
+
+
 
 
 
