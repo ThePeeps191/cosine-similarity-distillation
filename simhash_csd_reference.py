@@ -34,10 +34,24 @@ class OfflineSketchTable:
     r: int
     mode: str  # "2bit_lloyd" or "1bit"
     sigma: float = 1.0  # 1 global float32 scale (4 bytes total, 0 per-sample scale bytes)
+    # Optional Tier-II class-conditional residual + INT8 linear readout + 1-bit fallback tables
+    centroids_q: torch.Tensor | None = None      # int8 (K, r)
+    centroids_scale: torch.Tensor | None = None  # fp16 (K,)
+    readout_w_q: torch.Tensor | None = None      # int8 (K, r)
+    readout_w_scale: torch.Tensor | None = None  # fp16 (K,)
+    mean_logits: torch.Tensor | None = None      # fp16 (K,)
+    fallback_bits: torch.Tensor | None = None    # uint8 (ceil(N/8),)
+    fallback_sigma_g: float = 0.0
 
     @property
     def nbytes(self) -> int:
-        return int(self.packed.numel()) + (4 if self.mode == "2bit_lloyd" else 0)
+        total = int(self.packed.numel()) + (4 if self.mode == "2bit_lloyd" else 0)
+        for t in (self.centroids_q, self.centroids_scale, self.readout_w_q, self.readout_w_scale, self.mean_logits, self.fallback_bits):
+            if t is not None:
+                total += int(t.numel() * t.element_size())
+        if self.fallback_bits is not None:
+            total += 4
+        return total
 
 
 # ============================================================================
@@ -113,14 +127,116 @@ def extract_offline_sketches(
 
 
 @torch.no_grad()
-def unpack_sketches(table: OfflineSketchTable, idx: torch.Tensor, device: torch.device) -> torch.Tensor:
-    """Decode mini-batch sketches on the fly into float32 (B, r) targets."""
+def _pack_2bit(z: torch.Tensor, sigma: float) -> torch.Tensor:
+    z_std = z / max(float(sigma), 1e-8)
+    codes = torch.zeros_like(z_std, dtype=torch.uint8)
+    codes = torch.where(z_std >= -LLOYD2_THRESH, torch.ones_like(codes), codes)
+    codes = torch.where(z_std >= 0.0, torch.full_like(codes, 2), codes)
+    codes = torch.where(z_std >= LLOYD2_THRESH, torch.full_like(codes, 3), codes)
+    r = z.shape[1]
+    pad = (-r) % 4
+    if pad:
+        codes = F.pad(codes, (0, pad))
+    g = codes.view(z.shape[0], -1, 4)
+    return ((g[:, :, 0] << 6) | (g[:, :, 1] << 4) | (g[:, :, 2] << 2) | g[:, :, 3]).contiguous()
+
+
+@torch.no_grad()
+def _quant_int8(mat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    scale = mat.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
+    q = torch.round(mat / scale).clamp(-127, 127).to(torch.int8)
+    return q.contiguous(), scale.half().squeeze(1).contiguous()
+
+
+@torch.no_grad()
+def extract_class_residual_sketches(
+    teacher_feats: torch.Tensor,
+    labels: torch.Tensor,
+    classifier_weight: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    r: int = 60,
+    num_classes: int = 100,
+    seed: int = 0,
+    use_1bit_fallback: bool = True,
+    fit_indices: torch.Tensor | None = None,
+) -> OfflineSketchTable:
+    """Tier II: Class-Conditional Residual 2-Bit Sketch + INT8 Readout (+ optional 1-bit fallback).
+
+    Preserves relative feature magnitudes via global RMS normalization so a shared INT8
+    projected classifier reconstructs full-vocabulary teacher logits from the same 2-bit sketch.
+    """
+    f = teacher_feats.float()
+    y = labels.long()
+    fit = fit_indices if fit_indices is not None else torch.arange(len(f))
+    mu = f[fit].mean(dim=0, keepdim=True)
+    d = f - mu
+    rms = float(d[fit].norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8).item())
+    x = d / rms
+    proj_mat = build_pca_rand_orth(x[fit], r=r, seed=seed)
+    h = x @ proj_mat
+
+    # Fit and INT8-quantize shared class centroids strictly on fit rows
+    m_c = torch.zeros(num_classes, r)
+    for c in range(num_classes):
+        mask = y[fit] == c
+        if mask.any():
+            m_c[c] = h[fit[mask]].mean(dim=0)
+    cq, cs = _quant_int8(m_c)
+    m_hat = cq.float() * cs.float().unsqueeze(1)
+    res = h - m_hat[y]
+
+    fb_bits, sigma_g = None, 0.0
+    if use_1bit_fallback:
+        fb = y != teacher_logits.argmax(dim=1)
+        fit_r = fit[~fb[fit]]
+        fit_r = fit_r if len(fit_r) > 0 else fit
+        sigma_r = float(res[fit_r].pow(2).mean().sqrt().clamp(min=1e-8).item())
+        sigma_g = float(h[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
+        enc_target = torch.where(fb.unsqueeze(1), h * (sigma_r / sigma_g), res)
+        pad_fb = (-len(fb)) % 8
+        fb_u8 = F.pad(fb.to(torch.uint8), (0, pad_fb)).view(-1, 8)
+        fb_bits = (fb_u8 << torch.arange(7, -1, -1, dtype=torch.uint8)).sum(dim=-1, dtype=torch.uint8)
+    else:
+        sigma_r = float(res[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
+        enc_target = res
+
+    packed = _pack_2bit(enc_target, sigma_r)
+    wq, ws = _quant_int8((rms * (classifier_weight.float() @ proj_mat)).float())
+    mean_lg = teacher_logits[fit].float().mean(dim=0).half()
+    return OfflineSketchTable(
+        packed=packed, r=r, mode="2bit_lloyd", sigma=sigma_r,
+        centroids_q=cq, centroids_scale=cs, readout_w_q=wq, readout_w_scale=ws,
+        mean_logits=mean_lg, fallback_bits=fb_bits, fallback_sigma_g=sigma_g,
+    )
+
+
+@torch.no_grad()
+def unpack_sketches(
+    table: OfflineSketchTable,
+    idx: torch.Tensor,
+    device: torch.device,
+    labels: torch.Tensor | None = None,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """Decode mini-batch sketches on the fly into (B, r) features (and (B, K) logits if readout attached)."""
     sub = table.packed[idx.to(table.packed.device)].to(device)
     if table.mode == "2bit_lloyd":
         shifts = torch.tensor([6, 4, 2, 0], device=device, dtype=torch.uint8)
         codes = ((sub.unsqueeze(-1) >> shifts) & 3).reshape(sub.size(0), -1)[:, : table.r].long()
-        lut = torch.tensor(LLOYD2_LEVELS, device=device, dtype=torch.float32) * table.sigma
-        return lut[codes]
+        q_vals = torch.tensor(LLOYD2_LEVELS, device=device, dtype=torch.float32)[codes]
+        h = q_vals * table.sigma
+        if table.centroids_q is not None and table.centroids_scale is not None:
+            assert labels is not None, "labels required for class-residual decoding"
+            m_hat = table.centroids_q.to(device).float() * table.centroids_scale.to(device).float().unsqueeze(1)
+            h = m_hat[labels.to(device).long()] + h
+            if table.fallback_bits is not None:
+                i_dev = idx.to(table.fallback_bits.device).long()
+                fb = ((table.fallback_bits[i_dev >> 3] >> (7 - (i_dev & 7))) & 1).bool().to(device)
+                h = torch.where(fb.unsqueeze(1), q_vals * table.fallback_sigma_g, h)
+        if table.readout_w_q is not None and table.readout_w_scale is not None and table.mean_logits is not None:
+            w_hat = table.readout_w_q.to(device).float() * table.readout_w_scale.to(device).float().unsqueeze(1)
+            logits = h @ w_hat.T + table.mean_logits.to(device).float().unsqueeze(0)
+            return h, logits
+        return h
     shifts = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], device=device, dtype=torch.uint8)
     bits = ((sub.unsqueeze(-1) >> shifts) & 1).reshape(sub.size(0), -1)[:, : table.r]
     return bits.float().mul_(2.0).sub_(1.0)

@@ -834,6 +834,48 @@ def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch
     assert h_ns["val_only"] is True and h_ns["storage_bytes"] > 0
 
 
+def test_standalone_reference_tier2_class_residual_and_fallback():
+    """Verify simhash_csd_reference Tier II class-residual + INT8 readout + 1-bit fallback."""
+    from simhash_csd_reference import extract_class_residual_sketches, unpack_sketches
+
+    torch.manual_seed(99)
+    n, d, k, r = 120, 64, 10, 32
+    y = torch.arange(n) % k
+    centers = torch.randn(k, d) * 2.5
+    feats = centers[y] + 0.35 * torch.randn(n, d)
+    w_cls = centers.clone()
+    logits = feats @ w_cls.T
+    # Perturb 10% of conditioning labels to trigger 1-bit fallback rows
+    y_noisy = y.clone()
+    y_noisy[:12] = (y_noisy[:12] + 1) % k
+    fit_idx = torch.arange(100)
+
+    tbl_plain = extract_class_residual_sketches(
+        feats, y_noisy, w_cls, logits, r=r, num_classes=k, seed=0,
+        use_1bit_fallback=False, fit_indices=fit_idx,
+    )
+    tbl_fb = extract_class_residual_sketches(
+        feats, y_noisy, w_cls, logits, r=r, num_classes=k, seed=0,
+        use_1bit_fallback=True, fit_indices=fit_idx,
+    )
+    # Exact byte overhead of 1-bit fallback: ceil(N/8) + 4 bytes for fallback_sigma_g
+    assert tbl_fb.nbytes == tbl_plain.nbytes + ((n + 7) // 8) + 4
+
+    idx = torch.arange(n)
+    h_plain, lg_plain = unpack_sketches(tbl_plain, idx, device=torch.device("cpu"), labels=y_noisy)
+    h_fb, lg_fb = unpack_sketches(tbl_fb, idx, device=torch.device("cpu"), labels=y_noisy)
+    assert h_plain.shape == (n, r) and lg_plain.shape == (n, k)
+    assert h_fb.shape == (n, r) and lg_fb.shape == (n, k)
+
+    # Fallback repairs top-1 agreement on the mis-conditioned rows
+    t_top1 = logits.argmax(dim=1)
+    agree_plain = (lg_plain[:12].argmax(dim=1) == t_top1[:12]).float().mean().item()
+    agree_fb = (lg_fb[:12].argmax(dim=1) == t_top1[:12]).float().mean().item()
+    assert agree_fb > agree_plain, f"Expected fallback repair on noisy rows: {agree_fb} vs {agree_plain}"
+    assert (lg_fb.argmax(dim=1) == t_top1).float().mean().item() > 0.90
+
+
+
 
 
 

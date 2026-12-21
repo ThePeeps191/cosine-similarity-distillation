@@ -55,6 +55,7 @@ MODULES = [
     "scripts.run_icml_confirmatory",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",
+    "scripts.generate_icml_figures",
     "scripts.storage_audit",
     "simhash_csd_reference",
     "main",
