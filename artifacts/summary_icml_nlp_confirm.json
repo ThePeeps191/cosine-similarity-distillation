@@ -1,0 +1,496 @@
+{
+  "protocol": "335M BGE-large -> 11.2M BERT-mini, 50k NLI, bf16, matched_order_gen=True, symmetric dev sweep",
+  "n_stsb_test_all": 1379,
+  "n_stsb_test_decontam": 1288,
+  "seeds": [
+    42,
+    123,
+    456
+  ],
+  "dev_sweeps": {
+    "1bit_r256": {
+      "0.5": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.20154913962395,
+        "dev_spearman_std": 1.2454381190251695,
+        "dev_pearson_mean": 74.03409481048584,
+        "dev_pearson_std": 2.216401610751491,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.130175399780274,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "1.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.38601074367756,
+        "dev_spearman_std": 1.1259086736617496,
+        "dev_pearson_mean": 74.20059740543365,
+        "dev_pearson_std": 2.282829258689511,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.102867579460145,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "2.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.45112144908043,
+        "dev_spearman_std": 1.0850805790167661,
+        "dev_pearson_mean": 74.05881583690643,
+        "dev_pearson_std": 2.3100645521972507,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.082939124107362,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      }
+    },
+    "2bit_r128": {
+      "0.5": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.66692113551977,
+        "dev_spearman_std": 0.9372526517168094,
+        "dev_pearson_mean": 75.5033552646637,
+        "dev_pearson_std": 1.3700170283254192,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.155175828933714,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "1.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.86770031846349,
+        "dev_spearman_std": 0.9954913884646966,
+        "dev_pearson_mean": 75.76632797718048,
+        "dev_pearson_std": 1.2893100281119083,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.20317373275757,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "2.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 79.10895591839508,
+        "dev_spearman_std": 1.0506991285397886,
+        "dev_pearson_mean": 75.9135365486145,
+        "dev_pearson_std": 1.3757911465714117,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.2005419254303,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      }
+    },
+    "4bit_r64": {
+      "0.5": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 77.20713792533857,
+        "dev_spearman_std": 0.32786157580590775,
+        "dev_pearson_mean": 72.70447909832001,
+        "dev_pearson_std": 0.4379689763009553,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.193088793754576,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "1.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 77.93636922153094,
+        "dev_spearman_std": 0.2768026006283368,
+        "dev_pearson_mean": 73.62131774425507,
+        "dev_pearson_std": 0.44070009208446126,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.16809561252594,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "2.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 78.29041455264624,
+        "dev_spearman_std": 0.07213860074208038,
+        "dev_pearson_mean": 74.16542172431946,
+        "dev_pearson_std": 0.14482500085313407,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600008,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8505307473463,
+        "compression_vs_fp16_cache": 63.99968000159999,
+        "sec_per_epoch": 19.164863491058348,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      }
+    },
+    "int8_ang_r32": {
+      "0.5": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 75.83987886011607,
+        "dev_spearman_std": 0.09698481157594101,
+        "dev_pearson_mean": 70.6451416015625,
+        "dev_pearson_std": 0.169430331013794,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.185203719139096,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "1.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 76.13483799437418,
+        "dev_spearman_std": 0.23156978519625723,
+        "dev_pearson_mean": 71.34038805961609,
+        "dev_pearson_std": 0.35574468954105215,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.15251636505127,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      },
+      "2.0": {
+        "n_seeds": 2,
+        "dev_spearman_mean": 76.48733956423868,
+        "dev_spearman_std": 0.3357375028258176,
+        "dev_pearson_mean": 72.0553994178772,
+        "dev_pearson_std": 0.6634082543008765,
+        "test_spearman_mean": null,
+        "test_spearman_std": null,
+        "test_pearson_mean": null,
+        "test_pearson_std": null,
+        "storage_bytes": 1600004,
+        "storage_str": "1.53 MB",
+        "compression_vs_teacher": 837.8526253684366,
+        "compression_vs_fp16_cache": 63.9998400004,
+        "sec_per_epoch": 19.160280609130858,
+        "per_seed_test_spearman": null,
+        "per_seed_test_pearson": null
+      }
+    }
+  },
+  "selected_lam_bg": {
+    "1bit_r256": 2.0,
+    "2bit_r128": 2.0,
+    "4bit_r64": 2.0,
+    "int8_ang_r32": 2.0
+  },
+  "test_results": {
+    "1bit_r256": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 78.74421005449402,
+      "dev_spearman_std": 0.9300764403208293,
+      "dev_pearson_mean": 74.85558191935222,
+      "dev_pearson_std": 2.142080745265026,
+      "test_spearman_mean": 69.99851543998251,
+      "test_spearman_std": 0.8619943722834422,
+      "test_pearson_mean": 69.02229189872742,
+      "test_pearson_std": 1.2180819481976217,
+      "storage_bytes": 1600004,
+      "storage_str": "1.53 MB",
+      "compression_vs_teacher": 837.8526253684366,
+      "compression_vs_fp16_cache": 63.9998400004,
+      "sec_per_epoch": 19.10960218111674,
+      "per_seed_test_spearman": [
+        69.0047750412747,
+        70.54431735533268,
+        70.44645392334019
+      ],
+      "per_seed_test_pearson": [
+        67.62754917144775,
+        69.56236362457275,
+        69.87696290016174
+      ],
+      "test_spearman_decontam_mean": 68.1685216107425,
+      "test_spearman_decontam_std": 0.8806343158312887,
+      "test_pearson_decontam_mean": 67.55478779474895,
+      "per_seed_test_spearman_decontam": [
+        67.15266772982511,
+        68.71578641703616,
+        68.63711068536624
+      ],
+      "final_test_spearman_mean": 70.04818298730413,
+      "final_test_spearman_std": 0.9039794859824951,
+      "final_test_pearson_mean": 69.01406049728394,
+      "per_seed_final_test_spearman": [
+        69.0047750412747,
+        70.54431735533268,
+        70.59545656530503
+      ]
+    },
+    "2bit_r128": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 79.13626290471109,
+      "dev_spearman_std": 0.7171075423671254,
+      "dev_pearson_mean": 75.96942186355591,
+      "dev_pearson_std": 0.9467581953917987,
+      "test_spearman_mean": 70.51804973393392,
+      "test_spearman_std": 0.41883951010720744,
+      "test_pearson_mean": 69.79308327039082,
+      "test_pearson_std": 0.4072315013750269,
+      "storage_bytes": 1600008,
+      "storage_str": "1.53 MB",
+      "compression_vs_teacher": 837.8505307473463,
+      "compression_vs_fp16_cache": 63.99968000159999,
+      "sec_per_epoch": 19.206350406010944,
+      "per_seed_test_spearman": [
+        70.99991417267175,
+        70.31291600946003,
+        70.24131901966997
+      ],
+      "per_seed_test_pearson": [
+        70.26293277740479,
+        69.57454681396484,
+        69.54177021980286
+      ],
+      "test_spearman_decontam_mean": 68.7206256218721,
+      "test_spearman_decontam_std": 0.3906262184275876,
+      "test_pearson_decontam_mean": 68.35180918375652,
+      "per_seed_test_spearman_decontam": [
+        69.16684199662173,
+        68.55458802851913,
+        68.44044684047542
+      ],
+      "final_test_spearman_mean": 70.5136656863477,
+      "final_test_spearman_std": 0.42323019351916347,
+      "final_test_pearson_mean": 69.73860462506612,
+      "per_seed_final_test_spearman": [
+        70.99991417267175,
+        70.31291600946003,
+        70.2281668769113
+      ]
+    },
+    "4bit_r64": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 78.24380784311052,
+      "dev_spearman_std": 0.09142795682354671,
+      "dev_pearson_mean": 74.14572636286418,
+      "dev_pearson_std": 0.11247116436459956,
+      "test_spearman_mean": 69.2778421660408,
+      "test_spearman_std": 0.2905036796530882,
+      "test_pearson_mean": 67.85123745600383,
+      "test_pearson_std": 0.2594492340316899,
+      "storage_bytes": 1600008,
+      "storage_str": "1.53 MB",
+      "compression_vs_teacher": 837.8505307473463,
+      "compression_vs_fp16_cache": 63.99968000159999,
+      "sec_per_epoch": 19.172862259546914,
+      "per_seed_test_spearman": [
+        69.40072852659037,
+        69.48670731838848,
+        68.94609065314353
+      ],
+      "per_seed_test_pearson": [
+        67.76165962219238,
+        68.14360618591309,
+        67.648446559906
+      ],
+      "test_spearman_decontam_mean": 67.61825477817175,
+      "test_spearman_decontam_std": 0.35889912856265255,
+      "test_pearson_decontam_mean": 66.40088359514873,
+      "per_seed_test_spearman_decontam": [
+        67.74218777044427,
+        67.89876316367327,
+        67.2138134003977
+      ],
+      "final_test_spearman_mean": 69.34352822049914,
+      "final_test_spearman_std": 0.17877924184443605,
+      "final_test_pearson_mean": 67.85116791725159,
+      "per_seed_final_test_spearman": [
+        69.40072852659037,
+        69.48670731838848,
+        69.14314881651858
+      ]
+    },
+    "int8_ang_r32": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 76.55028586330997,
+      "dev_spearman_std": 0.2707325332101214,
+      "dev_pearson_mean": 72.07080523173015,
+      "dev_pearson_std": 0.49229104122367373,
+      "test_spearman_mean": 68.4518418566434,
+      "test_spearman_std": 0.32991268128033907,
+      "test_pearson_mean": 65.70495963096619,
+      "test_pearson_std": 0.18717680934612976,
+      "storage_bytes": 1600004,
+      "storage_str": "1.53 MB",
+      "compression_vs_teacher": 837.8526253684366,
+      "compression_vs_fp16_cache": 63.9998400004,
+      "sec_per_epoch": 19.144607655207317,
+      "per_seed_test_spearman": [
+        68.21847323684561,
+        68.82928792129141,
+        68.30776441179317
+      ],
+      "per_seed_test_pearson": [
+        65.51629304885864,
+        65.8906102180481,
+        65.70797562599182
+      ],
+      "test_spearman_decontam_mean": 67.28941487091313,
+      "test_spearman_decontam_std": 0.3665419600504776,
+      "test_pearson_decontam_mean": 64.7766649723053,
+      "per_seed_test_spearman_decontam": [
+        67.06526379464613,
+        67.71240877411037,
+        67.09057204398292
+      ],
+      "final_test_spearman_mean": 68.4777611160501,
+      "final_test_spearman_std": 0.3156812621790708,
+      "final_test_pearson_mean": 65.66945711771648,
+      "per_seed_final_test_spearman": [
+        68.21847323684561,
+        68.82928792129141,
+        68.38552219001332
+      ]
+    },
+    "fp16_pca128": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 79.36566916515142,
+      "dev_spearman_std": 0.2797180007566769,
+      "dev_pearson_mean": 76.40565435091655,
+      "dev_pearson_std": 0.3702250977762693,
+      "test_spearman_mean": 70.55813361240573,
+      "test_spearman_std": 0.43547354424882867,
+      "test_pearson_mean": 69.9181318283081,
+      "test_pearson_std": 0.23062067150278784,
+      "storage_bytes": 12800000,
+      "storage_str": "12.21 MB",
+      "compression_vs_teacher": 104.73184,
+      "compression_vs_fp16_cache": 8.0,
+      "sec_per_epoch": 19.188526296615603,
+      "per_seed_test_spearman": [
+        71.05767168701034,
+        70.35819921923647,
+        70.25852993097035
+      ],
+      "per_seed_test_pearson": [
+        70.15982270240784,
+        69.89411115646362,
+        69.70046162605286
+      ],
+      "test_spearman_decontam_mean": 68.72330191220392,
+      "test_spearman_decontam_std": 0.4525158373759053,
+      "test_pearson_decontam_mean": 68.41180324554443,
+      "per_seed_test_spearman_decontam": [
+        69.24356221279771,
+        68.5052133817088,
+        68.42113014210524
+      ],
+      "final_test_spearman_mean": 70.59077603744807,
+      "final_test_spearman_std": 0.40434443156494476,
+      "final_test_pearson_mean": 69.9094037214915,
+      "per_seed_final_test_spearman": [
+        71.05767168701034,
+        70.35819921923647,
+        70.35645720609739
+      ]
+    },
+    "online_rel": {
+      "n_seeds": 3,
+      "dev_spearman_mean": 78.17645832803723,
+      "dev_spearman_std": 0.4740724111188043,
+      "dev_pearson_mean": 76.26965045928955,
+      "dev_pearson_std": 0.544877919525879,
+      "test_spearman_mean": 69.0597406750379,
+      "test_spearman_std": 0.4168231568795219,
+      "test_pearson_mean": 70.26315132776897,
+      "test_pearson_std": 0.12329312293947278,
+      "storage_bytes": 1340567552,
+      "storage_str": "1278.46 MB",
+      "compression_vs_teacher": 1.0,
+      "compression_vs_fp16_cache": 0.0763855576298478,
+      "sec_per_epoch": 134.50497072537738,
+      "per_seed_test_spearman": [
+        68.60872038456188,
+        69.43077424552149,
+        69.1397273950303
+      ],
+      "per_seed_test_pearson": [
+        70.17220258712769,
+        70.21377086639404,
+        70.40348052978516
+      ],
+      "test_spearman_decontam_mean": 67.04528821759368,
+      "test_spearman_decontam_std": 0.46596179628018547,
+      "test_pearson_decontam_mean": 68.6848262945811,
+      "per_seed_test_spearman_decontam": [
+        66.51779263661729,
+        67.40086032202124,
+        67.21721169414253
+      ],
+      "final_test_spearman_mean": 68.96158669898018,
+      "final_test_spearman_std": 0.4231915752488558,
+      "final_test_pearson_mean": 70.17319599787395,
+      "per_seed_final_test_spearman": [
+        68.60872038456188,
+        69.43077424552149,
+        68.84526546685721
+      ]
+    }
+  }
+}
