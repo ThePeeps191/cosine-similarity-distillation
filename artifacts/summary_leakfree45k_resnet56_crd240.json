@@ -24,18 +24,19 @@
     "lf_r20_glob_2bit_l10": {
       "stage": "exp7_r56_crd240_breakthrough",
       "cfg_hash": "8e35ca726388",
-      "n_seeds": 1,
-      "val_last_mean": 70.12,
-      "val_last_std": 0.0,
-      "val_best_mean": 70.38,
-      "train_last_mean": 83.14,
-      "fp_align_last": 0.803,
-      "norm_corr_last": 0.008,
+      "n_seeds": 2,
+      "val_last_mean": 70.16,
+      "val_last_std": 0.06,
+      "val_best_mean": 70.51,
+      "train_last_mean": 83.08,
+      "fp_align_last": 0.802,
+      "norm_corr_last": 0.007,
       "per_seed_val_last": [
-        70.12
+        70.12,
+        70.2
       ],
       "storage_str": "781.26 KB",
-      "sec_per_epoch": 11.78
+      "sec_per_epoch": 11.72
     },
     "lf_r20_readout_zkd": {
       "stage": "exp7_r56_crd240_breakthrough",
@@ -72,18 +73,19 @@
     "lf_r20_uni_dual_zkd": {
       "stage": "exp7_r56_crd240_breakthrough",
       "cfg_hash": "ee595ef30406",
-      "n_seeds": 1,
-      "val_last_mean": 70.78,
-      "val_last_std": 0.0,
-      "val_best_mean": 70.78,
-      "train_last_mean": 83.45,
-      "fp_align_last": 0.831,
-      "norm_corr_last": 0.518,
+      "n_seeds": 2,
+      "val_last_mean": 70.55,
+      "val_last_std": 0.33,
+      "val_best_mean": 70.92,
+      "train_last_mean": 83.48,
+      "fp_align_last": 0.832,
+      "norm_corr_last": 0.52,
       "per_seed_val_last": [
-        70.78
+        70.78,
+        70.32
       ],
       "storage_str": "744.74 KB",
-      "sec_per_epoch": 11.9
+      "sec_per_epoch": 11.88
     },
     "lf_r20_online_zkd": {
       "stage": "exp7_r56_crd240_breakthrough",
@@ -100,6 +102,40 @@
       ],
       "storage_str": "3.29 MB",
       "sec_per_epoch": 10.8
+    },
+    "lf_r20_uni_dual_zdkd8": {
+      "stage": "exp7_r56_crd240_breakthrough",
+      "cfg_hash": "30e0762ec489",
+      "n_seeds": 2,
+      "val_last_mean": 70.19,
+      "val_last_std": 0.38,
+      "val_best_mean": 70.69,
+      "train_last_mean": 82.86,
+      "fp_align_last": 0.833,
+      "norm_corr_last": 0.523,
+      "per_seed_val_last": [
+        70.46,
+        69.92
+      ],
+      "storage_str": "744.74 KB",
+      "sec_per_epoch": 12.05
+    },
+    "lf_r20_online_dkd2": {
+      "stage": "exp7_r56_crd240_breakthrough",
+      "cfg_hash": "03605548172c",
+      "n_seeds": 2,
+      "val_last_mean": 70.21,
+      "val_last_std": 0.01,
+      "val_best_mean": 70.63,
+      "train_last_mean": 81.45,
+      "fp_align_last": 0.0,
+      "norm_corr_last": 0.0,
+      "per_seed_val_last": [
+        70.22,
+        70.2
+      ],
+      "storage_str": "3.29 MB",
+      "sec_per_epoch": 11.19
     }
   }
 }
