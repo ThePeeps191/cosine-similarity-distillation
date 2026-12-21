@@ -400,6 +400,63 @@ def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | N
     _save(fig, "fig5_label_reliability.png")
 
 
+def make_fig_longitudinal_nc1(longit: dict[str, Any]) -> None:
+    """Longitudinal NC1 & zero-parameter Proposition 1 trajectory across training epochs."""
+    _set_icml_style()
+    fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.65))
+    fig.subplots_adjust(wspace=0.28)
+
+    meta = [
+        ("cifar100_r56", "CIFAR-100 R56 (200 ep, r=60)", 200.0, C_BLUE, "o"),
+        ("stl10_r56", "STL-10 R56 (150 ep, r=60)", 150.0, C_GREEN, "^"),
+        ("cifar100_r32x4", "CIFAR-100 R32×4 (120 ep, r=124)", 120.0, C_ORANGE, "s"),
+    ]
+
+    # Panel (a): Classical NC1 plunge on log scale
+    ax = axes[0]
+    for key, lbl, max_ep, col, mk in meta:
+        rows = longit[key]
+        xs = [100.0 * r["epoch"] / max_ep for r in rows]
+        nc1 = [r["nc1_pinv"] for r in rows]
+        ax.semilogy(xs, nc1, f"-{mk}", color=col, lw=1.9, ms=4.8, label=lbl)
+    ax.axvspan(75.0, 102.0, color="#F3F4F6", alpha=0.85, zorder=0)
+    ax.text(88.5, 180.0, "Terminal\nPhase (TPT)", ha="center", va="top", fontsize=7.4, color=C_GRAY, fontweight="bold")
+    ax.set_xlabel("Teacher Training Progress (% of Epochs)")
+    ax.set_ylabel(r"Within-Class Collapse $\mathrm{NC}_1 = \frac{1}{K}\mathrm{Tr}(\Sigma_W \Sigma_B^+)$")
+    ax.set_title("(a) Neural Collapse Emergence During Training")
+    ax.set_xlim(-2, 103)
+    ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=7.1)
+
+    # Panel (b): Zero-parameter Proposition 1 prediction vs empirical gain across all 23 checkpoints
+    ax = axes[1]
+    for key, lbl, max_ep, col, mk in meta:
+        rows = longit[key]
+        xs = [100.0 * r["epoch"] / max_ep for r in rows]
+        obs = [r["obs_gain_proj"] for r in rows]
+        pred = [r["pred_gain_proj"] for r in rows]
+        ax.plot(xs, obs, mk, color=col, ms=5.8, markeredgecolor="black", markeredgewidth=0.5, zorder=5, label=f"{lbl} (Obs)")
+        ax.plot(xs, pred, "--", color=col, lw=1.6, alpha=0.9, zorder=4)
+    # Add clean single legend entry for dashed theory curve
+    ax.plot([], [], "--", color="#222222", lw=1.6, label="Zero-param Prop. 1 prediction")
+    ax.axvspan(75.0, 102.0, color="#F3F4F6", alpha=0.85, zorder=0)
+    ax.annotate(
+        "R32×4 Ep 120 (TPT):\nPred 5.13× vs Obs 5.20×",
+        xy=(100.0, longit["cifar100_r32x4"][-1]["obs_gain_proj"]),
+        xytext=(24.0, 3.75),
+        fontsize=7.3, fontweight="bold", color=C_ORANGE,
+        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
+        bbox=dict(boxstyle="round,pad=0.24", fc="#FFF7ED", ec=C_ORANGE),
+    )
+    ax.set_xlabel("Teacher Training Progress (% of Epochs)")
+    ax.set_ylabel("Projected 2-Bit MSE Gain vs. Global (×)")
+    ax.set_title("(b) Dynamical Law Verification (23 Checkpoints)")
+    ax.set_xlim(-2, 103)
+    ax.set_ylim(1.1, 5.7)
+    ax.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.8)
+
+    _save(fig, "fig_longitudinal_nc1.png")
+
+
 def main() -> None:
     with open("artifacts/summary_theory_verification.json") as f:
         theory = json.load(f)
@@ -411,6 +468,10 @@ def main() -> None:
     make_fig2_architecture()
     make_fig3_sparse_crossover(theory)
     make_fig5_label_reliability(theory, mech)
+    if os.path.exists("artifacts/summary_longitudinal_nc1.json"):
+        with open("artifacts/summary_longitudinal_nc1.json") as f:
+            longit = json.load(f)
+        make_fig_longitudinal_nc1(longit)
 
 
 if __name__ == "__main__":

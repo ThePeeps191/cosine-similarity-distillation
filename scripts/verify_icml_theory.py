@@ -670,10 +670,25 @@ def run_nlp_equal_byte_distortion(cache_path: str) -> dict[str, Any]:
 def main() -> None:
     r56_45k = torch.load("results/teacher_resnet56_feats_n8_fp32_f64eb814b3.pt", map_location="cpu", weights_only=False)
     tr_t, val_t = stratified_split_indices(r56_45k["labels"], num_classes=100, val_fraction=0.1, split_seed=0)
-    r56_50k = torch.load("results/teacher_resnet56_feats_n8_fp32_a97e7dd4ef.pt", map_location="cpu", weights_only=False)
+    r56_50k_p = (
+        "results/teacher_resnet56_feats_n8_fp32_27376cbd93.pt"
+        if os.path.exists("results/teacher_resnet56_feats_n8_fp32_27376cbd93.pt")
+        else "results/teacher_resnet56_feats_n8_fp32_a97e7dd4ef.pt"
+    )
+    r56_50k = torch.load(r56_50k_p, map_location="cpu", weights_only=False)
     r32_45k = torch.load("results/teacher_resnet32x4_feats_n8_fp32_f21beddb75.pt", map_location="cpu", weights_only=False)
-    r32_50k = torch.load("results/teacher_resnet32x4_feats_n8.pt", map_location="cpu", weights_only=False)
-    stl_r56 = torch.load("results/stl10_teacher_feats.pt", map_location="cpu", weights_only=False)
+    r32_50k_p = (
+        "results/teacher_resnet32x4_feats_n8_fp32_217f0bd7c9.pt"
+        if os.path.exists("results/teacher_resnet32x4_feats_n8_fp32_217f0bd7c9.pt")
+        else "results/teacher_resnet32x4_feats_n8.pt"
+    )
+    r32_50k = torch.load(r32_50k_p, map_location="cpu", weights_only=False)
+    stl_r56_p = (
+        "results/stl10_teacher_final_feats_8b86257822.pt"
+        if os.path.exists("results/stl10_teacher_final_feats_8b86257822.pt")
+        else "results/stl10_teacher_feats.pt"
+    )
+    stl_r56 = torch.load(stl_r56_p, map_location="cpu", weights_only=False)
     stl_vit = torch.load("results/stl10_vitb16_feats.pt", map_location="cpu", weights_only=False)
 
     print("=== 1. Six-Cache Finite-Rank Spherical Distortion Validation (Prop 1) ===", flush=True)
