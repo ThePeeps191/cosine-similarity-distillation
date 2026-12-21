@@ -215,6 +215,8 @@ def train_teacher_model(
     save_path: str | None = None,
     save_final_only: bool = False,
     eval_test_during_train: bool = True,
+    save_snapshot_epochs: list[int] | None = None,
+    snapshot_dir: str | None = None,
 ) -> dict[str, Any]:
     """Train a teacher model on CIFAR-100 with fast GPU loader + AMP + torch.compile.
 
@@ -279,6 +281,11 @@ def train_teacher_model(
         else:
             test_acc = float("nan")
             history["test_acc"].append(None)
+
+        if save_snapshot_epochs and epoch in save_snapshot_epochs:
+            sdir = snapshot_dir or os.path.join(config.results_dir, f"snapshots_{arch}_s{seed}")
+            os.makedirs(sdir, exist_ok=True)
+            torch.save(_unwrap_state_dict(raw_model), os.path.join(sdir, f"ep{epoch:03d}.pth"))
 
         if epoch == 1 or epoch % 20 == 0 or epoch == epochs:
             elapsed = (time.time() - t0) / 60.0
@@ -424,12 +431,15 @@ def train_student(
     residual_mode: str = "none",        # "none", "class_residual"
     residual_boost: float | str = 1.0,  # float gamma or "auto" for closed-form variance calibration
     residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
-    residual_fallback: str = "none",    # "none", "argmax", "norm" (1-bit per-row fallback)
+    residual_fallback: str = "none",    # "none", "argmax", "norm", "min_mse", "min_kl"
+    cond_labels_override: torch.Tensor | None = None,  # independent conditioning labels (keeps CE/DKD clean!)
+    nullspace_control: str = "none",    # "none", "shuffle", "drop" (intervenes only on readout nullspace!)
     offline_logit_loss: str = "default",  # "default", "kd", "dkd", "zkd", "zdkd", "dist"
     target_total_bytes: int | None = None,
     mixed_max_bits: int = 5,
     mixed_uniform_bits: int | None = None,
     mixed_use_class_residual: bool = True,
+    eval_test_during_train: bool = True,
     lam_sem_nckd: float = 0.0,
     sem_nckd_temp: float = 4.0,
     sem_loss_mode: str = "nckd",        # "nckd", "dkd", "kd", "dist"
@@ -631,8 +641,15 @@ def train_student(
         else:
             assert teacher_data is not None
             tr_idx_fit = train_loader.original_indices if val_fraction > 0.0 else None
+            # Optional independent conditioning labels (e.g. 10% perturbed conditioning while CE/DKD stay clean)
+            td_for_art = (
+                {**teacher_data, "labels": cond_labels_override.detach().cpu().long()}
+                if cond_labels_override is not None
+                else teacher_data
+            )
+            cond_labels_used = td_for_art["labels"]
             artifacts = build_csd_artifacts(
-                teacher_data, num_classes=config.num_classes,
+                td_for_art, num_classes=config.num_classes,
                 r=r, r_l2=r_l2, quant=quant, orthogonal=orthogonal, seed=eff_sketch_seed,
                 top_m=top_m, center=center, use_itq=use_itq,
                 use_pca_rand_orth=use_pca_rand_orth,
@@ -675,8 +692,8 @@ def train_student(
                 )
                 u_bits = (2 if mixed_uniform_bits is None else int(mixed_uniform_bits)) if method == "offline_uniform_logit" else None
                 m_pack = pack_mixed_bit_residual(
-                    teacher_data["logits"],
-                    teacher_data["labels"],
+                    td_for_art["logits"],
+                    cond_labels_used,
                     target_total_bytes=budget_b,
                     num_classes=config.num_classes,
                     fit_indices=tr_idx_fit,
@@ -686,7 +703,7 @@ def train_student(
                     use_class_residual=mixed_use_class_residual,
                 )
                 offline_logits_table = unpack_mixed_bit_residual(
-                    m_pack, labels=teacher_data["labels"], device=device,
+                    m_pack, labels=cond_labels_used, device=device,
                 )
                 storage_bytes = compute_pack_bytes(m_pack)
 
@@ -715,13 +732,40 @@ def train_student(
                 sja = artifacts["sample_jl_artifacts"]
                 fp_l3_table, readout_logits_table = reconstruct_l3_sketches(
                     sja,
-                    labels=teacher_data["labels"],
+                    labels=cond_labels_used,
                     device=device,
                     residual_boost=residual_boost,
                     residual_control=residual_control,
                     shuffle_seed=eff_sketch_seed,
                     train_indices=tr_idx_fit,
                 )
+                if nullspace_control in ("shuffle", "drop") and "classifier_readout" in sja:
+                    # Classifier-nullspace intervention: modify ONLY P_perp h_i in the exact nullspace
+                    # of the class-centered decoded classifier J_K W_proj, leaving readout_logits_table
+                    # (and every teacher softmax distribution) bit-for-bit unchanged!
+                    w_dec = dequantize_fingerprints(sja["classifier_readout"]["W_proj"], device="cpu").double()
+                    w_cent = w_dec - w_dec.mean(dim=0, keepdim=True)  # (K, r)
+                    _, s_vals, vt_mat = torch.linalg.svd(w_cent, full_matrices=True)
+                    rank_w = int((s_vals > 1e-6 * s_vals[0].clamp(min=1e-12)).sum().item())
+                    if rank_w < w_cent.shape[1]:
+                        v_null = vt_mat[rank_w:, :].T.float().to(device)  # (r, r - rank_w)
+                        p_null = v_null @ v_null.T  # exact orthogonal projector onto ker(J_K W_proj)
+                        h_null = fp_l3_table @ p_null
+                        if nullspace_control == "drop":
+                            fp_l3_table = fp_l3_table - h_null
+                        else:
+                            y_cpu = teacher_data["labels"].detach().cpu().long()
+                            idx_pool = tr_idx_fit.detach().cpu().long() if tr_idx_fit is not None else torch.arange(len(y_cpu))
+                            gen_ns = torch.Generator(device="cpu").manual_seed(eff_sketch_seed + 909)
+                            h_null_shuf = h_null.clone()
+                            for c in range(config.num_classes):
+                                c_rows = idx_pool[y_cpu[idx_pool] == c]
+                                if len(c_rows) > 1:
+                                    perm = c_rows[torch.randperm(len(c_rows), generator=gen_ns)]
+                                    h_null_shuf[c_rows.to(device)] = h_null[perm.to(device)]
+                            fp_l3_table = fp_l3_table + (h_null_shuf - h_null)
+                elif nullspace_control not in ("none", "shuffle", "drop"):
+                    raise ValueError(f"Unknown nullspace_control: {nullspace_control}")
                 if residual_mode == "class_residual":
                     rel_is_1bit = False
                 if "norm_l3" in sja:
@@ -1520,11 +1564,15 @@ def train_student(
         train_loss = r_loss_t.item() / total
         train_acc = 100.0 * correct_t.item() / total
         fp_align = (r_fp_t.item() / total) if (method == "csd_rel" and bussgang_proj_l3 is not None) else (r_fp_sim / total)
-        _, eval_acc = evaluate_model(raw_student, eval_loader, device, tta=False)
+        do_eval = (val_fraction > 0.0) or eval_test_during_train or (epoch == epochs)
+        if do_eval:
+            _, eval_acc = evaluate_model(raw_student, eval_loader, device, tta=False)
+        else:
+            eval_acc = float("nan")
 
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
-        history["val_acc"].append(eval_acc)
+        history["val_acc"].append(None if math.isnan(eval_acc) else eval_acc)
         history["fp_alignment"].append(fp_align)
         history["ce_loss"].append(r_ce_t.item() / total)
         history["rel_loss"].append(r_rel_t.item() / total)
@@ -1532,7 +1580,7 @@ def train_student(
         history["sem_loss"].append(r_sem_t.item() / total)
         history["norm_corr"].append(r_ncorr_t.item() / total)
 
-        if eval_acc > best_acc:
+        if not math.isnan(eval_acc) and eval_acc > best_acc:
             best_acc = eval_acc
             best_state = _unwrap_state_dict(raw_student)
 
@@ -1558,16 +1606,18 @@ def train_student(
 
         if epoch == 1 or epoch % 25 == 0 or epoch == epochs:
             elapsed = (time.time() - t_start) / 60.0
+            eval_s = f"{eval_acc:.2f}%" if not math.isnan(eval_acc) else "N/A"
             print(
                 f"[{tag or method} {student_arch} s={seed}] Ep {epoch:3d}/{epochs} | "
-                f"Loss {train_loss:.4f} | Tr {train_acc:.2f}% | Val {eval_acc:.2f}% | "
+                f"Loss {train_loss:.4f} | Tr {train_acc:.2f}% | Val {eval_s} | "
                 f"Best {best_acc:.2f}% | FP {fp_align:.3f} | NC {history['norm_corr'][-1]:.3f} | {elapsed:.1f}m",
                 flush=True,
             )
 
     run_name = f"{tag or method}_{student_arch}_s{seed}_e{epochs}"
     last_state = _unwrap_state_dict(raw_student)
-    assert best_state is not None
+    if best_state is None:
+        best_state = last_state
 
     if save_eval_preds:
         raw_student.eval()
@@ -1606,9 +1656,13 @@ def train_student(
         _, last_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
         if save_last_ckpt:
             torch.save(last_state, os.path.join(config.results_dir, f"{run_name}_last.pth"))
-        raw_student.load_state_dict(best_state)
-        _, best_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
-        _, best_test_tta = evaluate_model(raw_student, test_loader, device, tta=True)
+        if eval_test_during_train:
+            raw_student.load_state_dict(best_state)
+            _, best_test_acc = evaluate_model(raw_student, test_loader, device, tta=False)
+            _, best_test_tta = evaluate_model(raw_student, test_loader, device, tta=True)
+        else:
+            best_test_acc = last_test_acc
+            best_test_tta = None
         if save_ckpt:
             torch.save(best_state, os.path.join(config.results_dir, f"{run_name}.pth"))
 
@@ -1619,9 +1673,10 @@ def train_student(
         with open(os.path.join(config.results_dir, f"{run_name}_history.json"), "w") as f:
             json.dump(history, f, indent=2)
 
+        tta_s = f"{best_test_tta:.2f}%" if best_test_tta is not None else "N/A"
         print(
             f"[{run_name}] DONE | Final: {last_test_acc:.2f}% (Best {best_test_acc:.2f}%) | "
-            f"TTA: {best_test_tta:.2f}% | Storage: {format_bytes(storage_bytes)} | "
+            f"TTA: {tta_s} | Storage: {format_bytes(storage_bytes)} | "
             f"{history['sec_per_epoch']:.2f}s/ep ({history['wall_minutes']:.1f}m)",
             flush=True,
         )

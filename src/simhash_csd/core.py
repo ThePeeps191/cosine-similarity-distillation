@@ -213,6 +213,12 @@ def quantize_fingerprints(
         scale = x_cpu.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
         q = torch.round(x_cpu / scale).clamp(-127, 127).to(torch.int8)
         return {"mode": "int8", "data": q, "scale": scale.half().squeeze(1), "shape": (N, r)}
+    elif mode == "int8_angular":
+        # Per-row max-abs INT8 without storing FP16 row scales (1.0 B/coord exact):
+        # valid for scale-invariant angular/cosine/relational feature objectives.
+        scale = x_cpu.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
+        q = torch.round(x_cpu / scale).clamp(-127, 127).to(torch.int8)
+        return {"mode": "int8_angular", "data": q, "shape": (N, r)}
     elif mode == "4bit_lloyd":
         x_fit = x_cpu[fit_indices.cpu().long()] if fit_indices is not None else x_cpu
         sigma = x_fit.pow(2).mean().sqrt().clamp(min=1e-8)
@@ -281,6 +287,8 @@ def dequantize_fingerprints(pack: dict[str, Any], device: torch.device | str = "
         q = pack["data"].to(device=device, dtype=torch.float32)
         s = pack["scale"].to(device=device, dtype=torch.float32).unsqueeze(1)
         return q * s
+    elif mode == "int8_angular":
+        return pack["data"].to(device=device, dtype=torch.float32) / 127.0
     elif mode == "4bit_lloyd":
         packed = pack["data"].to(device=device)
         hi = (packed >> 4) & 15
@@ -338,16 +346,20 @@ _GAUSS_LLOYD_CACHE: dict[int, tuple[np.ndarray, np.ndarray, float]] = {}
 
 
 def _gaussian_lloyd_max_codebook(bits: int) -> tuple[np.ndarray, np.ndarray, float]:
-    """Exact 1D standard-Gaussian Lloyd-Max (levels, thresholds, normalized_mse) for b in 1..6."""
+    """Exact 1D standard-Gaussian Lloyd-Max (levels, thresholds, normalized_mse) for b in 1..6.
+
+    Iterates until exact centroid-threshold convergence (tol=1e-12) and evaluates the
+    exact Gaussian MSE integral (never assuming convergence via 1 - E[Q^2]).
+    """
     if bits in _GAUSS_LLOYD_CACHE:
         return _GAUSS_LLOYD_CACHE[bits]
     assert 1 <= bits <= 6
     m = 1 << bits
-    # Symmetric initialization spanning [-2.5, +2.5]
-    levels = np.linspace(-2.5, 2.5, m, dtype=np.float64)
+    # Symmetric initialization spanning [-3.0, +3.0]
+    levels = np.linspace(-3.0, 3.0, m, dtype=np.float64)
     inv_sqrt2 = 1.0 / math.sqrt(2.0)
     inv_sqrt2pi = 1.0 / math.sqrt(2.0 * math.pi)
-    for _ in range(120):
+    for _ in range(2500):
         thresh = 0.5 * (levels[:-1] + levels[1:])
         edges = np.concatenate(([-np.inf], thresh, [np.inf]))
         new_levels = np.empty_like(levels)
@@ -359,18 +371,24 @@ def _gaussian_lloyd_max_codebook(bits: int) -> tuple[np.ndarray, np.ndarray, flo
             fa = 0.0 if np.isneginf(a) else inv_sqrt2pi * math.exp(-0.5 * a * a)
             fb = 0.0 if np.isposinf(b) else inv_sqrt2pi * math.exp(-0.5 * b * b)
             new_levels[k] = (fa - fb) / mass
+        if float(np.max(np.abs(new_levels - levels))) < 1e-12:
+            levels = new_levels
+            break
         levels = new_levels
     thresh = 0.5 * (levels[:-1] + levels[1:])
-    # Exact normalized MSE for optimal Lloyd-Max quantizer on N(0, 1): 1 - E[Q(X)^2]
+    # Exact general Gaussian MSE integral: 1 + sum_k [q_k^2*(Phi(b)-Phi(a)) - 2*q_k*(phi(a)-phi(b))]
     edges = np.concatenate(([-np.inf], thresh, [np.inf]))
-    eq2 = 0.0
+    nmse = 1.0
     for k in range(m):
         a, b = edges[k], edges[k + 1]
         pa = 0.0 if np.isneginf(a) else 0.5 * (1.0 + math.erf(a * inv_sqrt2))
         pb = 1.0 if np.isposinf(b) else 0.5 * (1.0 + math.erf(b * inv_sqrt2))
-        eq2 += (pb - pa) * (levels[k] ** 2)
-    nmse = max(0.0, 1.0 - eq2)
-    res = (levels.astype(np.float32), thresh.astype(np.float32), float(nmse))
+        fa = 0.0 if np.isneginf(a) else inv_sqrt2pi * math.exp(-0.5 * a * a)
+        fb = 0.0 if np.isposinf(b) else inv_sqrt2pi * math.exp(-0.5 * b * b)
+        qk = float(levels[k])
+        nmse += (qk * qk) * (pb - pa) - 2.0 * qk * (fa - fb)
+    nmse = max(0.0, float(nmse))
+    res = (levels.astype(np.float32), thresh.astype(np.float32), nmse)
     _GAUSS_LLOYD_CACHE[bits] = res
     return res
 
@@ -418,6 +436,12 @@ def pack_mixed_bit_residual(
         e_all = x - m_hat
         centroid_bytes = compute_pack_bytes(centroids_pack)
 
+    if target_total_bytes < centroid_bytes:
+        raise ValueError(
+            f"Infeasible target_total_bytes={target_total_bytes}: mandatory centroid table "
+            f"requires {centroid_bytes} bytes."
+        )
+
     # Fit PCA strictly on training-row residuals
     e_fit = e_all[fit_idx]
     cov = (e_fit.T @ e_fit) / float(max(1, len(fit_idx)))
@@ -439,12 +463,12 @@ def pack_mixed_bit_residual(
     n_active = 0
 
     def _cost_bytes(total_bits_per_sample: int, active_cols: int) -> int:
-        # V_active INT8: (D, active_cols) -> per-row scale is D*2 bytes if row-quantized,
-        # or per-column scale (active_cols * (D + 2)) when stored transposed (active_cols, D)!
+        # Exact tensor-payload byte formula matching compute_pack_bytes(pack):
+        # V_T is INT8 (active_cols, D) + FP16 scale per active col (2B)
         v_bytes = active_cols * (D + 2) if active_cols > 0 else 0
         meta_bytes = active_cols * 3  # FP16 sigma (2B) + uint8 bit-width (1B) per active PC
         stream_bytes = (N * total_bits_per_sample + 7) // 8
-        return centroid_bytes + v_bytes + meta_bytes + stream_bytes + 4
+        return centroid_bytes + v_bytes + meta_bytes + stream_bytes
 
     if uniform_bits is not None:
         ub = int(uniform_bits)
@@ -504,7 +528,7 @@ def pack_mixed_bit_residual(
     else:
         packed_stream = torch.zeros(0, dtype=torch.uint8)
 
-    return {
+    pack_out = {
         "mode": "mixed_bit_residual",
         "use_class_residual": use_class_residual,
         "centroids": centroids_pack,
@@ -515,6 +539,9 @@ def pack_mixed_bit_residual(
         "shape": (N, D),
         "total_bits_per_sample": total_b,
     }
+    realized = compute_pack_bytes(pack_out)
+    assert realized <= target_total_bytes, f"Budget overflow: {realized} > {target_total_bytes}"
+    return pack_out
 
 
 def unpack_mixed_bit_residual(
@@ -562,18 +589,21 @@ def pack_sparse_topk(
 ) -> dict[str, Any]:
     """Compress a (N, K) similarity or logit matrix by storing only top-m entries per row.
 
-    Also stores the per-row mean of the remaining (K - m) entries so the full K-dim vector
-    can be faithfully reconstructed for softmax/KL without distortion.
+    Also stores the per-row mean of the remaining (K - m) entries (or the row minimum
+    when m == K) as a constant flat-tail fill for omitted coordinates.
     """
     x = matrix.detach().cpu().float()
     N, K = x.shape
     m = min(top_m, K)
     vals, idx = torch.topk(x, k=m, dim=1)  # (N, m)
 
-    # Compute mean of non-top-m entries per row
-    total_sum = x.sum(dim=1)
-    top_sum = vals.sum(dim=1)
-    rest_mean = (total_sum - top_sum) / max(1, K - m)
+    # Compute mean of non-top-m entries per row (when m == K, anchor at row minimum)
+    if m < K:
+        total_sum = x.sum(dim=1)
+        top_sum = vals.sum(dim=1)
+        rest_mean = (total_sum - top_sum) / float(K - m)
+    else:
+        rest_mean = vals.amin(dim=1)
 
     idx_dtype = torch.uint8 if K <= 256 else torch.int16
     idx_packed = idx.to(idx_dtype)
@@ -1095,25 +1125,60 @@ def build_csd_artifacts(
         m_c_hat = dequantize_fingerprints(class_centroids_l3_pack)
         e_l3 = phi_l3 - m_c_hat[labels]
 
-        if residual_fallback in ("argmax", "norm"):
+        if residual_fallback in ("argmax", "norm", "min_mse", "min_kl"):
+            if quant not in ("2bit_lloyd", "4bit_lloyd"):
+                raise ValueError(
+                    f"residual_fallback='{residual_fallback}' requires shared-scale Lloyd-Max quant "
+                    f"('2bit_lloyd' or '4bit_lloyd'), got '{quant}'."
+                )
             # One-bit per-row fallback (0.125 B/row + 4 B global fallback scale):
-            # rows where label conditioning disagrees with teacher geometry fall back
-            # to the global quantizer, neutralizing mis-conditioned outlier error.
+            # rows routed to global coding bypass mis-conditioned class residuals.
             if residual_fallback == "argmax":
                 fb_mask = labels != logits.argmax(dim=1)
-            else:
+            elif residual_fallback == "norm":
                 fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
-            fit_res_idx = src_idx_fit[~fb_mask[src_idx_fit]]
-            fit_fb_idx = src_idx_fit[fb_mask[src_idx_fit]]
-            if len(fit_res_idx) == 0:
-                fit_res_idx = src_idx_fit
-            sigma_r = e_l3[fit_res_idx].pow(2).mean().sqrt().clamp(min=1e-8)
-            if len(fit_fb_idx) > 0:
-                sigma_g = phi_l3[fit_fb_idx].pow(2).mean().sqrt().clamp(min=1e-8)
             else:
+                # Encoder-optimal fixed-codebook routing (guaranteed <= min(global, residual)!):
+                # compare actual global vs residual candidate reconstructions under fixed scales.
+                pk_g_cand = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
+                pk_r_cand = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
+                h_g_cand = dequantize_fingerprints(pk_g_cand)
+                h_r_cand = m_c_hat[labels] + dequantize_fingerprints(pk_r_cand)
+                if residual_fallback == "min_mse":
+                    err_g = (phi_l3 - h_g_cand).pow(2).sum(dim=1)
+                    err_r = (phi_l3 - h_r_cand).pow(2).sum(dim=1)
+                    fb_mask = err_g < err_r
+                else:
+                    R3_pinv_fb = R3 if whiten_beta == 0.0 else torch.linalg.pinv(R3).T
+                    W_fb_pack = quantize_fingerprints((rms_l3_val * (W_T @ R3_pinv_fb)).float(), mode="int8")
+                    W_fb = dequantize_fingerprints(W_fb_pack)
+                    ml_fb = logits[src_idx_fit].mean(dim=0).half().float().unsqueeze(0)
+                    zg_cand = logit_standardize(h_g_cand @ W_fb.T + ml_fb)
+                    zr_cand = logit_standardize(h_r_cand @ W_fb.T + ml_fb)
+                    zt_true = logit_standardize(logits)
+                    pt_fb = F.softmax(zt_true / 2.0, dim=1)
+                    kl_g = (pt_fb * (pt_fb.clamp(min=1e-12).log() - F.log_softmax(zg_cand / 2.0, dim=1))).sum(dim=1)
+                    kl_r = (pt_fb * (pt_fb.clamp(min=1e-12).log() - F.log_softmax(zr_cand / 2.0, dim=1))).sum(dim=1)
+                    fb_mask = kl_g < kl_r
+
+            if residual_fallback in ("min_mse", "min_kl"):
+                # Keep the exact candidate scales that guaranteed pointwise dominance!
+                fit_res_idx = src_idx_fit
+                sigma_r = e_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
                 sigma_g = phi_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
-            # Rescale fallback rows into the shared quantizer's normalized unit coordinates
-            # so a single packed 2-bit table stores both groups with zero padding waste.
+            else:
+                fit_res_idx = src_idx_fit[~fb_mask[src_idx_fit]]
+                fit_fb_idx = src_idx_fit[fb_mask[src_idx_fit]]
+                if len(fit_res_idx) == 0:
+                    fit_res_idx = src_idx_fit
+                sigma_r = e_l3[fit_res_idx].pow(2).mean().sqrt().clamp(min=1e-8)
+                # Use full global RMS when few training rows trigger fallback (prevents small-sample
+                # variance inflation on unseen/held-out rows where teacher accuracy is lower).
+                if len(fit_fb_idx) >= 64:
+                    sigma_g = phi_l3[fit_fb_idx].pow(2).mean().sqrt().clamp(min=1e-8)
+                else:
+                    sigma_g = phi_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
+
             target_for_quant = torch.where(
                 fb_mask.unsqueeze(1),
                 phi_l3 * (sigma_r / sigma_g),
@@ -1126,15 +1191,20 @@ def build_csd_artifacts(
                 "sigma_g": sigma_g.reshape(1).to(torch.float32),
                 "shape": (int(fb_mask.numel()),),
             }
+            # Compute residual_gamma strictly on residual-routed training rows
+            gamma_idx = src_idx_fit[~fb_mask[src_idx_fit]]
+            if len(gamma_idx) == 0:
+                gamma_idx = src_idx_fit
         elif residual_fallback == "none":
             sample_jl_l3 = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
+            gamma_idx = src_idx_fit
         else:
             raise ValueError(f"Unknown residual_fallback: {residual_fallback}")
 
-        # Closed-form variance calibration scalar (4 bytes total, fit strictly on src_idx_fit)
+        # Closed-form variance calibration scalar (4 bytes total, fit strictly on gamma_idx)
         # correcting Lloyd-Max residual shrinkage so decoded features match true within-class energy.
-        e_true_fit = c_l3[src_idx_fit] - m_c_full[src_labels_fit]
-        e_hat_fit = dequantize_fingerprints(sample_jl_l3)[src_idx_fit]
+        e_true_fit = c_l3[gamma_idx] - m_c_full[labels[gamma_idx]]
+        e_hat_fit = dequantize_fingerprints(sample_jl_l3)[gamma_idx]
         true_energy = e_true_fit.pow(2).sum()
         quant_energy = e_hat_fit.pow(2).sum().clamp(min=1e-12)
         residual_gamma_val = (true_energy / quant_energy).sqrt().reshape(1).to(torch.float32)

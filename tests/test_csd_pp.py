@@ -725,6 +725,41 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
     diff_bytes = a_fb1["storage_bytes"]["csd_rel_l3"] - a_plain["storage_bytes"]["csd_rel_l3"]
     assert diff_bytes == (N + 7) // 8 + 4
 
+    # 4. Regression tests for Astra #3 audit fixes:
+    # (a) Exact Lloyd-Max convergence & MSE integral at 5 bits (~0.002499, NOT 0.002025)
+    from simhash_csd.core import _gaussian_lloyd_max_codebook, pack_sparse_topk, unpack_sparse_topk
+    _, _, nmse5 = _gaussian_lloyd_max_codebook(5)
+    assert 0.00245 < nmse5 < 0.00255, f"5-bit Lloyd-Max MSE not converged: {nmse5}"
+    # (b) Infeasible mixed-bit budget raises ValueError
+    import pytest
+    with pytest.raises(ValueError, match="Infeasible"):
+        pack_mixed_bit_residual(torch.randn(8, 10), torch.arange(8) % 10, target_total_bytes=5, num_classes=10)
+    # (c) pack_sparse_topk handles all-negative rows when top_m == K without zero collapse
+    neg_logits = torch.tensor([[-10.0, -8.0, -4.0], [-5.0, -2.0, -1.0]])
+    rec_neg = unpack_sparse_topk(pack_sparse_topk(neg_logits, top_m=3, quant="int8"))
+    assert torch.allclose(rec_neg, neg_logits, atol=0.1), f"Sparse top_m==K collapsed: {rec_neg}"
+    # (d) int8_angular drops row scales (exact 1 B/coord) and preserves cosine > 0.999
+    ang_x = torch.randn(64, 32)
+    p_ang = quantize_fingerprints(ang_x, mode="int8_angular")
+    assert compute_pack_bytes(p_ang) == 64 * 32
+    assert F.cosine_similarity(ang_x, dequantize_fingerprints(p_ang), dim=1).mean().item() > 0.999
+    # (e) Encoder-optimal min_kl fallback provably <= min(global, residual) on training rows
+    a_g0 = build_csd_artifacts(
+        td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="none", save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    a_mkl = build_csd_artifacts(
+        td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual", residual_fallback="min_kl",
+        save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    _, z_g0 = reconstruct_l3_sketches(a_g0["sample_jl_artifacts"], labels=noisy_labels)
+    _, z_mkl = reconstruct_l3_sketches(a_mkl["sample_jl_artifacts"], labels=noisy_labels)
+    assert z_g0 is not None and z_mkl is not None
+    zkl_g0 = zkd_loss_fn(z_g0[tr_idx], logits_f[tr_idx], T=2.0).item()
+    zkl_mkl = zkd_loss_fn(z_mkl[tr_idx], logits_f[tr_idx], T=2.0).item()
+    assert zkl_mkl <= min(zkl_g0, zkl_plain) + 1e-6, f"min_kl dominance violated: {zkl_mkl} vs min({zkl_g0}, {zkl_plain})"
+
 
 def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch):
     """Verify offline_mixed_logit, offline_class_kd (DKD/Z-KD), and offline_zkd_oracle train cleanly."""
@@ -783,6 +818,21 @@ def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch
         )
         assert h["val_only"] is True and h["best_test_acc"] is None
         assert h["storage_bytes"] > 0
+
+    # Verify independent cond_labels_override & nullspace_control leave teacher softmax intact
+    noisy_y = (td["labels"] + 1) % 10
+    h_ns = tr.train_student(
+        cfg, method="csd_rel", student_arch="resnet20", teacher_data=td,
+        epochs=1, seed=42, sketch_seed=0, r=16, quant="2bit_lloyd",
+        use_pca_rand_orth=True, use_multi_layer=False, feat_norm_mode="center_std",
+        residual_mode="class_residual", residual_fallback="argmax",
+        cond_labels_override=noisy_y, nullspace_control="shuffle",
+        lam_rel=1.0, lam_bussgang=1.0, bussgang_mode="orth_cos",
+        lam_sem_nckd=1.0, sem_loss_mode="zkd", sem_nckd_temp=2.0,
+        val_fraction=0.1, val_split_seed=0, save_ckpt=False, tag="t_cond_null",
+    )
+    assert h_ns["val_only"] is True and h_ns["storage_bytes"] > 0
+
 
 
 

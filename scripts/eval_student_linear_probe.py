@@ -1,12 +1,14 @@
-"""Held-out student-to-teacher linear & Procrustes probe (replaces flawed teacher-to-teacher Prop. 3 check).
+"""Held-out student representation, within-class geometry, calibration, corruption & transfer evaluator.
 
-Fits both regularized Ridge regression AND an exact Orthogonal Procrustes rotation from
-trained student penultimate features f_S(x) to continuous teacher penultimate features f_T(x)
-on CIFAR-100 training images, then evaluates representation recovery strictly on the 10,000
-held-out CIFAR-100 test images:
-  - Held-out Ridge cosine similarity & R^2
-  - Held-out Orthogonal Procrustes cosine similarity (pure isometric rotation)
-  - Held-out test pairwise cosine Gram MAE & Pearson correlation
+Evaluates locked FINAL-epoch student checkpoints across five complementary axes:
+  1. Global teacher-student representation alignment (Ridge cosine/R^2, Orthogonal
+     Procrustes cosine, pairwise cosine Gram Pearson/MAE, feature-norm Pearson).
+  2. Within-class instance-specific representation geometry (residual Procrustes cosine,
+     residual Gram Pearson, residual effective rank on e_i = f_i - mu_{y_i}, isolating
+     genuine instance-level dark knowledge from class clustering).
+  3. Predictive uncertainty & calibration (NLL, 15-bin ECE, Brier score).
+  4. Deterministic Gaussian pixel-corruption robustness (sigma in {0.025, 0.05, 0.10, 0.15}).
+  5. Optional frozen external linear transfer probe on STL-10 (resized to 32x32).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
 
 import argparse
 import json
+import math
 import os
 from typing import Any
 
@@ -34,13 +37,13 @@ from simhash_csd.models import get_model
 
 
 @torch.no_grad()
-def _extract_clean_features(
+def _extract_clean_features_and_logits(
     arch: str,
     ckpt_path: str,
     imgs: torch.Tensor,
     cfg: Config,
     batch_size: int = 256,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor]:
     device = cfg.device
     model = get_model(arch, num_classes=cfg.num_classes).to(device)
     model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
@@ -49,14 +52,63 @@ def _extract_clean_features(
     mean = torch.tensor(cfg.cifar_mean, device=device, dtype=torch.float32).view(1, 3, 1, 1)
     std = torch.tensor(cfg.cifar_std, device=device, dtype=torch.float32).view(1, 3, 1, 1)
 
-    feats = []
+    feats, logits_list = [], []
     for i in range(0, len(imgs), batch_size):
         x = (imgs[i : i + batch_size].to(device) - mean) / std
-        _, fmap = model(x, return_features=True)
+        logits, fmap = model(x, return_features=True)
         pooled = F.adaptive_avg_pool2d(fmap.float(), (1, 1)).flatten(1)
         feats.append(pooled.cpu())
+        logits_list.append(logits.float().cpu())
     del model
-    return torch.cat(feats, dim=0)
+    return torch.cat(feats, dim=0), torch.cat(logits_list, dim=0)
+
+
+def _extract_clean_features(
+    arch: str, ckpt_path: str, imgs: torch.Tensor, cfg: Config, batch_size: int = 256,
+) -> torch.Tensor:
+    f, _ = _extract_clean_features_and_logits(arch, ckpt_path, imgs, cfg, batch_size=batch_size)
+    return f
+
+
+def _effective_rank(x: torch.Tensor) -> float:
+    """Roy-Vetterli spectral effective rank exp(H(sigma^2 / sum sigma^2))."""
+    xc = x.float() - x.float().mean(dim=0, keepdim=True)
+    cov = (xc.T @ xc) / float(max(1, len(xc)))
+    evals = torch.linalg.eigvalsh(cov.double()).clamp(min=0.0)
+    p = evals / evals.sum().clamp(min=1e-12)
+    p = p[p > 1e-12]
+    return float(torch.exp(-(p * p.log()).sum()).item())
+
+
+def compute_calibration_metrics(logits: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> dict[str, float]:
+    """Compute clean top-1, NLL, 15-bin ECE, and multiclass Brier score."""
+    logits_f = logits.float()
+    y = labels.long()
+    probs = F.softmax(logits_f, dim=1)
+    conf, pred = probs.max(dim=1)
+    correct = pred.eq(y).float()
+    acc = float(correct.mean().item() * 100.0)
+    nll = float(F.cross_entropy(logits_f, y).item())
+
+    # Multiclass Brier score: mean_i sum_c (p_{ic} - y_{ic})^2
+    y_oh = F.one_hot(y, num_classes=logits_f.shape[1]).float()
+    brier = float((probs - y_oh).pow(2).sum(dim=1).mean().item())
+
+    # Equal-width 15-bin ECE
+    ece = 0.0
+    n = float(len(y))
+    edges = torch.linspace(0.0, 1.0, n_bins + 1)
+    for b in range(n_bins):
+        lo, hi = edges[b].item(), edges[b + 1].item()
+        mask = (conf >= lo) & (conf <= hi if b == n_bins - 1 else conf < hi)
+        if mask.any():
+            ece += (float(mask.sum().item()) / n) * abs(float(correct[mask].mean().item()) - float(conf[mask].mean().item()))
+    return {
+        "clean_acc": round(acc, 2),
+        "nll": round(nll, 4),
+        "ece_15": round(ece * 100.0, 2),
+        "brier": round(brier, 4),
+    }
 
 
 def probe_student_vs_teacher(
@@ -64,10 +116,12 @@ def probe_student_vs_teacher(
     s_te: torch.Tensor,
     t_tr: torch.Tensor,
     t_te: torch.Tensor,
+    y_tr: torch.Tensor | None = None,
+    y_te: torch.Tensor | None = None,
+    num_classes: int = 100,
     ridge_alpha: float = 10.0,
 ) -> dict[str, float]:
-    """Fit Ridge and Orthogonal Procrustes on train features; score strictly on held-out test."""
-    # Center using training means only (zero test leakage)
+    """Fit Ridge, Procrustes, and Within-Class Residual geometry on train; score on held-out eval."""
     s_mu = s_tr.mean(dim=0, keepdim=True)
     t_mu = t_tr.mean(dim=0, keepdim=True)
     X_tr = F.normalize(s_tr - s_mu, p=2, dim=1)
@@ -76,55 +130,148 @@ def probe_student_vs_teacher(
     Y_te = F.normalize(t_te - t_mu, p=2, dim=1)
 
     C_S = X_tr.shape[1]
-    # 1. Held-out Ridge probe: X W -> Y
     XtX = X_tr.T @ X_tr + ridge_alpha * torch.eye(C_S)
-    XtY = X_tr.T @ Y_tr
-    W_ridge = torch.linalg.solve(XtX, XtY)
+    W_ridge = torch.linalg.solve(XtX, X_tr.T @ Y_tr)
     Y_hat_ridge = X_te @ W_ridge
     ridge_cos = float(F.cosine_similarity(Y_hat_ridge, Y_te, dim=1).mean())
     ss_res = float((Y_te - Y_hat_ridge).pow(2).sum())
     ss_tot = float((Y_te - Y_te.mean(dim=0, keepdim=True)).pow(2).sum())
     ridge_r2 = 1.0 - ss_res / max(ss_tot, 1e-12)
 
-    # 2. Held-out Orthogonal Procrustes: max_{Q^T Q = I} <X Q, Y>
     U, _, Vt = torch.linalg.svd(X_tr.T @ Y_tr, full_matrices=False)
-    Q_proc = U @ Vt  # (C_S, C_T) semi-orthogonal
-    Y_hat_proc = X_te @ Q_proc
-    proc_cos = float(F.cosine_similarity(Y_hat_proc, Y_te, dim=1).mean())
+    Q_proc = U @ Vt
+    proc_cos = float(F.cosine_similarity(X_te @ Q_proc, Y_te, dim=1).mean())
 
-    # 3. Held-out Test Pairwise Cosine Gram Fidelity (2048 deterministic test images)
     sub_n = min(2048, len(X_te))
     G_s = X_te[:sub_n] @ X_te[:sub_n].T
     G_t = Y_te[:sub_n] @ Y_te[:sub_n].T
     mask = ~torch.eye(sub_n, dtype=torch.bool)
-    gs_v = G_s[mask]
-    gt_v = G_t[mask]
+    gs_v, gt_v = G_s[mask], G_t[mask]
     gram_mae = float((gs_v - gt_v).abs().mean())
     gram_pearson = float(
-        F.cosine_similarity(
-            (gs_v - gs_v.mean()).unsqueeze(0),
-            (gt_v - gt_v.mean()).unsqueeze(0),
-        ).item()
+        F.cosine_similarity((gs_v - gs_v.mean()).unsqueeze(0), (gt_v - gt_v.mean()).unsqueeze(0)).item()
     )
 
-    # 4. Held-out Test Centered Feature Norm Correlation (magnitude/margin preservation)
     s_norm_te = (s_te - s_mu).norm(p=2, dim=1)
     t_norm_te = (t_te - t_mu).norm(p=2, dim=1)
     norm_pearson = float(
-        F.cosine_similarity(
-            (s_norm_te - s_norm_te.mean()).unsqueeze(0),
-            (t_norm_te - t_norm_te.mean()).unsqueeze(0),
-        ).item()
+        F.cosine_similarity((s_norm_te - s_norm_te.mean()).unsqueeze(0), (t_norm_te - t_norm_te.mean()).unsqueeze(0)).item()
     )
 
-    return {
+    out: dict[str, float] = {
         "test_ridge_cos": round(ridge_cos, 4),
         "test_ridge_r2": round(ridge_r2, 4),
         "test_procrustes_cos": round(proc_cos, 4),
         "test_gram_mae": round(gram_mae, 4),
         "test_gram_pearson": round(gram_pearson, 4),
         "test_norm_pearson": round(norm_pearson, 4),
+        "student_eff_rank": round(_effective_rank(s_te), 2),
     }
+
+    # Within-class residual geometry: subtract training class centroids to isolate pure instance knowledge!
+    if y_tr is not None and y_te is not None:
+        s_cls = torch.zeros(num_classes, s_tr.shape[1])
+        t_cls = torch.zeros(num_classes, t_tr.shape[1])
+        for c in range(num_classes):
+            m = y_tr == c
+            if m.any():
+                s_cls[c] = s_tr[m].mean(dim=0)
+                t_cls[c] = t_tr[m].mean(dim=0)
+        e_s_tr = F.normalize(s_tr - s_cls[y_tr], p=2, dim=1)
+        e_s_te = F.normalize(s_te - s_cls[y_te], p=2, dim=1)
+        e_t_tr = F.normalize(t_tr - t_cls[y_tr], p=2, dim=1)
+        e_t_te = F.normalize(t_te - t_cls[y_te], p=2, dim=1)
+
+        Ur, _, Vtr = torch.linalg.svd(e_s_tr.T @ e_t_tr, full_matrices=False)
+        res_proc = float(F.cosine_similarity(e_s_te @ (Ur @ Vtr), e_t_te, dim=1).mean())
+        Gr_s = e_s_te[:sub_n] @ e_s_te[:sub_n].T
+        Gr_t = e_t_te[:sub_n] @ e_t_te[:sub_n].T
+        grs_v, grt_v = Gr_s[mask], Gr_t[mask]
+        res_gram_r = float(
+            F.cosine_similarity((grs_v - grs_v.mean()).unsqueeze(0), (grt_v - grt_v.mean()).unsqueeze(0)).item()
+        )
+        out["resid_procrustes_cos"] = round(res_proc, 4)
+        out["resid_gram_pearson"] = round(res_gram_r, 4)
+        out["resid_eff_rank"] = round(_effective_rank(s_te - s_cls[y_te]), 2)
+    return out
+
+
+@torch.no_grad()
+def evaluate_gaussian_corruption(
+    arch: str,
+    ckpt_path: str,
+    te_imgs: torch.Tensor,
+    te_labels: torch.Tensor,
+    cfg: Config,
+    sigmas: tuple[float, ...] = (0.025, 0.05, 0.10, 0.15),
+    noise_seed: int = 1234,
+) -> dict[str, float]:
+    """Deterministic Gaussian noise robustness in raw [0,1] pixel space before normalization."""
+    device = cfg.device
+    model = get_model(arch, num_classes=cfg.num_classes).to(device)
+    model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+    model.eval()
+    mean = torch.tensor(cfg.cifar_mean, device=device, dtype=torch.float32).view(1, 3, 1, 1)
+    std = torch.tensor(cfg.cifar_std, device=device, dtype=torch.float32).view(1, 3, 1, 1)
+
+    gen = torch.Generator(device="cpu").manual_seed(noise_seed)
+    unit_noise = torch.randn(te_imgs.shape, generator=gen, dtype=torch.float32)
+
+    accs: dict[str, float] = {}
+    vals = []
+    for sig in sigmas:
+        noisy = (te_imgs + sig * unit_noise).clamp(0.0, 1.0)
+        corr = 0
+        for i in range(0, len(noisy), 256):
+            x = (noisy[i : i + 256].to(device) - mean) / std
+            preds = model(x).argmax(dim=1).cpu()
+            corr += int(preds.eq(te_labels[i : i + 256]).sum().item())
+        a = 100.0 * corr / float(len(te_labels))
+        accs[f"corrupt_s{sig:.3f}"] = round(a, 2)
+        vals.append(a)
+    del model
+    accs["corrupt_mean_acc"] = round(float(np.mean(vals)), 2)
+    return accs
+
+
+@torch.no_grad()
+def evaluate_stl10_frozen_probe(
+    arch: str,
+    ckpt_path: str,
+    cfg: Config,
+    stl_tr_imgs: torch.Tensor,
+    stl_tr_y: torch.Tensor,
+    stl_te_imgs: torch.Tensor,
+    stl_te_y: torch.Tensor,
+    ridge_alpha: float = 10.0,
+) -> float:
+    """Closed-form Ridge linear probe on frozen student features transferred to STL-10 (32x32)."""
+    f_tr, _ = _extract_clean_features_and_logits(arch, ckpt_path, stl_tr_imgs, cfg)
+    f_te, _ = _extract_clean_features_and_logits(arch, ckpt_path, stl_te_imgs, cfg)
+    mu = f_tr.mean(dim=0, keepdim=True)
+    X_tr = F.normalize(f_tr - mu, p=2, dim=1)
+    X_te = F.normalize(f_te - mu, p=2, dim=1)
+    # Bias column
+    X_tr_b = torch.cat([X_tr, torch.ones(len(X_tr), 1)], dim=1)
+    X_te_b = torch.cat([X_te, torch.ones(len(X_te), 1)], dim=1)
+    Y_oh = F.one_hot(stl_tr_y.long(), num_classes=10).float()
+    reg = ridge_alpha * torch.eye(X_tr_b.shape[1])
+    reg[-1, -1] = 0.0
+    W = torch.linalg.solve(X_tr_b.T @ X_tr_b + reg, X_tr_b.T @ Y_oh)
+    preds = (X_te_b @ W).argmax(dim=1)
+    return round(float(preds.eq(stl_te_y.long()).float().mean().item() * 100.0), 2)
+
+
+def _load_stl10_32x32() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+    try:
+        import torchvision
+        tr = torchvision.datasets.STL10("./data", split="train", download=False)
+        te = torchvision.datasets.STL10("./data", split="test", download=False)
+        tr_x = F.interpolate(torch.from_numpy(tr.data).float().div_(255.0), size=(32, 32), mode="bilinear", align_corners=False)
+        te_x = F.interpolate(torch.from_numpy(te.data).float().div_(255.0), size=(32, 32), mode="bilinear", align_corners=False)
+        return tr_x, torch.tensor(tr.labels, dtype=torch.long), te_x, torch.tensor(te.labels, dtype=torch.long)
+    except Exception:
+        return None
 
 
 def run_probe_suite(
@@ -133,37 +280,70 @@ def run_probe_suite(
     student_arch: str,
     student_ckpts: dict[str, str],
     out_path: str,
+    split: str = "test",
+    run_corruption: bool = True,
+    run_stl10_transfer: bool = True,
 ) -> dict[str, Any]:
     cfg = Config()
-    tr_imgs, _ = _load_raw_cifar100("./data", train=True)
-    te_imgs, _ = _load_raw_cifar100("./data", train=False)
-    # Deterministic 10k subset of train for fast probe fitting; ALL 10k test for evaluation
-    gen = torch.Generator().manual_seed(42)
-    tr_sub = tr_imgs[torch.randperm(len(tr_imgs), generator=gen)[:10000]]
+    cfg.use_amp = False
+    tr_imgs_all, tr_y_all = _load_raw_cifar100("./data", train=True)
+    if split == "val":
+        rng = np.random.RandomState(0)
+        tr_list, va_list = [], []
+        y_np = tr_y_all.numpy()
+        for c in range(100):
+            ci = np.where(y_np == c)[0]
+            rng.shuffle(ci)
+            nv = int(round(len(ci) * 0.1))
+            va_list.append(ci[:nv])
+            tr_list.append(ci[nv:])
+        tr_idx = torch.from_numpy(np.concatenate(tr_list)).long()
+        ev_idx = torch.from_numpy(np.concatenate(va_list)).long()
+        tr_pool_x, tr_pool_y = tr_imgs_all[tr_idx], tr_y_all[tr_idx]
+        ev_imgs, ev_y = tr_imgs_all[ev_idx], tr_y_all[ev_idx]
+    else:
+        tr_pool_x, tr_pool_y = tr_imgs_all, tr_y_all
+        ev_imgs, ev_y = _load_raw_cifar100("./data", train=False)
 
-    t_tr = _extract_clean_features(teacher_arch, teacher_ckpt, tr_sub, cfg)
-    t_te = _extract_clean_features(teacher_arch, teacher_ckpt, te_imgs, cfg)
+    # Deterministic 10k stratified/random subset of train for fast probe fitting
+    gen = torch.Generator().manual_seed(42)
+    perm = torch.randperm(len(tr_pool_x), generator=gen)[:10000]
+    tr_sub_x, tr_sub_y = tr_pool_x[perm], tr_pool_y[perm]
+
+    t_tr, _ = _extract_clean_features_and_logits(teacher_arch, teacher_ckpt, tr_sub_x, cfg)
+    t_te, t_ev_logits = _extract_clean_features_and_logits(teacher_arch, teacher_ckpt, ev_imgs, cfg)
+    t_cal = compute_calibration_metrics(t_ev_logits, ev_y)
+
+    stl_pack = _load_stl10_32x32() if run_stl10_transfer else None
 
     results: dict[str, Any] = {
         "teacher_arch": teacher_arch,
         "teacher_ckpt": teacher_ckpt,
+        "teacher_calibration": t_cal,
         "student_arch": student_arch,
-        "n_fit_train": len(tr_sub),
-        "n_eval_test": len(te_imgs),
+        "split": split,
+        "n_fit_train": len(tr_sub_x),
+        "n_eval": len(ev_imgs),
         "probes": {},
     }
     for name, ckpt in student_ckpts.items():
         if not os.path.exists(ckpt):
             print(f"[SKIP Probe] Missing checkpoint for {name}: {ckpt}", flush=True)
             continue
-        s_tr = _extract_clean_features(student_arch, ckpt, tr_sub, cfg)
-        s_te = _extract_clean_features(student_arch, ckpt, te_imgs, cfg)
-        metrics = probe_student_vs_teacher(s_tr, s_te, t_tr, t_te)
-        results["probes"][name] = {"ckpt": ckpt, **metrics}
+        s_tr, _ = _extract_clean_features_and_logits(student_arch, ckpt, tr_sub_x, cfg)
+        s_te, s_ev_logits = _extract_clean_features_and_logits(student_arch, ckpt, ev_imgs, cfg)
+        metrics = probe_student_vs_teacher(s_tr, s_te, t_tr, t_te, y_tr=tr_sub_y, y_te=ev_y)
+        cal = compute_calibration_metrics(s_ev_logits, ev_y)
+        entry: dict[str, Any] = {"ckpt": ckpt, **cal, **metrics}
+        if run_corruption:
+            entry.update(evaluate_gaussian_corruption(student_arch, ckpt, ev_imgs, ev_y, cfg))
+        if stl_pack is not None:
+            entry["stl10_frozen_probe_acc"] = evaluate_stl10_frozen_probe(student_arch, ckpt, cfg, *stl_pack)
+        results["probes"][name] = entry
         print(
-            f"[Probe] {name:<26s} | Ridge cos={metrics['test_ridge_cos']:.4f} (R2={metrics['test_ridge_r2']:.4f}) | "
-            f"Procrustes cos={metrics['test_procrustes_cos']:.4f} | Test Gram r={metrics['test_gram_pearson']:.4f} (MAE={metrics['test_gram_mae']:.4f}) | "
-            f"Norm r={metrics['test_norm_pearson']:.4f}",
+            f"[Probe] {name:<26s} | Acc={entry['clean_acc']:5.2f}% ECE={entry['ece_15']:4.2f}% NLL={entry['nll']:.3f} | "
+            f"Proc={entry['test_procrustes_cos']:.4f} ResGram={entry.get('resid_gram_pearson', 0.0):.4f} | "
+            f"Corrupt={entry.get('corrupt_mean_acc', 0.0):5.2f}% STL10={entry.get('stl10_frozen_probe_acc', 0.0):5.2f}%",
             flush=True,
         )
 
@@ -174,10 +354,13 @@ def run_probe_suite(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Held-out student-to-teacher linear & Procrustes probe")
+    p = argparse.ArgumentParser(description="Held-out student representation, calibration, corruption & transfer probe")
     p.add_argument("--teacher-arch", default="resnet56")
     p.add_argument("--teacher-ckpt", default="results/teacher_resnet56_s42.pth")
     p.add_argument("--student-arch", default="resnet20")
+    p.add_argument("--split", default="test", choices=["val", "test"])
+    p.add_argument("--no-corruption", action="store_true")
+    p.add_argument("--no-stl10", action="store_true")
     p.add_argument("--entry", action="append", required=True, help="name=ckpt_path (repeatable)")
     p.add_argument("--out", default="results/summary_student_linear_probe.json")
     args = p.parse_args()
@@ -186,7 +369,10 @@ def main() -> None:
     for item in args.entry:
         k, v = item.split("=", 1)
         ckpts[k] = v
-    run_probe_suite(args.teacher_arch, args.teacher_ckpt, args.student_arch, ckpts, args.out)
+    run_probe_suite(
+        args.teacher_arch, args.teacher_ckpt, args.student_arch, ckpts, args.out,
+        split=args.split, run_corruption=not args.no_corruption, run_stl10_transfer=not args.no_stl10,
+    )
 
 
 if __name__ == "__main__":
