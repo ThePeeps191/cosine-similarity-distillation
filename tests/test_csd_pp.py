@@ -778,6 +778,13 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
     eq_r = (h_mmse - h_r0).abs().amax(dim=1) < 1e-5
     assert bool((eq_g | eq_r).all().item()), "min_mse decoded row does not match either fixed candidate"
 
+    # (e2) Independent branch shuffles (shuffle_feat_only / shuffle_pred_only) isolate each branch cleanly
+    h_sf, z_sf = reconstruct_l3_sketches(a_plain["sample_jl_artifacts"], labels=noisy_labels, residual_control="shuffle_feat_only")
+    h_sp, z_sp = reconstruct_l3_sketches(a_plain["sample_jl_artifacts"], labels=noisy_labels, residual_control="shuffle_pred_only")
+    assert z_sf is not None and z_sp is not None
+    assert torch.allclose(z_sf, z_r0, atol=1e-6) and not torch.allclose(h_sf, h_r0)
+    assert torch.allclose(h_sp, h_r0, atol=1e-6) and not torch.allclose(z_sp, z_r0)
+
     # (f) prepare_teacher_cache raises FileNotFoundError when cache_key_by_ckpt=True and ckpt missing
     import pytest as _pt
     from simhash_csd.config import Config

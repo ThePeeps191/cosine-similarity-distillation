@@ -1367,7 +1367,7 @@ def reconstruct_l3_sketches(
         if residual_control == "centroid_only":
             fp_base = m_hat[y_dev]
             fp_feat = fp_base
-        elif residual_control == "shuffle_residual":
+        elif residual_control in ("shuffle_residual", "shuffle_feat_only", "shuffle_pred_only"):
             e_shuf = raw_l3.clone()
             y_cpu = labels.detach().cpu().long()
             idx_pool = train_indices.detach().cpu().long() if train_indices is not None else torch.arange(len(y_cpu))
@@ -1377,8 +1377,17 @@ def reconstruct_l3_sketches(
                 if len(c_rows) > 1:
                     perm = c_rows[torch.randperm(len(c_rows), generator=gen)]
                     e_shuf[c_rows.to(device)] = raw_l3[perm.to(device)]
-            fp_base = m_hat[y_dev] + e_shuf
-            fp_feat = m_hat[y_dev] + gamma * e_shuf
+            if residual_control == "shuffle_residual":
+                fp_base = m_hat[y_dev] + e_shuf
+                fp_feat = m_hat[y_dev] + gamma * e_shuf
+            elif residual_control == "shuffle_feat_only":
+                # Preserve exact predictive readout logits; shuffle ONLY feature targets within class
+                fp_base = m_hat[y_dev] + raw_l3
+                fp_feat = m_hat[y_dev] + gamma * e_shuf
+            else:
+                # Preserve exact feature targets; shuffle ONLY predictive readout residuals within class
+                fp_base = m_hat[y_dev] + e_shuf
+                fp_feat = m_hat[y_dev] + gamma * raw_l3
         elif residual_control == "none":
             fp_base = m_hat[y_dev] + raw_l3
             fp_feat = m_hat[y_dev] + gamma * raw_l3

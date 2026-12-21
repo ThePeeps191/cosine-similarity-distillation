@@ -301,6 +301,21 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
             ("p0_r20_online_zkd_warm", dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0)),
         ]
 
+    if stage == "p0_r56_unified_dissect":
+        # Immediate follow-up dissection triggered by U (70.78%) > M (69.90%) on R56 -> R20 (Astra #4 Sec. 1.5!)
+        res_g10 = {**base, **orth, "r": 60, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
+        uni_zkd = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
+        return [
+            # 1. Mixed-Bit Logits + relational Gram loss on reconstructed logits (M+Rel)
+            ("p0_r20_mixed_rel_zkd", dict(method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, lam_rel=2.5, tau_rel=0.15)),
+            # 2. U with ONLY feature targets shuffled within class (predictive logits intact!)
+            ("p0_r20_uni_shuf_feat", {**res_g10, **uni_zkd, "residual_control": "shuffle_feat_only"}),
+            # 3. U with ONLY predictive readout residuals shuffled within class (feature targets intact!)
+            ("p0_r20_uni_shuf_pred", {**res_g10, **uni_zkd, "residual_control": "shuffle_pred_only"}),
+            # 4. Matched-rank r=60 Global Unified (exact same rank, norm, weights as U, no class conditioning!)
+            ("p0_r20_glob_r60_uni", {**base, **orth, "r": 60, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", **uni_zkd}),
+        ]
+
     if stage == "p0_killtests_r32x4":
         # Mandatory P0 ICML mechanism kill-tests on leak-free 45k R32x4 -> R8x4 (DKD T=4, a=1, b=8, budget 31.56 B/img)
         res_g10 = {**base, **orth, "r": 124, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
@@ -339,7 +354,7 @@ def get_stage_candidates(stage: str, schedule: str) -> list[tuple[str, dict[str,
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "exp6_r32x4_decisive", "exp7_r56_crd240_breakthrough", "p0_killtests_r56", "p0_killtests_r32x4", "crd240_baselines"])
+    p.add_argument("--stage", default="exp1_norm_obj", choices=["exp1_norm_obj", "exp2_decay_proj", "exp3_residual_sem", "exp4_multistage", "exp5_unified_readout", "exp6_r32x4_decisive", "exp7_r56_crd240_breakthrough", "p0_killtests_r56", "p0_r56_unified_dissect", "p0_killtests_r32x4", "crd240_baselines"])
     p.add_argument("--schedule", default="fast100", choices=["fast100", "crd240"])
     p.add_argument("--teacher_arch", default="resnet56", choices=["resnet56", "resnet32x4"])
     p.add_argument("--student_arch", default="resnet20", choices=["resnet20", "resnet8x4"])
