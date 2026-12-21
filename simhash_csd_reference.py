@@ -59,25 +59,38 @@ class OfflineSketchTable:
 # ============================================================================
 
 @torch.no_grad()
-def build_pca_rand_orth(u_fit: torch.Tensor, r: int, seed: int = 42) -> torch.Tensor:
-    """Build C_T x r projection: top-r PCA basis rotated by Haar random orthogonal matrix.
+def build_pca_rand_orth(u_fit: torch.Tensor, r: int, seed: int = 42, max_fit: int = 15000) -> torch.Tensor:
+    """Build C_T x r projection matching simhash_csd.core.make_pca_rand_orth_matrix.
 
-    When r < C_T, PCA retains maximum subspace variance while the random orthogonal rotation
-    equalizes coordinate variance in expectation so a single global Lloyd-Max scale applies.
-    When r >= C_T, uses QR-orthogonalized Gaussian blocks directly.
+    Uses covariance eigendecomposition (safe even when n_fit < r) on up to ``max_fit``
+    subsampled CPU rows followed by a QR-orthogonalized random rotation.
     """
-    _, c_t = u_fit.shape
+    x = u_fit.detach().cpu().float()
+    n, c_t = x.shape
+
+    def _orth_blocks(rows: int, cols: int, s: int) -> torch.Tensor:
+        gen = torch.Generator(device="cpu").manual_seed(s)
+        if cols <= rows:
+            q, _ = torch.linalg.qr(torch.randn(rows, cols, generator=gen))
+            return F.normalize(q, p=2, dim=0)
+        blocks = []
+        rem = cols
+        while rem > 0:
+            k = min(rows, rem)
+            q, _ = torch.linalg.qr(torch.randn(rows, k, generator=gen))
+            blocks.append(q)
+            rem -= k
+        return F.normalize(torch.cat(blocks, dim=1), p=2, dim=0)
+
+    if r >= c_t:
+        return _orth_blocks(c_t, r, seed).contiguous()
     gen = torch.Generator(device="cpu").manual_seed(seed)
-
-    def _haar_orth(d: int) -> torch.Tensor:
-        q, r_mat = torch.linalg.qr(torch.randn(d, d, generator=gen))
-        return q * torch.sign(torch.diag(r_mat)).clamp(min=-1.0).unsqueeze(0)
-
-    if r < c_t:
-        _, _, vt = torch.linalg.svd(u_fit.float(), full_matrices=False)
-        return (vt[:r].T @ _haar_orth(r)).contiguous()
-    blocks = [_haar_orth(c_t) for _ in range((r + c_t - 1) // c_t)]
-    return torch.cat(blocks, dim=1)[:, :r].contiguous()
+    v_tr = x[torch.randperm(n, generator=gen)[:max_fit]] if n > max_fit else x
+    cov = (v_tr.T @ v_tr) / float(max(1, v_tr.shape[0]))
+    _, evecs = torch.linalg.eigh(cov)
+    p_pca = evecs[:, -r:]
+    q_rand = _orth_blocks(r, r, seed)
+    return F.normalize(p_pca @ q_rand, p=2, dim=0).contiguous()
 
 
 @torch.no_grad()
@@ -88,16 +101,17 @@ def extract_offline_sketches(
     seed: int = 42,
     fit_indices: torch.Tensor | None = None,
 ) -> OfflineSketchTable:
-    """Compress (N, C_T) teacher penultimate features into a compact 1-bit or 2-bit table."""
-    f = teacher_feats.float()
-    f_fit = f[fit_indices] if fit_indices is not None else f
+    """Compress (N, C_T) teacher penultimate features on CPU into a compact 1-bit or 2-bit table."""
+    f = teacher_feats.detach().cpu().float()
+    fit = fit_indices.detach().cpu().long() if fit_indices is not None else None
+    f_fit = f[fit] if fit is not None else f
     mu = f_fit.mean(dim=0, keepdim=True)
     u = F.normalize(f - mu, p=2, dim=1)
-    u_fit = u[fit_indices] if fit_indices is not None else u
+    u_fit = u[fit] if fit is not None else u
 
     proj_mat = build_pca_rand_orth(u_fit, r=r, seed=seed)
     z = u @ proj_mat
-    z_fit = z[fit_indices] if fit_indices is not None else z
+    z_fit = z[fit] if fit is not None else z
 
     if mode == "2bit_lloyd":
         sigma = float(z_fit.pow(2).mean().sqrt().clamp(min=1e-8).item())
@@ -165,9 +179,11 @@ def extract_class_residual_sketches(
     Preserves relative feature magnitudes via global RMS normalization so a shared INT8
     projected classifier reconstructs full-vocabulary teacher logits from the same 2-bit sketch.
     """
-    f = teacher_feats.float()
-    y = labels.long()
-    fit = fit_indices if fit_indices is not None else torch.arange(len(f))
+    f = teacher_feats.detach().cpu().float()
+    y = labels.detach().cpu().long()
+    w_cls_cpu = classifier_weight.detach().cpu().float()
+    t_logits_cpu = teacher_logits.detach().cpu().float()
+    fit = fit_indices.detach().cpu().long() if fit_indices is not None else torch.arange(len(f))
     mu = f[fit].mean(dim=0, keepdim=True)
     d = f - mu
     rms = float(d[fit].norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8).item())
@@ -187,22 +203,25 @@ def extract_class_residual_sketches(
 
     fb_bits, sigma_g = None, 0.0
     if use_1bit_fallback:
-        fb = y != teacher_logits.argmax(dim=1)
+        fb = y != t_logits_cpu.argmax(dim=1)
         fit_r = fit[~fb[fit]]
-        fit_r = fit_r if len(fit_r) > 0 else fit
+        fit_fb = fit[fb[fit]]
+        if len(fit_r) == 0:
+            fit_r = fit
+        fit_g = fit_fb if len(fit_fb) >= 64 else fit
         sigma_r = float(res[fit_r].pow(2).mean().sqrt().clamp(min=1e-8).item())
-        sigma_g = float(h[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
-        enc_target = torch.where(fb.unsqueeze(1), h * (sigma_r / sigma_g), res)
+        sigma_g = float(h[fit_g].pow(2).mean().sqrt().clamp(min=1e-8).item())
+        # Direct merge of fixed-scale packs avoids any scale re-estimation drift
+        packed = torch.where(fb.unsqueeze(1), _pack_2bit(h, sigma_g), _pack_2bit(res, sigma_r)).contiguous()
         pad_fb = (-len(fb)) % 8
         fb_u8 = F.pad(fb.to(torch.uint8), (0, pad_fb)).view(-1, 8)
         fb_bits = (fb_u8 << torch.arange(7, -1, -1, dtype=torch.uint8)).sum(dim=-1, dtype=torch.uint8)
     else:
         sigma_r = float(res[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
-        enc_target = res
+        packed = _pack_2bit(res, sigma_r)
 
-    packed = _pack_2bit(enc_target, sigma_r)
-    wq, ws = _quant_int8((rms * (classifier_weight.float() @ proj_mat)).float())
-    mean_lg = teacher_logits[fit].float().mean(dim=0).half()
+    wq, ws = _quant_int8((rms * (w_cls_cpu @ proj_mat)).float())
+    mean_lg = t_logits_cpu[fit].mean(dim=0).half()
     return OfflineSketchTable(
         packed=packed, r=r, mode="2bit_lloyd", sigma=sigma_r,
         centroids_q=cq, centroids_scale=cs, readout_w_q=wq, readout_w_scale=ws,
@@ -259,7 +278,7 @@ class OfflineDualDistillationLoss(nn.Module):
         sketch_dim: int,
         mode: str = "2bit_lloyd",
         lam_rel: float = 5.0,
-        lam_pt: float = 15.0,
+        lam_pt: float = 10.0,
         tau_rel: float = 0.15,
         ema_momentum: float = 0.9,
     ) -> None:
@@ -302,3 +321,14 @@ class OfflineDualDistillationLoss(nn.Module):
         # Branch B: Exact orthogonal pointwise recovery (projector discarded after training)
         l_pt = (1.0 - F.cosine_similarity(self.projector(s_norm), t_unit, dim=1, eps=1e-8)).mean()
         return self.lam_rel * l_rel + self.lam_pt * l_pt
+
+
+def zkd_readout_loss(student_logits: torch.Tensor, target_logits: torch.Tensor, temperature: float = 2.0) -> torch.Tensor:
+    """Scale-invariant Z-score standardized KL distillation loss for Tier II readout logits."""
+    def _z(x: torch.Tensor) -> torch.Tensor:
+        x = x.float()
+        return (x - x.mean(dim=-1, keepdim=True)) / x.std(dim=-1, keepdim=True).clamp(min=1e-7)
+
+    p_t = F.softmax(_z(target_logits) / temperature, dim=-1)
+    log_p_s = F.log_softmax(_z(student_logits) / temperature, dim=-1)
+    return F.kl_div(log_p_s, p_t, reduction="batchmean") * (temperature * temperature)

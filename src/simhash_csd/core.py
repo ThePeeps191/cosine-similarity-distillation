@@ -1133,13 +1133,9 @@ def build_csd_artifacts(
                 )
             # One-bit per-row fallback (0.125 B/row + 4 B global fallback scale):
             # rows routed to global coding bypass mis-conditioned class residuals.
-            if residual_fallback == "argmax":
-                fb_mask = labels != logits.argmax(dim=1)
-            elif residual_fallback == "norm":
-                fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
-            else:
-                # Encoder-optimal fixed-codebook routing (guaranteed <= min(global, residual)!):
-                # compare actual global vs residual candidate reconstructions under fixed scales.
+            # Always merge directly from fixed-scale candidate packs so scale re-estimation
+            # can NEVER alter thresholds or violate pointwise dominance!
+            if residual_fallback in ("min_mse", "min_kl"):
                 pk_g_cand = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
                 pk_r_cand = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
                 h_g_cand = dequantize_fingerprints(pk_g_cand)
@@ -1160,35 +1156,28 @@ def build_csd_artifacts(
                     kl_g = (pt_fb * (pt_fb.clamp(min=1e-12).log() - F.log_softmax(zg_cand / 2.0, dim=1))).sum(dim=1)
                     kl_r = (pt_fb * (pt_fb.clamp(min=1e-12).log() - F.log_softmax(zr_cand / 2.0, dim=1))).sum(dim=1)
                     fb_mask = kl_g < kl_r
-
-            if residual_fallback in ("min_mse", "min_kl"):
-                # Keep the exact candidate scales that guaranteed pointwise dominance!
-                fit_res_idx = src_idx_fit
-                sigma_r = e_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
-                sigma_g = phi_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
             else:
+                if residual_fallback == "argmax":
+                    fb_mask = labels != logits.argmax(dim=1)
+                else:
+                    fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
                 fit_res_idx = src_idx_fit[~fb_mask[src_idx_fit]]
                 fit_fb_idx = src_idx_fit[fb_mask[src_idx_fit]]
                 if len(fit_res_idx) == 0:
                     fit_res_idx = src_idx_fit
-                sigma_r = e_l3[fit_res_idx].pow(2).mean().sqrt().clamp(min=1e-8)
-                # Use full global RMS when few training rows trigger fallback (prevents small-sample
-                # variance inflation on unseen/held-out rows where teacher accuracy is lower).
-                if len(fit_fb_idx) >= 64:
-                    sigma_g = phi_l3[fit_fb_idx].pow(2).mean().sqrt().clamp(min=1e-8)
-                else:
-                    sigma_g = phi_l3[src_idx_fit].pow(2).mean().sqrt().clamp(min=1e-8)
+                fit_g_idx = fit_fb_idx if len(fit_fb_idx) >= 64 else src_idx_fit
+                pk_r_cand = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_res_idx)
+                pk_g_cand = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_g_idx)
 
-            target_for_quant = torch.where(
-                fb_mask.unsqueeze(1),
-                phi_l3 * (sigma_r / sigma_g),
-                e_l3,
-            )
-            sample_jl_l3 = quantize_fingerprints(target_for_quant, mode=quant, fit_indices=fit_res_idx)
+            sample_jl_l3 = dict(pk_r_cand)
+            sample_jl_l3["data"] = torch.where(
+                fb_mask.unsqueeze(1), pk_g_cand["data"], pk_r_cand["data"]
+            ).contiguous()
+            sigma_g = pk_g_cand["sigma"].reshape(1).to(torch.float32)
             fallback_pack = {
                 "mode": "fallback_1bit",
                 "bits": torch.from_numpy(np.packbits(fb_mask.numpy().astype(np.uint8))),
-                "sigma_g": sigma_g.reshape(1).to(torch.float32),
+                "sigma_g": sigma_g,
                 "shape": (int(fb_mask.numel()),),
             }
             # Compute residual_gamma strictly on residual-routed training rows
@@ -1401,8 +1390,10 @@ def reconstruct_l3_sketches(
                 ).to(device=device)
                 sigma_g = fb["sigma_g"].to(device=device, dtype=torch.float32)
                 if "sigma" in sample_jl_artifacts["l3"]:
-                    sigma_r = sample_jl_artifacts["l3"]["sigma"].to(device=device, dtype=torch.float32).clamp(min=1e-8)
-                    raw_global = raw_l3 * (sigma_g / sigma_r)
+                    # Direct global decode with sigma_g avoids any float round-trip drift
+                    l3_g_pack = dict(sample_jl_artifacts["l3"])
+                    l3_g_pack["sigma"] = sigma_g
+                    raw_global = dequantize_fingerprints(l3_g_pack, device=device)
                 else:
                     raw_global = raw_l3
                 fp_base = torch.where(fb_mask.unsqueeze(1), raw_global, fp_base)

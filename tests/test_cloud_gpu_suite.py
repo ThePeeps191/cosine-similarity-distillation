@@ -396,7 +396,68 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
         s = train_imagenet_student(method=m, sketch_path=skp, run_tag=f"t_{m}", **common)
         assert s["completed"] is True and s["payload_bytes"] > 0
 
-    # 4. Exact full-ImageNet byte estimate check (Astra #4 Table 7.5: r=124, M=1, fallback ~ 38.27 MiB)
+    # 4. Exact full-ImageNet byte estimate check (Astra #5 Sec. C7 exact formula!)
     est_mb = _estimated_full_imagenet_sketch_mb(124, "multiview_5avg", 1, quant_mode="2bit_lloyd", residual_mode="class_residual", residual_fallback="argmax")
     assert 38.0 < est_mb < 38.6, f"Unexpected ImageNet 2-bit residual+fallback MiB: {est_mb}"
+    est_fkd4_r60 = _estimated_full_imagenet_sketch_mb(60, "fkd_kcrop", 4, quant_mode="2bit_lloyd", residual_mode="class_residual", residual_fallback="argmax")
+    assert 73.5 < est_fkd4_r60 < 74.5, f"Unexpected ImageNet 4-crop r=60 MiB: {est_fkd4_r60}"
+    est_fkd2_r124 = _estimated_full_imagenet_sketch_mb(124, "fkd_kcrop", 2, quant_mode="2bit_lloyd", residual_mode="class_residual", residual_fallback="argmax")
+    assert 76.0 < est_fkd2_r124 < 76.6, f"Unexpected ImageNet 2-crop r=124 MiB: {est_fkd2_r124}"
+    est_glob_ro = _estimated_full_imagenet_sketch_mb(124, "multiview_5avg", 1, quant_mode="2bit_lloyd", residual_mode="none", save_classifier_readout=True)
+    est_glob_noro = _estimated_full_imagenet_sketch_mb(124, "multiview_5avg", 1, quant_mode="2bit_lloyd", residual_mode="none", save_classifier_readout=False)
+    assert est_glob_ro > est_glob_noro
+
+    # 5. Multi-worker persistent FKD crop rotation & exact resume parity (fixes C4!)
+    from scripts.run_imagenet_colab import (
+        FKDCropTrainImageFolder,
+        _EpochFKDSampler,
+        _make_loader,
+        _resolve_or_extract_artifact,
+        run_heldout_pilot,
+    )
+
+    fkd_ds = FKDCropTrainImageFolder(os.path.join(data_dir, "train"), num_crops=4, crop_seed=2026, size=32)
+    # Test frozen-dataset-epoch (exact persistent-worker invariant!): NEVER call fkd_ds.set_epoch()!
+    gen1 = torch.Generator()
+    samp1 = _EpochFKDSampler(len(fkd_ds), num_crops=4, crop_seed=2026, shuffle=True, generator=gen1)
+    loader_mw = _make_loader(fkd_ds, batch_size=8, shuffle=False, num_workers=0, pin_memory=False, sampler=samp1)
+    ep_crops: dict[int, dict[int, int]] = {}
+    for ep in (1, 2, 3):
+        gen1.manual_seed(42 * 100003 + ep)
+        samp1.set_epoch(ep)
+        ep_crops[ep] = {}
+        for _, _, b_i, b_k in loader_mw:
+            for ii, kk in zip(b_i.tolist(), b_k.tolist()):
+                ep_crops[ep][ii] = kk
+    # Crops MUST rotate across epochs even when dataset.epoch remains frozen at 0!
+    assert ep_crops[1] != ep_crops[2] and ep_crops[2] != ep_crops[3]
+    # Fresh resumed loader starting directly at epoch 3 MUST match uninterrupted epoch 3 bit-for-bit!
+    gen2 = torch.Generator().manual_seed(42 * 100003 + 3)
+    samp2 = _EpochFKDSampler(len(fkd_ds), num_crops=4, crop_seed=2026, shuffle=True, generator=gen2)
+    samp2.set_epoch(3)
+    loader_resumed = _make_loader(fkd_ds, batch_size=8, shuffle=False, num_workers=0, pin_memory=False, sampler=samp2)
+    ep3_resumed = {}
+    for _, _, b_i, b_k in loader_resumed:
+        for ii, kk in zip(b_i.tolist(), b_k.tolist()):
+            ep3_resumed[ii] = kk
+    assert ep3_resumed == ep_crops[3], "Resumed FKD crop assignments drifted!"
+
+    # 6. Unified artifact resolver + 4-phase ICML pilot smoke test (fixes C2 & C3!)
+    for m_res in ("dual_2bit_global", "residual_readout_zkd", "residual_unified_dkd", "mixed_bit_logits", "sparse_topk_logits"):
+        p_art = _resolve_or_extract_artifact(
+            method=m_res, data_dir=data_dir, work_dir=work_dir, r=16, crop_mode="center_1view",
+            num_crops=1, residual_mode="class_residual", residual_fallback="argmax", top_m=2,
+            target_total_bytes=1200, batch_size=8, num_workers=0, seed=42, img_size=32,
+            num_classes=4, teacher_model=dummy_t,
+        )
+        assert p_art is not None and os.path.exists(p_art)
+
+    locked4 = run_heldout_pilot(
+        data_dir=data_dir, work_dir=os.path.join(work_dir, "pilot4"), pilot_classes=4,
+        pilot_max_per_class=6, pilot_epochs=1, batch_size=4, num_workers=0, num_crops=2,
+        max_sketch_mb=80.0, seed=42, img_size=32, teacher_model=dummy_t, pilot_mode="icml_4phase", r_2bit=16,
+    )
+    assert locked4["locked_from_pilot"] is True and locked4["pilot_mode"] == "icml_4phase"
+    assert set(locked4["results"].keys()) >= {"ce_std", "codec_glob_ro", "codec_res_ro", "codec_res_fb", "cons_unified", "comp_mixed", "comp_sparse"}
+
 

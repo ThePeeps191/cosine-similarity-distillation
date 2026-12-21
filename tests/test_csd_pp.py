@@ -743,7 +743,7 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
     p_ang = quantize_fingerprints(ang_x, mode="int8_angular")
     assert compute_pack_bytes(p_ang) == 64 * 32
     assert F.cosine_similarity(ang_x, dequantize_fingerprints(p_ang), dim=1).mean().item() > 0.999
-    # (e) Encoder-optimal min_kl fallback provably <= min(global, residual) on training rows
+    # (e) Encoder-optimal min_kl & min_mse fallbacks provably satisfy POINTWISE dominance on EVERY row!
     a_g0 = build_csd_artifacts(
         td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
         feat_norm_mode="center_std", residual_mode="none", save_classifier_readout=True, seed=0, train_indices=tr_idx,
@@ -753,12 +753,37 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
         feat_norm_mode="center_std", residual_mode="class_residual", residual_fallback="min_kl",
         save_classifier_readout=True, seed=0, train_indices=tr_idx,
     )
-    _, z_g0 = reconstruct_l3_sketches(a_g0["sample_jl_artifacts"], labels=noisy_labels)
-    _, z_mkl = reconstruct_l3_sketches(a_mkl["sample_jl_artifacts"], labels=noisy_labels)
-    assert z_g0 is not None and z_mkl is not None
-    zkl_g0 = zkd_loss_fn(z_g0[tr_idx], logits_f[tr_idx], T=2.0).item()
-    zkl_mkl = zkd_loss_fn(z_mkl[tr_idx], logits_f[tr_idx], T=2.0).item()
-    assert zkl_mkl <= min(zkl_g0, zkl_plain) + 1e-6, f"min_kl dominance violated: {zkl_mkl} vs min({zkl_g0}, {zkl_plain})"
+    a_mmse = build_csd_artifacts(
+        td_a, num_classes=K, r=32, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual", residual_fallback="min_mse",
+        save_classifier_readout=True, seed=0, train_indices=tr_idx,
+    )
+    h_g0, z_g0 = reconstruct_l3_sketches(a_g0["sample_jl_artifacts"], labels=noisy_labels)
+    h_r0, z_r0 = reconstruct_l3_sketches(a_plain["sample_jl_artifacts"], labels=noisy_labels)
+    h_mkl, z_mkl = reconstruct_l3_sketches(a_mkl["sample_jl_artifacts"], labels=noisy_labels)
+    h_mmse, _ = reconstruct_l3_sketches(a_mmse["sample_jl_artifacts"], labels=noisy_labels)
+    assert z_g0 is not None and z_r0 is not None and z_mkl is not None
+    # Per-row exact Z-KL dominance check (fixes scale re-estimation bug caught in audit!)
+    from simhash_csd.core import logit_standardize
+    pt = F.softmax(logit_standardize(logits_f) / 2.0, dim=1)
+    row_kl_g = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(z_g0) / 2.0, dim=1))).sum(dim=1)
+    row_kl_r = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(z_r0) / 2.0, dim=1))).sum(dim=1)
+    row_kl_mkl = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(z_mkl) / 2.0, dim=1))).sum(dim=1)
+    max_excess = (row_kl_mkl - torch.minimum(row_kl_g, row_kl_r)).max().item()
+    assert max_excess <= 1e-5, f"Per-row min_kl dominance violated: max_excess={max_excess}"
+    assert torch.allclose(a_mkl["sample_jl_artifacts"]["l3"]["sigma"], a_plain["sample_jl_artifacts"]["l3"]["sigma"], atol=1e-7)
+    assert torch.allclose(a_mkl["sample_jl_artifacts"]["residual_fallback"]["sigma_g"], a_g0["sample_jl_artifacts"]["l3"]["sigma"], atol=1e-7)
+    # Every decoded row in min_mse must equal either global candidate or residual candidate exactly!
+    eq_g = (h_mmse - h_g0).abs().amax(dim=1) < 1e-5
+    eq_r = (h_mmse - h_r0).abs().amax(dim=1) < 1e-5
+    assert bool((eq_g | eq_r).all().item()), "min_mse decoded row does not match either fixed candidate"
+
+    # (f) prepare_teacher_cache raises FileNotFoundError when cache_key_by_ckpt=True and ckpt missing
+    import pytest as _pt
+    from simhash_csd.config import Config
+    from simhash_csd.trainer import prepare_teacher_cache
+    with _pt.raises(FileNotFoundError):
+        prepare_teacher_cache(Config(), teacher_arch="resnet56", teacher_ckpt="/nonexistent/ckpt.pth", cache_key_by_ckpt=True)
 
 
 def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch):

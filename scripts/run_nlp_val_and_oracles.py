@@ -74,6 +74,28 @@ def load_stsb_dev(max_len: int = 64) -> dict[str, Any]:
     return {"s1": dev_s1, "s2": dev_s2, "gold": gold}
 
 
+def _compute_stsb_nonoverlap_indices(cache: dict[str, Any]) -> np.ndarray:
+    """Identify STS-B test pair indices containing zero exact-token matches in NLI training."""
+    def _strip(ids: torch.Tensor, mask: torch.Tensor) -> list[tuple[int, ...]]:
+        out = []
+        ids_l = ids.tolist()
+        msk_l = mask.tolist()
+        for row, m in zip(ids_l, msk_l):
+            out.append(tuple(t for t, keep in zip(row, m) if keep))
+        return out
+
+    tr_set = set(_strip(cache["train_input_ids"], cache["train_attention_mask"]))
+    s1_t = _strip(cache["stsb_s1"]["input_ids"], cache["stsb_s1"]["attention_mask"])
+    s2_t = _strip(cache["stsb_s2"]["input_ids"], cache["stsb_s2"]["attention_mask"])
+    keep = [i for i, (a, b) in enumerate(zip(s1_t, s2_t)) if (a not in tr_set and b not in tr_set)]
+    return np.array(keep, dtype=np.int64)
+
+
+def _slice_tokenized(tok: dict[str, torch.Tensor], idx: np.ndarray) -> dict[str, torch.Tensor]:
+    t_idx = torch.from_numpy(idx).long()
+    return {k: v[t_idx] for k, v in tok.items()}
+
+
 def train_nlp_dev_run(
     config: Config,
     cache: dict[str, Any],
@@ -96,12 +118,18 @@ def train_nlp_dev_run(
     batch_size: int = 128,
     overwrite: bool = False,
     eval_test: bool = True,
+    matched_order_gen: bool = False,
 ) -> dict[str, Any]:
     """Run a single leak-free NLP distillation experiment (epoch selection on STS-B dev ONLY).
 
     When ``eval_test=False`` (e.g. Stage 1 dev hyperparameter screening), STS-B test is
     NEVER evaluated or printed.
     """
+    eff_quant = quant if mode == "simhash" else (
+        "fp16" if mode in ("fp16_pca_dual", "fp32_stiefel_pca") else
+        "fp16_cache" if mode in ("proj_mse_reimers", "fp32_stiefel_1024", "fp32_rel_oracle", "fp32_dual_oracle", "fp32_pca_dual") else
+        "int8" if mode == "int8_rel" else "online"
+    )
     prec_tag = "bf16" if config.use_amp else "fp32"
     cfg_sig = {
         "mode": mode, "r": r, "quant": quant, "use_pca_rand_orth": use_pca_rand_orth,
@@ -109,6 +137,8 @@ def train_nlp_dev_run(
         "orth_param": orth_param, "proj_weight_decay": proj_weight_decay, "epochs": epochs,
         "seed": seed, "lr": lr, "tau": tau, "batch_size": batch_size, "prec": prec_tag,
     }
+    if matched_order_gen:
+        cfg_sig["matched_order_gen"] = True
     cfg_hash = hashlib.sha1(json.dumps(cfg_sig, sort_keys=True).encode("utf-8")).hexdigest()[:8]
     split_suffix = "" if eval_test else "_devonly"
     out_json = os.path.join(config.results_dir, f"nlp_dev_{tag}_{prec_tag}_{cfg_hash}_s{seed}_e{epochs}{split_suffix}.json")
@@ -258,7 +288,11 @@ def train_nlp_dev_run(
             proj_head.train()
         if bg_proj is not None:
             bg_proj.train()
-        perm = torch.randperm(N)
+        if matched_order_gen:
+            perm_gen = torch.Generator(device="cpu").manual_seed(seed * 1000 + ep)
+            perm = torch.randperm(N, generator=perm_gen)
+        else:
+            perm = torch.randperm(N)
         for start in range(0, N, batch_size):
             idx = perm[start : start + batch_size]
             ids = input_ids[idx].to(device)
@@ -336,15 +370,34 @@ def train_nlp_dev_run(
     sync_device(device)
     sec_per_ep = (time.time() - t0) / epochs
 
-    # Evaluate the DEV-selected checkpoint ONCE on held-out STS-B TEST (ONLY when eval_test=True!)
+    # Evaluate the DEV-selected checkpoint ONCE on held-out STS-B TEST (and decontaminated subset!)
     assert best_state is not None
+    final_state = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
     test_sp: float | None = None
     test_pr: float | None = None
+    test_sp_decontam: float | None = None
+    test_pr_decontam: float | None = None
+    final_test_sp: float | None = None
+    final_test_pr: float | None = None
     test_sp_head: float | None = None
     test_pr_head: float | None = None
     if eval_test:
+        nonov_idx = _compute_stsb_nonoverlap_indices(cache)
+        s1_dec = _slice_tokenized(cache["stsb_s1"], nonov_idx)
+        s2_dec = _slice_tokenized(cache["stsb_s2"], nonov_idx)
+        gold_dec = cache["stsb_gold"][nonov_idx]
+
         student.load_state_dict({k: v.to(device) for k, v in best_state.items()})
         test_sp, test_pr = eval_stsb(
+            student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
+            device, config.use_amp, config.amp_dtype, pool="mean",
+        )
+        test_sp_decontam, test_pr_decontam = eval_stsb(
+            student, s1_dec, s2_dec, gold_dec,
+            device, config.use_amp, config.amp_dtype, pool="mean",
+        )
+        student.load_state_dict({k: v.to(device) for k, v in final_state.items()})
+        final_test_sp, final_test_pr = eval_stsb(
             student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"],
             device, config.use_amp, config.amp_dtype, pool="mean",
         )
@@ -363,7 +416,7 @@ def train_nlp_dev_run(
         "eval_test": bool(eval_test),
         "mode": mode,
         "r": r,
-        "quant": quant,
+        "quant": eff_quant,
         "use_pca_rand_orth": use_pca_rand_orth,
         "eta_r": float(eta_r),
         "lam_rel": lam_rel,
@@ -375,6 +428,10 @@ def train_nlp_dev_run(
         "dev_pearson": best_dev_pr,
         "test_spearman": test_sp,
         "test_pearson": test_pr,
+        "test_spearman_decontam": test_sp_decontam,
+        "test_pearson_decontam": test_pr_decontam,
+        "final_test_spearman": final_test_sp,
+        "final_test_pearson": final_test_pr,
         "best_dev_epoch_with_head": best_ep_head if proj_head is not None else None,
         "dev_spearman_with_head": best_dev_sp_head if proj_head is not None else None,
         "dev_pearson_with_head": best_dev_pr_head if proj_head is not None else None,
@@ -430,6 +487,24 @@ def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "per_seed_test_spearman": test_sp if has_test else None,
         "per_seed_test_pearson": test_pr if has_test else None,
     }
+    if runs[0].get("test_spearman_decontam") is not None:
+        d_sp = [r["test_spearman_decontam"] for r in runs]
+        d_pr = [r["test_pearson_decontam"] for r in runs]
+        out.update({
+            "test_spearman_decontam_mean": float(np.mean(d_sp)),
+            "test_spearman_decontam_std": float(np.std(d_sp, ddof=1)) if len(runs) > 1 else 0.0,
+            "test_pearson_decontam_mean": float(np.mean(d_pr)),
+            "per_seed_test_spearman_decontam": d_sp,
+        })
+    if runs[0].get("final_test_spearman") is not None:
+        f_sp = [r["final_test_spearman"] for r in runs]
+        f_pr = [r["final_test_pearson"] for r in runs]
+        out.update({
+            "final_test_spearman_mean": float(np.mean(f_sp)),
+            "final_test_spearman_std": float(np.std(f_sp, ddof=1)) if len(runs) > 1 else 0.0,
+            "final_test_pearson_mean": float(np.mean(f_pr)),
+            "per_seed_final_test_spearman": f_sp,
+        })
     if runs[0].get("test_spearman_with_head") is not None:
         dev_sp_h = [r["dev_spearman_with_head"] for r in runs]
         test_sp_h = [r["test_spearman_with_head"] for r in runs]
@@ -450,8 +525,9 @@ def _summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", default="dev_and_oracles", choices=["dev_and_oracles", "online_sp", "phase2", "all"])
+    parser.add_argument("--stage", default="dev_and_oracles", choices=["dev_and_oracles", "online_sp", "phase2", "icml_nlp_confirm", "all"])
     parser.add_argument("--precision", default="bf16", choices=["fp32", "bf16"])
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 456])
     args = parser.parse_args()
 
     config = Config()
@@ -536,7 +612,68 @@ def main() -> None:
         with open(summary_path, "w") as f:
             json.dump(summary, f, indent=2)
 
-    if args.stage == "phase2":
+    if args.stage == "icml_nlp_confirm":
+        # Clean matched-order, symmetrically dev-tuned equal-byte NLP suite with decontaminated STS-B!
+        out_p = "artifacts/summary_icml_nlp_confirm.json"
+        nonov_idx = _compute_stsb_nonoverlap_indices(cache)
+        vkd_kw = dict(
+            bg_loss_mode="orth_cos", orth_param="matrix_exp", orth_w=0.0,
+            proj_weight_decay=0.0, matched_order_gen=True,
+        )
+        conf_seeds = list(args.seeds)
+        quant_specs = [
+            ("1bit_r256", dict(mode="simhash", r=256, quant="1bit", use_pca_rand_orth=True)),
+            ("2bit_r128", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True)),
+            ("4bit_r64", dict(mode="simhash", r=64, quant="4bit_lloyd", use_pca_rand_orth=True)),
+            ("int8_ang_r32", dict(mode="simhash", r=32, quant="int8_angular", use_pca_rand_orth=True)),
+        ]
+        icml_nlp: dict[str, Any] = {
+            "protocol": f"335M BGE-large -> 11.2M BERT-mini, 50k NLI, {args.precision}, matched_order_gen=True, symmetric dev sweep",
+            "n_stsb_test_all": int(len(cache["stsb_gold"])),
+            "n_stsb_test_decontam": int(len(nonov_idx)),
+            "seeds": conf_seeds,
+            "dev_sweeps": {},
+            "selected_lam_bg": {},
+            "test_results": {},
+        }
+        print(f"\n=== ICML NLP CONFIRM: SYMMETRIC DEV SWEEP (decontam={len(nonov_idx)}/{len(cache['stsb_gold'])}) ===", flush=True)
+        for qtag, qkw in quant_specs:
+            sw = {}
+            for lbg in (0.5, 1.0, 2.0):
+                t = f"icml_{qtag}_l{int(lbg*10):02d}"
+                runs = [train_nlp_dev_run(config, cache, dev_data, tag=t, seed=s, eval_test=False, lam_rel=1.0, lam_bg=lbg, **qkw, **vkd_kw) for s in seeds_dev]
+                sw[str(lbg)] = _summarize(runs)
+            icml_nlp["dev_sweeps"][qtag] = sw
+            best_lbg = float(max(sw.keys(), key=lambda k: sw[k]["dev_spearman_mean"]))
+            icml_nlp["selected_lam_bg"][qtag] = best_lbg
+            print(f"  [Dev Winner] {qtag}: lam_bg={best_lbg} (Dev Sp={sw[str(best_lbg)]['dev_spearman_mean']:.2f})", flush=True)
+            runs_test = [
+                train_nlp_dev_run(config, cache, dev_data, tag=f"icml_{qtag}_win", seed=s, eval_test=True, lam_rel=1.0, lam_bg=best_lbg, **qkw, **vkd_kw)
+                for s in conf_seeds
+            ]
+            icml_nlp["test_results"][qtag] = _summarize(runs_test)
+            os.makedirs("artifacts", exist_ok=True)
+            with open(out_p, "w") as f:
+                json.dump(icml_nlp, f, indent=2)
+
+        # Also run matched-order FP16 PCA-128 ceiling (using 2-bit winning weight) + Online Rel (live BGE)
+        lam_fp16 = icml_nlp["selected_lam_bg"]["2bit_r128"]
+        runs_fp16 = [
+            train_nlp_dev_run(config, cache, dev_data, tag="icml_fp16_pca128", mode="fp16_pca_dual", r=128, seed=s, eval_test=True, lam_rel=1.0, lam_bg=lam_fp16, **vkd_kw)
+            for s in conf_seeds
+        ]
+        icml_nlp["test_results"]["fp16_pca128"] = _summarize(runs_fp16)
+        runs_live = [
+            train_nlp_dev_run(config, cache, dev_data, tag="icml_online_rel", mode="online_sp", r=1024, seed=s, eval_test=True, matched_order_gen=True)
+            for s in conf_seeds
+        ]
+        icml_nlp["test_results"]["online_rel"] = _summarize(runs_live)
+        with open(out_p, "w") as f:
+            json.dump(icml_nlp, f, indent=2)
+        print(f"\nSaved clean ICML NLP confirmation summary -> {out_p}", flush=True)
+        return
+
+    if args.stage in ("phase2", "all"):
         p2_path = os.path.join(config.results_dir, "summary_nlp_phase2.json")
         p2: dict[str, Any] = {
             "protocol": f"335M BGE-large -> 11.2M BERT-mini, 50k NLI, {args.precision}, strict STS-B dev selection",

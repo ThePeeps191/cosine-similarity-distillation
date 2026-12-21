@@ -350,8 +350,8 @@ def make_fig5_label_reliability(theory: dict[str, Any]) -> None:
     ax.plot(ps, z_mkl, "-d", color="#111111", lw=1.5, ms=4.2, label="1-bit min-KL routing (exact bound)")
     ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.1)
     ax.annotate(
-        "...yet Z-KL doubles (2.1× worse)!\n1-bit fallback cuts Z-KL 8.2×",
-        xy=(10.0, z_plain[3]), xytext=(36.0, 0.044),
+        "...yet Z-KL doubles (2.1× worse)!\n1-bit fallback cuts Z-KL 7.9–9.8×",
+        xy=(5.0, z_plain[2]), xytext=(34.0, 0.044),
         fontsize=7.6, fontweight="bold", color=C_ORANGE,
         arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.2),
         bbox=dict(boxstyle="round,pad=0.25", fc="#FFF7ED", ec=C_ORANGE),

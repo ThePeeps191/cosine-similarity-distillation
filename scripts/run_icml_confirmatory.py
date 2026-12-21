@@ -80,27 +80,58 @@ from scripts.run_stl10_bench import STL_MEAN, STL_STD, _eval_stl, _load_stl10_te
 from scripts.verify_icml_theory import eval_cache_distortion
 
 
+CODEC_VERSION = "v2_exact_fb"
+
+
+def _file_sha1_prefix(path: str, n: int = 10) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:n]
+
+
 def _cfg_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
-def _make_perturbed_cond_labels(labels: torch.Tensor, frac: float = 0.10, num_classes: int = 100, seed: int = 777) -> torch.Tensor:
-    """Deterministic class-count-preserving perturbation of `frac` conditioning labels."""
+def _make_perturbed_cond_labels(
+    labels: torch.Tensor,
+    train_indices: torch.Tensor,
+    frac: float = 0.10,
+    num_classes: int = 100,
+    seed: int = 777,
+) -> tuple[torch.Tensor, dict[str, Any]]:
+    """Exact class-count-preserving cyclic perturbation strictly on `train_indices` (val untouched!)."""
     y = labels.detach().cpu().long().clone()
-    n = len(y)
-    n_flip = int(round(frac * n))
-    if n_flip <= 0:
-        return y
+    tr_idx = train_indices.detach().cpu().long()
     rng = np.random.RandomState(seed)
-    idx = rng.choice(n, size=n_flip, replace=False)
-    offsets = rng.randint(1, num_classes, size=n_flip)
-    y[idx] = (y[idx] + torch.from_numpy(offsets)) % num_classes
-    return y
+    n_changed = 0
+    per_class_sel: list[np.ndarray] = []
+    for c in range(num_classes):
+        c_rows = tr_idx[y[tr_idx] == c].numpy()
+        k = int(round(frac * len(c_rows)))
+        per_class_sel.append(rng.choice(c_rows, size=k, replace=False) if k > 0 else np.array([], dtype=np.int64))
+    # Cyclic shift c -> (c + 1) % num_classes preserves EVERY class count identically!
+    for c in range(num_classes):
+        rows = per_class_sel[c]
+        if len(rows) > 0:
+            y[rows] = (c + 1) % num_classes
+            n_changed += len(rows)
+    tr_counts = torch.bincount(y[tr_idx], minlength=num_classes)
+    info = {
+        "n_train": int(len(tr_idx)),
+        "n_changed": int(n_changed),
+        "realized_frac": round(float(n_changed) / float(max(1, len(tr_idx))), 6),
+        "train_class_count_min": int(tr_counts.min().item()),
+        "train_class_count_max": int(tr_counts.max().item()),
+    }
+    return y, info
 
 
 @torch.no_grad()
 def _compute_nc1_pseudoinv(feats: torch.Tensor, labels: torch.Tensor, num_classes: int) -> dict[str, float]:
-    """Compute classical NC1 = (1/K) Tr(Sigma_W Sigma_B^+) AND trace ratio Tr(Sigma_W)/Tr(Sigma_B)."""
+    """Compute classical NC1 = (1/K) Tr(Sigma_W Sigma_B^+), trace ratio, and numerical rank of Sigma_B."""
     f = feats.detach().cpu().double()
     y = labels.detach().cpu().long()
     mu_g = f.mean(dim=0, keepdim=True)
@@ -119,11 +150,14 @@ def _compute_nc1_pseudoinv(feats: torch.Tensor, labels: torch.Tensor, num_classe
     sig_b = (d_b * w_c).T @ d_b
     tr_w = float(torch.trace(sig_w).item())
     tr_b = float(torch.trace(sig_b).item())
+    ev_b = torch.linalg.eigvalsh(sig_b).clamp(min=0.0)
+    rank_b = int((ev_b > 1e-6 * ev_b.max().clamp(min=1e-12)).sum().item())
     sig_b_pinv = torch.linalg.pinv(sig_b, rcond=1e-6)
     nc1_pinv = float(torch.trace(sig_w @ sig_b_pinv).item() / float(num_classes))
     return {
         "nc1_pinv": round(nc1_pinv, 5),
         "tr_w_over_tr_b": round(tr_w / max(tr_b, 1e-12), 5),
+        "sigma_b_num_rank": rank_b,
     }
 
 
@@ -177,7 +211,9 @@ def _train_stl10_final_teacher(
 
 
 @torch.no_grad()
-def _extract_stl10_teacher_cache(cfg: Config, t_ckpt: str, out_path: str) -> dict[str, torch.Tensor]:
+def _extract_stl10_teacher_cache(cfg: Config, t_ckpt: str) -> dict[str, torch.Tensor]:
+    t_sha = _file_sha1_prefix(t_ckpt, 10)
+    out_path = os.path.join(cfg.results_dir, f"stl10_teacher_final_feats_{t_sha}.pt")
     if os.path.exists(out_path):
         return torch.load(out_path, map_location="cpu", weights_only=False)
     set_seed(42)
@@ -199,7 +235,7 @@ def _extract_stl10_teacher_cache(cfg: Config, t_ckpt: str, out_path: str) -> dic
         s3 = torch.zeros(bx.size(0), l3_dim, device=device)
         sl = torch.zeros(bx.size(0), 10, device=device)
         for v in range(8):
-            xv = bx if v == 0 else augment_cifar_batch(bx, pad=8, flip_prob=0.5)
+            xv = bx if v == 0 else augment_cifar_batch(bx, pad=4, flip_prob=0.5)
             xv = (xv - mean) / std
             lg, l2, l3 = teacher(xv, return_features="multi")
             s2 += F.adaptive_avg_pool2d(l2.float(), (1, 1)).flatten(1)
@@ -211,6 +247,7 @@ def _extract_stl10_teacher_cache(cfg: Config, t_ckpt: str, out_path: str) -> dic
     blob = {
         "l2": f2_all, "l3": f3_all, "logits": logits_all, "labels": y_tr.clone(),
         "classifier_weight": teacher.classifier_weight.detach().cpu().float(),
+        "teacher_sha1": t_sha,
     }
     torch.save(blob, out_path)
     del teacher
@@ -313,16 +350,32 @@ def run_teachers_stage(cfg: Config) -> None:
         snapshot_dir=os.path.join(cfg.results_dir, "snapshots_final_stl10_r56"),
         epochs=150, seed=42,
     )
-    _extract_stl10_teacher_cache(cfg, stl_ckpt, os.path.join(cfg.results_dir, "stl10_teacher_final_feats.pt"))
+    _extract_stl10_teacher_cache(cfg, stl_ckpt)
     analyze_longitudinal_nc1(cfg)
 
 
-def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42]) -> None:
+def _stratified_45k_train_indices(labels: torch.Tensor, val_fraction: float = 0.1, split_seed: int = 0) -> torch.Tensor:
+    y = labels.detach().cpu().numpy()
+    rng = np.random.RandomState(split_seed)
+    tr_list = []
+    for c in sorted(np.unique(y)):
+        ci = np.where(y == c)[0]
+        rng.shuffle(ci)
+        nv = int(round(len(ci) * val_fraction))
+        tr_list.append(ci[nv:])
+    return torch.from_numpy(np.sort(np.concatenate(tr_list))).long()
+
+
+def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42], only: list[str] | None = None) -> None:
     """Fast high-leverage mechanistic experiments on leak-free 45k R32x4 -> R8x4 (zero test peeking)."""
     t_ckpt = os.path.join(cfg.results_dir, "teacher45k_resnet32x4_final_s42.pth")
+    if not os.path.exists(t_ckpt):
+        raise FileNotFoundError(f"Missing leak-free 45k teacher checkpoint: {t_ckpt}")
+    t_sha = _file_sha1_prefix(t_ckpt, 10)
     set_seed(42)
     td = prepare_teacher_cache(cfg, teacher_arch="resnet32x4", teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
-    y_pert10 = _make_perturbed_cond_labels(td["labels"], frac=0.10, num_classes=100, seed=777)
+    tr_idx_45k = _stratified_45k_train_indices(td["labels"], val_fraction=0.1, split_seed=0)
+    y_pert10, pert_info = _make_perturbed_cond_labels(td["labels"], tr_idx_45k, frac=0.10, num_classes=100, seed=777)
 
     base = dict(method="csd_rel", orthogonal=True, center=True, use_multi_layer=False, use_pca_rand_orth=True, tau_rel=0.15)
     orth = dict(bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0)
@@ -332,27 +385,42 @@ def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42]) -> No
     sched_kw = dict(epochs=240, batch_size_override=64, lr_override=0.05, lr_schedule="crd_multistep", warmup_epochs=20)
 
     cands: list[tuple[str, dict[str, Any]]] = [
-        # 1. Downstream 10% conditioning-label perturbation + 1-bit fallback repair (clean student CE/DKD!)
+        # 1. Matched untreated controls + 10% exact balanced conditioning-label perturbation + 1-bit fallback repair
+        ("mech_r8x4_clean_ro", {**res_g10, **dkd_ro, "residual_fallback": "none"}),
+        ("mech_r8x4_glob_ro", {**base, **orth, "r": 124, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **dkd_ro}),
         ("mech_r8x4_pert10_plain", {**res_g10, **dkd_ro, "cond_labels_override": y_pert10, "residual_fallback": "none"}),
         ("mech_r8x4_pert10_fb_argmax", {**res_g10, **dkd_ro, "cond_labels_override": y_pert10, "residual_fallback": "argmax"}),
         ("mech_r8x4_pert10_fb_minkl", {**res_g10, **dkd_ro, "cond_labels_override": y_pert10, "residual_fallback": "min_kl"}),
-        # 2. Classifier-nullspace intervention (identical teacher softmax predictions, altered nullspace!)
+        # 2. Matched untreated Unified control + Classifier-nullspace intervention (identical softmax predictions!)
+        ("mech_r8x4_clean_uni", {**res_g10, **dkd_uni, "nullspace_control": "none"}),
         ("mech_r8x4_uni_null_shuffle", {**res_g10, **dkd_uni, "nullspace_control": "shuffle"}),
         ("mech_r8x4_uni_null_drop", {**res_g10, **dkd_uni, "nullspace_control": "drop"}),
+        # 3. Direct Mixed-Bit Logits + Relational supervision (M+Rel competitor!)
+        ("mech_r8x4_mixed_rel", dict(method="offline_mixed_logit", r=124, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0, lam_rel=2.5, tau_rel=0.15)),
     ]
+    if only:
+        cands = [(t, kw) for t, kw in cands if t in set(only)]
 
     out_path = "artifacts/summary_icml_mechanisms_45k.json"
-    summary: dict[str, Any] = {"teacher_ckpt": t_ckpt, "candidates": {}}
+    summary: dict[str, Any] = {
+        "teacher_ckpt": t_ckpt, "teacher_sha1": t_sha, "codec_version": CODEC_VERSION,
+        "perturbation_info": pert_info, "candidates": {},
+    }
     if os.path.exists(out_path):
-        summary["candidates"].update(json.load(open(out_path)).get("candidates", {}))
+        old = json.load(open(out_path))
+        if old.get("codec_version") == CODEC_VERSION and old.get("teacher_sha1") == t_sha:
+            summary["candidates"].update(old.get("candidates", {}))
 
     for tag, kw in cands:
+        kw_for_hash = {k: ("pert10_s777" if k == "cond_labels_override" else v) for k, v in kw.items()}
+        chash = _cfg_hash({"teacher_sha1": t_sha, "codec": CODEC_VERSION, "sched": sched_kw, "kw": kw_for_hash})
         runs = []
         for s in seeds:
             hp = os.path.join(cfg.results_dir, f"{tag}_resnet8x4_s{s}_e240_history.json")
-            if os.path.exists(hp):
+            ckpt_p = os.path.join(cfg.results_dir, f"{tag}_resnet8x4_s{s}_e240_last.pth")
+            if os.path.exists(hp) and os.path.exists(ckpt_p):
                 h = json.load(open(hp))
-                if h.get("val_only") and h.get("best_test_acc") is None:
+                if h.get("val_only") and h.get("best_test_acc") is None and h.get("mech_cfg_hash") == chash:
                     print(f"[SKIP] {tag} s{s} | Val Last={h['last_val_acc']:.2f}%", flush=True)
                     runs.append(h)
                     continue
@@ -361,9 +429,13 @@ def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42]) -> No
                 teacher_data=td, seed=s, sketch_seed=0, val_fraction=0.1, val_split_seed=0,
                 tag=tag, save_ckpt=False, save_last_ckpt=True, save_eval_preds=True, **sched_kw, **kw,
             )
+            h["mech_cfg_hash"] = chash
+            with open(hp, "w") as f:
+                json.dump(h, f, indent=2)
             runs.append(h)
         lasts = [float(r["last_val_acc"]) for r in runs]
         summary["candidates"][tag] = {
+            "cfg_hash": chash,
             "n_seeds": len(runs),
             "val_last_mean": round(float(np.mean(lasts)), 2),
             "val_last_std": round(float(np.std(lasts, ddof=1)), 2) if len(lasts) > 1 else 0.0,
@@ -375,17 +447,17 @@ def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42]) -> No
             json.dump(summary, f, indent=2)
 
 
-def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [42, 123, 456]) -> None:
+def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [42, 123, 456], only: list[str] | None = None) -> None:
     """Clean FINAL-epoch STL-10 (64x64) 10-arm confirmatory suite (zero best-test selection!)."""
     t_ckpt = os.path.join(cfg.results_dir, "stl10_teacher_resnet56_final_s42.pth")
-    feat_path = os.path.join(cfg.results_dir, "stl10_teacher_final_feats.pt")
     if not os.path.exists(t_ckpt):
         _train_stl10_final_teacher(
             cfg, t_ckpt, snapshot_epochs=[1, 10, 25, 50, 75, 100, 150],
             snapshot_dir=os.path.join(cfg.results_dir, "snapshots_final_stl10_r56"),
             epochs=epochs, seed=42,
         )
-    td = _extract_stl10_teacher_cache(cfg, t_ckpt, feat_path)
+    t_sha = _file_sha1_prefix(t_ckpt, 10)
+    td = _extract_stl10_teacher_cache(cfg, t_ckpt)
     x_tr, y_tr, x_te, y_te = _load_stl10_tensors(img_size=64)
     device = cfg.device
 
@@ -423,22 +495,32 @@ def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [
         ("res_r60_unified_zkd", dict(kind="res_unified_zkd")),
     ]
 
+    if only:
+        arms = [(t, sp) for t, sp in arms if t in set(only)]
+
     out_path = "artifacts/summary_icml_stl10_confirm.json"
-    summary: dict[str, Any] = {"teacher_meta": t_meta, "epochs": epochs, "seeds": seeds, "methods": {}}
+    summary: dict[str, Any] = {
+        "teacher_meta": t_meta, "teacher_sha1": t_sha, "codec_version": CODEC_VERSION,
+        "epochs": epochs, "seeds": seeds, "methods": {},
+    }
     if os.path.exists(out_path):
-        summary["methods"].update(json.load(open(out_path)).get("methods", {}))
+        old = json.load(open(out_path))
+        if old.get("teacher_sha1") == t_sha and old.get("codec_version") == CODEC_VERSION:
+            summary["methods"].update(old.get("methods", {}))
 
     for tag, spec in arms:
+        chash = _cfg_hash({"teacher_sha1": t_sha, "codec": CODEC_VERSION, "epochs": epochs, "spec": spec})
         finals, secs, sbytes = [], [], 0
         for seed in seeds:
             rj = os.path.join(cfg.results_dir, f"icml_stl10_{tag}_s{seed}_e{epochs}.json")
             if os.path.exists(rj):
                 rec = json.load(open(rj))
-                finals.append(float(rec["final_acc"]))
-                secs.append(float(rec["sec_per_epoch"]))
-                sbytes = int(rec["storage_bytes"])
-                print(f"[SKIP STL10 Confirm] {tag} s{seed}: Final={rec['final_acc']:.2f}%", flush=True)
-                continue
+                if rec.get("stl_cfg_hash") == chash:
+                    finals.append(float(rec["final_acc"]))
+                    secs.append(float(rec["sec_per_epoch"]))
+                    sbytes = int(rec["storage_bytes"])
+                    print(f"[SKIP STL10 Confirm] {tag} s{seed}: Final={rec['final_acc']:.2f}%", flush=True)
+                    continue
 
             set_seed(seed)
             student = get_model("resnet20", num_classes=10).to(device)
@@ -552,6 +634,7 @@ def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [
             rec = {
                 "tag": tag, "seed": seed, "epochs": epochs, "final_acc": round(final_acc, 2),
                 "sec_per_epoch": round(sec_ep, 2), "storage_bytes": sbytes, "storage_str": format_bytes(sbytes),
+                "stl_cfg_hash": chash,
             }
             with open(rj, "w") as f:
                 json.dump(rec, f, indent=2)
@@ -574,16 +657,7 @@ def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [
             json.dump(summary, f, indent=2)
 
 
-def run_cifar_confirm_stage(
-    cfg: Config, teacher_arch: str, student_arch: str, seeds: list[int], only: list[str] | None = None,
-) -> None:
-    """Locked FINAL-only confirmatory 3-seed CIFAR-100 matrix on fresh FINAL-epoch 50k teachers."""
-    t_ckpt = os.path.join(cfg.results_dir, f"teacher50k_{teacher_arch}_final_s42.pth")
-    if not os.path.exists(t_ckpt):
-        raise FileNotFoundError(f"Fresh FINAL-epoch teacher missing: {t_ckpt}. Run --stage teachers first!")
-    set_seed(42)
-    td = prepare_teacher_cache(cfg, teacher_arch=teacher_arch, teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
-
+def _get_cifar_confirm_registry(teacher_arch: str, student_arch: str) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]], str]:
     base = dict(method="csd_rel", orthogonal=True, center=True, use_multi_layer=False, use_pca_rand_orth=True, tau_rel=0.15)
     orth = dict(bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0)
 
@@ -594,51 +668,67 @@ def run_cifar_confirm_stage(
         dkd_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
         arms: list[tuple[str, dict[str, Any]]] = [
             ("ce", dict(method="baseline")),
+            ("live_matched_kd", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
+            ("fp16_logits_oracle", dict(method="offline_dkd_oracle", quant="fp16", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
             ("glob_2bit_dual", {**base, **orth, "r": r_glob, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}),
             ("res_readout_dkd8", {**res_g10, **dkd_ro}),
             ("mixed_logit_dkd8", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
             ("res_unified_dkd8", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
         ]
-        out_path = "artifacts/summary_icml_mobilenet_confirm.json"
+        return sched_kw, arms, "artifacts/summary_icml_mobilenet_confirm.json"
+
+    sched_kw = dict(epochs=240, batch_size_override=64, lr_override=0.05, lr_schedule="crd_multistep", warmup_epochs=20)
+    is_r56 = (teacher_arch == "resnet56")
+    r_res, r_glob, r_1bit = (60, 64, 128) if is_r56 else (124, 128, 256)
+    top_m_sp = 6 if is_r56 else 14
+    res_g10 = {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
+    glob_dual = {**base, **orth, "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
+
+    if is_r56:
+        pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
+        pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
+        live_kw = dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0)
+        off_kw = dict(offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)
+        oracle_kw = dict(method="offline_zkd_oracle", quant="fp16", kd_temp=2.0, kd_alpha=9.0)
     else:
-        sched_kw = dict(epochs=240, batch_size_override=64, lr_override=0.05, lr_schedule="crd_multistep", warmup_epochs=20)
-        is_r56 = (teacher_arch == "resnet56")
-        r_res, r_glob, r_1bit = (60, 64, 128) if is_r56 else (124, 128, 256)
-        top_m_sp = 6 if is_r56 else 14
-        res_g10 = {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
-        glob_dual = {**base, **orth, "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
+        pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
+        pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
+        live_kw = dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
+        off_kw = dict(offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
+        oracle_kw = dict(method="offline_dkd_oracle", quant="fp16", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
 
-        if is_r56:
-            pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
-            pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
-            live_kw = dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0)
-            off_kw = dict(offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)
-            oracle_kw = dict(method="offline_zkd_oracle", quant="fp16", kd_temp=2.0, kd_alpha=9.0)
-        else:
-            pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
-            pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
-            live_kw = dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
-            off_kw = dict(offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
-            oracle_kw = dict(method="offline_dkd_oracle", quant="fp16", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
+    arms = [
+        ("ce", dict(method="baseline")),
+        ("live_matched_kd", live_kw),
+        ("fp16_logits_oracle", oracle_kw),
+        ("glob_fp16_dual", {**glob_dual, "r": r_glob, "quant": "fp16"}),
+        ("glob_1bit_dual", {**glob_dual, "r": r_1bit, "quant": "1bit"}),
+        ("glob_2bit_dual", {**glob_dual, "r": r_glob, "quant": "2bit_lloyd"}),
+        ("glob_2bit_dual_matched", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", "lam_rel": 2.5, "lam_bussgang": 5.0}),
+        ("res_feat_only", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0}),
+        ("class_mean_fp16", dict(method="offline_class_kd", **off_kw)),
+        ("ctrl_centroid", {**res_g10, **pred_ro, "residual_control": "centroid_only"}),
+        ("ctrl_shuf", {**res_g10, **pred_ro, "residual_control": "shuffle_residual"}),
+        ("glob_readout", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
+        ("res_readout", {**res_g10, **pred_ro}),
+        ("res_unified", {**res_g10, **pred_uni}),
+        ("sparse_logits", dict(method="offline_sparse_kd", top_m=top_m_sp, **off_kw)),
+        ("mixed_bit_logits", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", **off_kw)),
+    ]
+    return sched_kw, arms, f"artifacts/summary_icml_{teacher_arch}_{student_arch}_confirm.json"
 
-        arms = [
-            ("ce", dict(method="baseline")),
-            ("live_matched_kd", live_kw),
-            ("fp16_logits_oracle", oracle_kw),
-            ("glob_fp16_dual", {**glob_dual, "r": r_glob, "quant": "fp16"}),
-            ("glob_1bit_dual", {**glob_dual, "r": r_1bit, "quant": "1bit"}),
-            ("glob_2bit_dual", {**glob_dual, "r": r_glob, "quant": "2bit_lloyd"}),
-            ("res_feat_only", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0}),
-            ("class_mean_fp16", dict(method="offline_class_kd", **off_kw)),
-            ("ctrl_centroid", {**res_g10, **pred_ro, "residual_control": "centroid_only"}),
-            ("ctrl_shuf", {**res_g10, **pred_ro, "residual_control": "shuffle_residual"}),
-            ("glob_readout", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
-            ("res_readout", {**res_g10, **pred_ro}),
-            ("res_unified", {**res_g10, **pred_uni}),
-            ("sparse_logits", dict(method="offline_sparse_kd", top_m=top_m_sp, **off_kw)),
-            ("mixed_bit_logits", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", **off_kw)),
-        ]
-        out_path = f"artifacts/summary_icml_{teacher_arch}_{student_arch}_confirm.json"
+
+def run_cifar_confirm_stage(
+    cfg: Config, teacher_arch: str, student_arch: str, seeds: list[int], only: list[str] | None = None,
+) -> None:
+    """Locked FINAL-only confirmatory 3-seed CIFAR-100 matrix on fresh FINAL-epoch 50k teachers."""
+    t_ckpt = os.path.join(cfg.results_dir, f"teacher50k_{teacher_arch}_final_s42.pth")
+    if not os.path.exists(t_ckpt):
+        raise FileNotFoundError(f"Fresh FINAL-epoch teacher missing: {t_ckpt}. Run --stage teachers first!")
+    t_sha = _file_sha1_prefix(t_ckpt, 10)
+    set_seed(42)
+    td = prepare_teacher_cache(cfg, teacher_arch=teacher_arch, teacher_ckpt=t_ckpt, cache_key_by_ckpt=True)
+    sched_kw, arms, out_path = _get_cifar_confirm_registry(teacher_arch, student_arch)
 
     if only:
         allowed = set(only)
@@ -646,18 +736,22 @@ def run_cifar_confirm_stage(
 
     summary: dict[str, Any] = {
         "teacher_arch": teacher_arch, "student_arch": student_arch, "teacher_ckpt": t_ckpt,
+        "teacher_sha1": t_sha, "codec_version": CODEC_VERSION,
         "sketch_seed": 0, "schedule": sched_kw, "methods": {},
     }
     if os.path.exists(out_path):
-        summary["methods"].update(json.load(open(out_path)).get("methods", {}))
+        old = json.load(open(out_path))
+        if old.get("teacher_sha1") == t_sha and old.get("codec_version") == CODEC_VERSION:
+            summary["methods"].update(old.get("methods", {}))
 
     for tag, kw in arms:
         full_tag = f"conf_{teacher_arch}_{tag}"
-        chash = _cfg_hash({"teacher_ckpt": t_ckpt, "sched": sched_kw, "kw": kw})
+        chash = _cfg_hash({"teacher_sha1": t_sha, "codec": CODEC_VERSION, "sched": sched_kw, "kw": kw})
         runs = []
         for s in seeds:
             hp = os.path.join(cfg.results_dir, f"{full_tag}_{student_arch}_s{s}_e{sched_kw['epochs']}_history.json")
-            if os.path.exists(hp):
+            ckpt_p = os.path.join(cfg.results_dir, f"{full_tag}_{student_arch}_s{s}_e{sched_kw['epochs']}_last.pth")
+            if os.path.exists(hp) and os.path.exists(ckpt_p):
                 h = json.load(open(hp))
                 if h.get("conf_cfg_hash") == chash and not h.get("val_only"):
                     print(f"[SKIP Confirm] {full_tag} s{s} | Final={h['last_test_acc']:.2f}%", flush=True)
@@ -689,24 +783,33 @@ def run_cifar_confirm_stage(
             json.dump(summary, f, indent=2)
 
 
-def run_eval_probes_stage(cfg: Config, teacher_arch: str, student_arch: str, seed: int = 42, epochs: int = 240) -> None:
-    """Evaluate all saved FINAL-epoch confirmatory checkpoints on geometry, calibration, corruption & STL-10."""
+def run_eval_probes_stage(
+    cfg: Config, teacher_arch: str, student_arch: str, seeds: list[int], only: list[str] | None = None,
+) -> None:
+    """Evaluate all saved FINAL-epoch confirmatory checkpoints across ALL requested seeds."""
     t_ckpt = os.path.join(cfg.results_dir, f"teacher50k_{teacher_arch}_final_s42.pth")
-    tags = [
-        "ce", "live_matched_kd", "fp16_logits_oracle", "glob_2bit_dual", "res_feat_only",
-        "class_mean_fp16", "ctrl_centroid", "ctrl_shuf", "glob_readout",
-        "res_readout", "res_unified", "sparse_logits", "mixed_bit_logits",
-    ]
-    ckpts = {}
-    for t in tags:
-        p = os.path.join(cfg.results_dir, f"conf_{teacher_arch}_{t}_{student_arch}_s{seed}_e{epochs}_last.pth")
-        if os.path.exists(p):
-            ckpts[t] = p
-    if not ckpts:
-        print(f"[WARN] No saved confirmatory checkpoints found for {teacher_arch}->{student_arch} s{seed}.", flush=True)
-        return
-    out_p = f"artifacts/summary_icml_probes_{teacher_arch}_{student_arch}_s{seed}.json"
-    run_probe_suite(teacher_arch, t_ckpt, student_arch, ckpts, out_p, split="test")
+    if not os.path.exists(t_ckpt):
+        raise FileNotFoundError(f"Missing teacher checkpoint for probes: {t_ckpt}")
+    sched_kw, arms, _ = _get_cifar_confirm_registry(teacher_arch, student_arch)
+    epochs = int(sched_kw["epochs"])
+    tags = [t for t, _ in arms if (not only or t in set(only))]
+
+    for seed in seeds:
+        ckpts = {}
+        missing = []
+        for t in tags:
+            p = os.path.join(cfg.results_dir, f"conf_{teacher_arch}_{t}_{student_arch}_s{seed}_e{epochs}_last.pth")
+            if os.path.exists(p):
+                ckpts[t] = p
+            elif only:
+                missing.append(p)
+        if missing:
+            raise FileNotFoundError(f"Requested probe checkpoints missing for s{seed}: {missing}")
+        if not ckpts:
+            print(f"[WARN] No saved confirmatory checkpoints found for {teacher_arch}->{student_arch} s{seed}.", flush=True)
+            continue
+        out_p = f"artifacts/summary_icml_probes_{teacher_arch}_{student_arch}_s{seed}.json"
+        run_probe_suite(teacher_arch, t_ckpt, student_arch, ckpts, out_p, split="test")
 
 
 def main() -> None:
@@ -729,9 +832,9 @@ def main() -> None:
     if args.stage == "teachers":
         run_teachers_stage(cfg)
     elif args.stage == "fallback_and_nullspace":
-        run_fallback_and_nullspace_stage(cfg, seeds=args.seeds)
+        run_fallback_and_nullspace_stage(cfg, seeds=args.seeds, only=args.only)
     elif args.stage == "stl10_confirm":
-        run_stl10_confirm_stage(cfg, seeds=args.seeds)
+        run_stl10_confirm_stage(cfg, seeds=args.seeds, only=args.only)
     elif args.stage == "mobilenet":
         run_cifar_confirm_stage(cfg, "resnet32x4", "mobilenetv2", seeds=args.seeds, only=args.only)
     elif args.stage == "cifar_r56_confirm":
@@ -739,7 +842,7 @@ def main() -> None:
     elif args.stage == "cifar_r32x4_confirm":
         run_cifar_confirm_stage(cfg, "resnet32x4", "resnet8x4", seeds=args.seeds, only=args.only)
     elif args.stage == "eval_probes":
-        run_eval_probes_stage(cfg, args.teacher_arch, args.student_arch, seed=args.seeds[0])
+        run_eval_probes_stage(cfg, args.teacher_arch, args.student_arch, seeds=args.seeds, only=args.only)
 
 
 if __name__ == "__main__":

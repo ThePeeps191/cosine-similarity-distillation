@@ -335,7 +335,11 @@ def prepare_teacher_cache(
     import hashlib
 
     teacher_ckpt = teacher_ckpt or os.path.join(config.results_dir, f"teacher_{teacher_arch}_s42.pth")
-    if cache_key_by_ckpt and os.path.exists(teacher_ckpt):
+    if cache_key_by_ckpt:
+        if not os.path.exists(teacher_ckpt):
+            raise FileNotFoundError(
+                f"cache_key_by_ckpt=True requires existing teacher checkpoint, not found: {teacher_ckpt}"
+            )
         h = hashlib.sha1()
         with open(teacher_ckpt, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -1026,8 +1030,7 @@ def train_student(
                     "baseline", "label_smooth", "kd_online", "zkd_online", "dist_online",
                     "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
                     "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
-                    "offline_mixed_logit", "offline_uniform_logit",
-                ):
+                ) or (method in ("offline_mixed_logit", "offline_uniform_logit") and lam_rel <= 0.0):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -1238,6 +1241,14 @@ def train_student(
                     logits_f, t_logits, y, lmode, kd_temp, kd_alpha,
                     dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
                 )
+                if method in ("offline_mixed_logit", "offline_uniform_logit") and lam_rel > 0.0 and f_l3_f is not None:
+                    # M+Rel competitor: relational Gram alignment on centered reconstructed logits
+                    s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None)
+                    t_lg_norm = center_and_normalize(t_logits, None)
+                    l_rel_m = csd_jl_relational_loss(
+                        s3_norm, t_lg_norm, is_1bit=False, tau=tau_rel, mse_weight=1.0,
+                    )
+                    loss = loss + (warm_scale * lam_rel) * l_rel_m
 
             elif method in ("csd_v41_class", "csd_v41_sample"):
                 assert f_l3_f is not None and R3_shared is not None and fp_l3_table is not None

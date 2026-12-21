@@ -70,14 +70,43 @@ def _extract_clean_features(
     return f
 
 
-def _effective_rank(x: torch.Tensor) -> float:
-    """Roy-Vetterli spectral effective rank exp(H(sigma^2 / sum sigma^2))."""
+def _effective_ranks(x: torch.Tensor) -> tuple[float, float]:
+    """Return (Roy-Vetterli singular-value eff. rank, covariance spectral eff. rank)."""
     xc = x.float() - x.float().mean(dim=0, keepdim=True)
-    cov = (xc.T @ xc) / float(max(1, len(xc)))
-    evals = torch.linalg.eigvalsh(cov.double()).clamp(min=0.0)
-    p = evals / evals.sum().clamp(min=1e-12)
-    p = p[p > 1e-12]
-    return float(torch.exp(-(p * p.log()).sum()).item())
+    sv = torch.linalg.svdvals(xc.double()).clamp(min=0.0)
+    p_sv = sv / sv.sum().clamp(min=1e-12)
+    p_sv = p_sv[p_sv > 1e-12]
+    sv_rank = float(torch.exp(-(p_sv * p_sv.log()).sum()).item())
+
+    ev = sv.pow(2)
+    p_ev = ev / ev.sum().clamp(min=1e-12)
+    p_ev = p_ev[p_ev > 1e-12]
+    cov_rank = float(torch.exp(-(p_ev * p_ev.log()).sum()).item())
+    return sv_rank, cov_rank
+
+
+def _stratified_subset_indices(y: torch.Tensor | None, n_total: int, max_n: int = 2048, seed: int = 0) -> torch.Tensor:
+    """Deterministic class-balanced subset indices (avoids class-ordered slicing bias)."""
+    if n_total <= max_n:
+        return torch.arange(n_total, dtype=torch.long)
+    rng = np.random.RandomState(seed)
+    if y is None:
+        return torch.from_numpy(np.sort(rng.choice(n_total, size=max_n, replace=False))).long()
+    y_np = y.detach().cpu().numpy()
+    classes = np.unique(y_np)
+    per_c = max(1, max_n // len(classes))
+    picked = []
+    for c in classes:
+        ci = np.where(y_np == c)[0]
+        k = min(len(ci), per_c)
+        picked.append(rng.choice(ci, size=k, replace=False))
+    idx = np.concatenate(picked)
+    if len(idx) < max_n:
+        rem = np.setdiff1d(np.arange(n_total), idx, assume_unique=True)
+        if len(rem) > 0:
+            extra = rng.choice(rem, size=min(len(rem), max_n - len(idx)), replace=False)
+            idx = np.concatenate([idx, extra])
+    return torch.from_numpy(np.sort(idx[:max_n])).long()
 
 
 def compute_calibration_metrics(logits: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> dict[str, float]:
@@ -142,9 +171,10 @@ def probe_student_vs_teacher(
     Q_proc = U @ Vt
     proc_cos = float(F.cosine_similarity(X_te @ Q_proc, Y_te, dim=1).mean())
 
-    sub_n = min(2048, len(X_te))
-    G_s = X_te[:sub_n] @ X_te[:sub_n].T
-    G_t = Y_te[:sub_n] @ Y_te[:sub_n].T
+    sub_idx = _stratified_subset_indices(y_te, len(X_te), max_n=2048, seed=0)
+    sub_n = len(sub_idx)
+    G_s = X_te[sub_idx] @ X_te[sub_idx].T
+    G_t = Y_te[sub_idx] @ Y_te[sub_idx].T
     mask = ~torch.eye(sub_n, dtype=torch.bool)
     gs_v, gt_v = G_s[mask], G_t[mask]
     gram_mae = float((gs_v - gt_v).abs().mean())
@@ -158,6 +188,8 @@ def probe_student_vs_teacher(
         F.cosine_similarity((s_norm_te - s_norm_te.mean()).unsqueeze(0), (t_norm_te - t_norm_te.mean()).unsqueeze(0)).item()
     )
 
+    s_sv_rank, s_cov_rank = _effective_ranks(s_te)
+    t_sv_rank, t_cov_rank = _effective_ranks(t_te)
     out: dict[str, float] = {
         "test_ridge_cos": round(ridge_cos, 4),
         "test_ridge_r2": round(ridge_r2, 4),
@@ -165,7 +197,10 @@ def probe_student_vs_teacher(
         "test_gram_mae": round(gram_mae, 4),
         "test_gram_pearson": round(gram_pearson, 4),
         "test_norm_pearson": round(norm_pearson, 4),
-        "student_eff_rank": round(_effective_rank(s_te), 2),
+        "student_sv_eff_rank": round(s_sv_rank, 2),
+        "student_cov_eff_rank": round(s_cov_rank, 2),
+        "teacher_sv_eff_rank": round(t_sv_rank, 2),
+        "teacher_cov_eff_rank": round(t_cov_rank, 2),
     }
 
     # Within-class residual geometry: subtract training class centroids to isolate pure instance knowledge!
@@ -184,15 +219,46 @@ def probe_student_vs_teacher(
 
         Ur, _, Vtr = torch.linalg.svd(e_s_tr.T @ e_t_tr, full_matrices=False)
         res_proc = float(F.cosine_similarity(e_s_te @ (Ur @ Vtr), e_t_te, dim=1).mean())
-        Gr_s = e_s_te[:sub_n] @ e_s_te[:sub_n].T
-        Gr_t = e_t_te[:sub_n] @ e_t_te[:sub_n].T
-        grs_v, grt_v = Gr_s[mask], Gr_t[mask]
-        res_gram_r = float(
-            F.cosine_similarity((grs_v - grs_v.mean()).unsqueeze(0), (grt_v - grt_v.mean()).unsqueeze(0)).item()
-        )
+
+        # Stratified all-pair, cross-class, AND exact class-balanced within-class (y_i == y_j, i != j) residual Gram!
+        Gr_s = e_s_te[sub_idx] @ e_s_te[sub_idx].T
+        Gr_t = e_t_te[sub_idx] @ e_t_te[sub_idx].T
+        y_sub = y_te[sub_idx]
+        same_cls = (y_sub.unsqueeze(1) == y_sub.unsqueeze(0)) & mask
+        diff_cls = (y_sub.unsqueeze(1) != y_sub.unsqueeze(0)) & mask
+
+        def _corr(a: torch.Tensor, b: torch.Tensor) -> float:
+            if a.numel() < 2:
+                return float("nan")
+            return float(F.cosine_similarity((a - a.mean()).unsqueeze(0), (b - b.mean()).unsqueeze(0)).item())
+
+        res_gram_all = _corr(Gr_s[mask], Gr_t[mask])
+        res_gram_cross = _corr(Gr_s[diff_cls], Gr_t[diff_cls])
+
+        # Compute exact class-balanced within-class residual Gram over ALL eval rows per class
+        within_corrs = []
+        for c in range(num_classes):
+            mc = (y_te == c)
+            if int(mc.sum().item()) >= 3:
+                es_c = e_s_te[mc]
+                et_c = e_t_te[mc]
+                nc = len(es_c)
+                om = ~torch.eye(nc, dtype=torch.bool)
+                r_c = _corr((es_c @ es_c.T)[om], (et_c @ et_c.T)[om])
+                if np.isfinite(r_c):
+                    within_corrs.append(r_c)
+        res_gram_within = float(np.mean(within_corrs)) if within_corrs else float("nan")
+
+        r_sv_s, r_cov_s = _effective_ranks(s_te - s_cls[y_te])
+        r_sv_t, r_cov_t = _effective_ranks(t_te - t_cls[y_te])
         out["resid_procrustes_cos"] = round(res_proc, 4)
-        out["resid_gram_pearson"] = round(res_gram_r, 4)
-        out["resid_eff_rank"] = round(_effective_rank(s_te - s_cls[y_te]), 2)
+        out["resid_gram_pearson"] = round(res_gram_all, 4)
+        out["resid_gram_within_class"] = round(res_gram_within, 4)
+        out["resid_gram_cross_class"] = round(res_gram_cross, 4)
+        out["resid_student_sv_eff_rank"] = round(r_sv_s, 2)
+        out["resid_student_cov_eff_rank"] = round(r_cov_s, 2)
+        out["resid_teacher_sv_eff_rank"] = round(r_sv_t, 2)
+        out["resid_teacher_cov_eff_rank"] = round(r_cov_t, 2)
     return out
 
 
@@ -262,16 +328,16 @@ def evaluate_stl10_frozen_probe(
     return round(float(preds.eq(stl_te_y.long()).float().mean().item() * 100.0), 2)
 
 
-def _load_stl10_32x32() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+def _load_stl10_32x32() -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None, str | None]:
     try:
         import torchvision
         tr = torchvision.datasets.STL10("./data", split="train", download=False)
         te = torchvision.datasets.STL10("./data", split="test", download=False)
         tr_x = F.interpolate(torch.from_numpy(tr.data).float().div_(255.0), size=(32, 32), mode="bilinear", align_corners=False)
         te_x = F.interpolate(torch.from_numpy(te.data).float().div_(255.0), size=(32, 32), mode="bilinear", align_corners=False)
-        return tr_x, torch.tensor(tr.labels, dtype=torch.long), te_x, torch.tensor(te.labels, dtype=torch.long)
-    except Exception:
-        return None
+        return (tr_x, torch.tensor(tr.labels, dtype=torch.long), te_x, torch.tensor(te.labels, dtype=torch.long)), None
+    except Exception as exc:
+        return None, str(exc)
 
 
 def run_probe_suite(
@@ -314,7 +380,7 @@ def run_probe_suite(
     t_te, t_ev_logits = _extract_clean_features_and_logits(teacher_arch, teacher_ckpt, ev_imgs, cfg)
     t_cal = compute_calibration_metrics(t_ev_logits, ev_y)
 
-    stl_pack = _load_stl10_32x32() if run_stl10_transfer else None
+    stl_pack, stl_err = _load_stl10_32x32() if run_stl10_transfer else (None, None)
 
     results: dict[str, Any] = {
         "teacher_arch": teacher_arch,
@@ -324,6 +390,7 @@ def run_probe_suite(
         "split": split,
         "n_fit_train": len(tr_sub_x),
         "n_eval": len(ev_imgs),
+        "stl10_transfer_error": stl_err,
         "probes": {},
     }
     for name, ckpt in student_ckpts.items():
@@ -339,11 +406,14 @@ def run_probe_suite(
             entry.update(evaluate_gaussian_corruption(student_arch, ckpt, ev_imgs, ev_y, cfg))
         if stl_pack is not None:
             entry["stl10_frozen_probe_acc"] = evaluate_stl10_frozen_probe(student_arch, ckpt, cfg, *stl_pack)
+        elif run_stl10_transfer:
+            entry["stl10_frozen_probe_acc"] = None
         results["probes"][name] = entry
+        stl_s = f"{entry['stl10_frozen_probe_acc']:5.2f}%" if entry.get("stl10_frozen_probe_acc") is not None else "  N/A "
         print(
             f"[Probe] {name:<26s} | Acc={entry['clean_acc']:5.2f}% ECE={entry['ece_15']:4.2f}% NLL={entry['nll']:.3f} | "
-            f"Proc={entry['test_procrustes_cos']:.4f} ResGram={entry.get('resid_gram_pearson', 0.0):.4f} | "
-            f"Corrupt={entry.get('corrupt_mean_acc', 0.0):5.2f}% STL10={entry.get('stl10_frozen_probe_acc', 0.0):5.2f}%",
+            f"Proc={entry['test_procrustes_cos']:.4f} WithinGram={entry.get('resid_gram_within_class', 0.0):.4f} | "
+            f"Corrupt={entry.get('corrupt_mean_acc', 0.0):5.2f}% STL10={stl_s}",
             flush=True,
         )
 
