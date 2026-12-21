@@ -1,32 +1,26 @@
 # Cloud GPU Runbook: CUDA Port Verification & ImageNet-1K Suite
 
-This runbook documents the exact, budget-safe execution plan for renting cloud NVIDIA GPUs (e.g., 1x A100 80GB via Google Colab Pro/Pro+, Lambda, RunPod, or Vast.ai). Every script below is preemption-safe with config-verified atomic resume, per-epoch RNG non-replay, and dataset SHA-1 sketch alignment checks.
+This runbook documents the exact, budget-safe execution plan for cloud NVIDIA GPUs (e.g., 1x A100 80GB via Google Colab Pro+, Lambda, RunPod, or Vast.ai). Every script below is preemption-safe with config-verified atomic resume, non-replaying epoch RNG, persistent-worker-safe `_EpochFKDSampler` crop rotation, streaming FP64 PCA covariance (2 MiB host RAM), true $O(B(r+K))$ per-minibatch packed decoding, and dataset SHA-1 alignment verification.
 
-## What the Cloud GPUs Are For
+## Exact Full-ImageNet-1K Storage Budgets ($N = 1{,}281{,}167$, $K = 1{,}000$)
 
-There are **two distinct cloud GPU jobs**, executed in strict order so precision behavior, real JPEG decoding speed, and crop-mismatch risks are verified before committing to 100-epoch ImageNet-1K runs:
+For the 2-bit class-conditional residual codec with INT8 centroids, INT8 projected classifier readout, and 1-bit per-crop fallback:
+$$P = N M \lceil r/4 \rceil + 8 + K(r+2) + K(r+4) + \lceil NM/8 \rceil + 4.$$
 
-1. **Job 1: CIFAR-100 Table 2 CUDA FP32 vs BF16 Port Check** ([run_cifar_cuda_port_check.py](../scripts/run_cifar_cuda_port_check.py))
-   - Runs our exact Table 2 240-epoch CRD-protocol config (`ResNet-56 -> ResNet-20`, `BS=64`, `lr=0.05`, `MultiStepLR [150, 180, 210]`, `wd=5e-4`) in strict IEEE FP32 (`allow_tf32=False`) vs CUDA `bfloat16` across 3 matched seeds (`42, 123, 456`).
-   - Requires uploading your Mac `results/teacher_resnet56_s42.pth` via `--teacher-ckpt` (so teacher identity is identical; pass `--train-teacher` only if intentionally training a fresh teacher).
-   - Directly tests the paper's `bfloat16` explanation for why our Apple MPS `bfloat16` online KD/DIST/DKD baselines sit ~0.4-1.1 pp below published FP32 CUDA numbers (note: our CRD uses shared batch negatives rather than per-anchor RepDistiller negatives, so its gap is algorithmic rather than precision-only).
+| Configuration | Stored Rows $M$ | Full-ImageNet Payload (MiB) | Under 80 MiB Cap? |
+| :--- | :---: | :---: | :---: |
+| 2-bit Residual + Readout + 1-bit Fallback ($r=124$) | 1 (`multiview_5avg` / `center_1view`) | **38.27 MiB** | Yes |
+| 2-bit Residual + Readout + 1-bit Fallback ($r=124$) | 2 (`fkd_kcrop`, $K_{\text{crop}}=2$) | **76.30 MiB** | Yes |
+| 2-bit Residual + Readout + 1-bit Fallback ($r=60$) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | **74.04 MiB** | Yes |
+| 2-bit Residual + Readout + 1-bit Fallback ($r=124$) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | 152.36 MiB | No (exceeds 83.15 MB ResNet-34 weights) |
 
-2. **Job 2: ImageNet-1K (`ResNet-34 [83.15 MB params] -> ResNet-18`, 100 ep)** ([run_imagenet_colab.py](../scripts/run_imagenet_colab.py))
-   - **Step 2a (`preflight` + `diagnose`, ~3 min):** Verifies 1,000/1,000 train/val folders and runs zero-training-cost ResNet-34 diagnostics at `r = 64, 128, 256` on 50k stratified training images: PCA `eta_r`, Gram MAE/MSE across 1-bit `PCA+RandOrth`, 1-bit Haar, iso-storage Random INT8, PCA+INT8, and Product Quantization (PQ), exact Proposition 2 mini-batch (`B=256`) KL softmax-weighted share, held-out Bussgang recovery cosine, and teacher `NC_1`.
-   - **Step 2b (`profile_gpu` + `profile_loader`, ~3 min):** Measures BOTH synthetic GPU compute/peak VRAM AND **200 real `ImageFolder` JPEG-decoding batches** for `baseline` and `kd_online`. Use `profile_loader`'s real `img/s` to set realistic expectations and `--max-hours` BEFORE starting any full run!
-   - **Step 2c (`pilot`, held-out 1,000-class train slice, ZERO val peeking):** Uses 1,000 classes x 100 images/class (90k train / 10k pilot-val drawn strictly from `imagenet/train/` so mini-batch relational sparsity ~0.25 same-class partners/anchor matches real ImageNet-1K 100%). Compares `multiview_5avg` (19.6 MB), `center_1view` (19.6 MB), and `fkd_kcrop` (`K=4`, 78.2 MB, with a CE-on-FKD-crops augmentation control `baseline_fkd` and a 1.0 pp tie-break favoring 1x-storage modes, strictly gated by `--max-sketch-mb 80.0` < 83.15 MB ResNet-34 weights). Uses proportional `MultiStepLR([30%, 60%, 90%])` and locks the winner to `work_dir/locked_imagenet_config.json`.
-   - **Step 2d (`suite`, full 100-epoch ImageNet-1K in priority order):**
-     1. `baseline` (Student-only CE sanity check vs published ~69.75%)
-     2. `simhash_bussgang` (Dual SimHash-CSD, `orth_cos`)
-     3. `simhash` (Rel-Only ablation)
-     4. `sp_online` (Live ResNet-34 Online SP ablation with identical Eq. 4 loss)
-     5. `kd_online` (Optional live ResNet-34 Online KD sanity check vs published 70.66-71.03%)
+Recommended primary comparison: `r=124` (1 averaged view, `38.27 MiB`) vs. `r=124` (2 deterministic FKD crops, `76.30 MiB`) or `r=60` (4 crops, `74.04 MiB`), compared at matched total bytes against Mixed-Bit Class-Residual Logit PCA and Streaming Sparse Top-$k$ INT8 Logits (`k=9` = 31 B/row with INT16 class indices).
 
 ---
 
-## Step 0: Environment & Local NVMe ImageNet Setup (Colab 235 GB Disk Safe!)
+## Step 0: Environment & Local NVMe ImageNet Setup (Colab 235 GB Disk Safe)
 
-Never read 1.28M JPEGs from Google Drive FUSE. On Colab's ~235 GB `/content` SSD, unpacked ImageNet-1K (~155 GB) plus the train tar (~138 GB) cannot coexist, so stream-extract directly:
+Never read 1.28M JPEGs from Google Drive FUSE. Stream-extract directly onto local NVMe `/content/imagenet`:
 
 ```bash
 git clone https://github.com/ThePeeps191/cosine-similarity-distillation.git
@@ -39,42 +33,37 @@ export WORK_DIR=/content/drive/MyDrive/simhash_cloud_runs
 export LOCAL_CKPT=/content/ckpts
 export IMAGENET_DIR=/content/imagenet
 
-# Stream-extract train tar directly onto /content/imagenet/train without keeping both tar + extracted files:
 mkdir -p "$IMAGENET_DIR/train" "$IMAGENET_DIR/val" "$LOCAL_CKPT"
 cd "$IMAGENET_DIR/train"
 cat /path/to/ILSVRC2012_img_train.tar | tar -x --to-command='d="${TAR_FILENAME%.tar}"; mkdir -p "$d" && tar -xf - -C "$d"'
 cd -
 
-# Extract 50k val images and organize into 1,000 synset subfolders (required by preflight & ImageFolder):
 tar -xf /path/to/ILSVRC2012_img_val.tar -C "$IMAGENET_DIR/val"
 wget -qO /tmp/valprep.sh https://raw.githubusercontent.com/soumith/imagenetloader.torch/master/valprep.sh
 (cd "$IMAGENET_DIR/val" && bash /tmp/valprep.sh)
 ```
 
+> **Host-RAM safety on Colab:** Keep `--num-workers 4` (with built-in `prefetch_factor=2`) rather than 12 workers to avoid multi-GB JPEG worker queues.
+
 ---
 
-## Step 1: CIFAR-100 Table 2 CUDA FP32 vs BF16 Port Check
+## Step 1: CIFAR-100 CUDA FP32 Port Check (~1.5–2 hr on 1x A100)
 
-Upload your Mac `results/teacher_resnet56_s42.pth` to `$WORK_DIR/teacher_resnet56_s42.pth`, then run the focused 2-method, 3-seed FP32 vs BF16 check (~1.5-2.5 hr on 1x A100 with `--compile`):
+Upload your Mac fresh FINAL-epoch `results/teacher50k_resnet56_final_s42.pth` to `$WORK_DIR/teacher50k_resnet56_final_s42.pth`, then verify strict IEEE FP32 (`allow_tf32=False`) parity across our ICML methods:
 
 ```bash
 python scripts/run_cifar_cuda_port_check.py \
     --work-dir "$WORK_DIR/cifar_port_check" \
-    --teacher-ckpt "$WORK_DIR/teacher_resnet56_s42.pth" \
-    --methods crd_simhash_dual_r64 crd_dkd_b2_online \
-    --seeds 42 123 456 \
-    --compare-bf16 \
-    --compile
+    --teacher-ckpt "$WORK_DIR/teacher50k_resnet56_final_s42.pth" \
+    --preset icml \
+    --seeds 42 123 456
 ```
 
-- Output: `$WORK_DIR/cifar_port_check/summary_cifar_cuda_port_check.json`
-- Full 8-method Table 2 FP32 check: pass `--preset full --seeds 42 123 456`.
+- Output: `$WORK_DIR/cifar_port_check/summary_cifar_cuda_port_check.json`.
 
 ---
 
-## Step 2: ImageNet Preflight, Diagnostics, Synthetic VRAM & Real-Loader Benchmark
-
-Run all four (~5 min total) BEFORE paying for full epochs:
+## Step 2: ImageNet Preflight, Diagnostics, VRAM & Real-Loader Benchmark (~5 min)
 
 ```bash
 python scripts/run_imagenet_colab.py --stage preflight --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet"
@@ -83,32 +72,34 @@ python scripts/run_imagenet_colab.py \
     --stage diagnose \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
-    --diag-samples 50000 --batch-size 256 --num-workers 12
+    --diag-samples 50000 --batch-size 256 --num-workers 4
 
 python scripts/run_imagenet_colab.py \
     --stage profile_gpu \
     --work-dir "$WORK_DIR/imagenet" \
-    --r 128 --batch-size 256 --tf32
+    --r 124 --batch-size 256 --tf32
 
-# CRITICAL: measures real PIL JPEG decode + GPU throughput on your actual VM!
 python scripts/run_imagenet_colab.py \
     --stage profile_loader \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
-    --batch-size 256 --num-workers 12 --tf32
+    --batch-size 256 --num-workers 4 --tf32
 ```
-
-Check `imagenet_real_loader_profile.json`: if real PIL decoding on Colab's ~12 vCPUs caps throughput around 1,500-3,500 img/s, a 100-epoch run takes ~10-24 hours (use `--max-hours 11.0` to safely split across Colab sessions, or rent a high-vCPU A100/H100 / pre-resize JPEGs to 256px short side).
 
 ---
 
-## Step 3: Held-Out 1,000-Class Crop-Mismatch & Hyperparameter Pilot
+## Step 3: 4-Phase Student-Held-Out 90k/10k ImageNet Pilot (Zero Official `val/` Peeking)
 
-Runs 8 short 30-epoch runs on 90k train / 10k pilot-val drawn strictly from `train/` (`baseline_std`, `baseline_fkd`, `multiview_5avg`, `center_1view`, `fkd_kcrop`, plus 3 HP sweeps on the winning crop mode, gated by `--max-sketch-mb 80.0`):
+Draws 1,000 classes $\times$ 100 images/class strictly from `imagenet/train/` (90k train / 10k pilot-val; note that pretrained `torchvision` ResNet-34 has seen ImageNet train images, so this is a student-level holdout). Executes the 4-phase selection ladder:
+1. **Phase 1 (Crop Control):** `baseline_std`, `baseline_fkd`, and `dual_2bit_global` across `multiview_5avg`, `center_1view`, and budget-feasible `fkd_kcrop` (selecting by gain over matched CE control with 1.0 pp tie-break favoring 1x storage).
+2. **Phase 2 (Codec Control):** Global readout vs. Class-Residual readout vs. Class-Residual + 1-bit `argmax` fallback.
+3. **Phase 3 (Consumer Control):** Readout-only (`L`) vs. Unified (`U`).
+4. **Phase 4 (Competitive Controls):** Exact-budget Mixed-Bit Class-Residual Logit PCA (`M`) and Streaming Sparse Top-$k$ INT8 Logits (`P`).
 
 ```bash
 python scripts/run_imagenet_colab.py \
     --stage pilot \
+    --pilot-mode icml_4phase \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
     --local-ckpt-dir "$LOCAL_CKPT" \
@@ -117,48 +108,33 @@ python scripts/run_imagenet_colab.py \
     --pilot-classes 1000 \
     --pilot-max-per-class 100 \
     --pilot-epochs 30 \
-    --num-crops 4 \
+    --r 124 \
+    --num-crops 2 \
     --max-sketch-mb 80.0 \
     --batch-size 256 \
-    --num-workers 12 \
+    --num-workers 4 \
     --tf32
 ```
 
-Inspect `$WORK_DIR/imagenet/locked_imagenet_config.json` before starting Step 4.
+Inspect `$WORK_DIR/imagenet/locked_imagenet_config.json` before launching Step 4.
 
 ---
 
-## Step 4: Full 100-Epoch ImageNet-1K Suite (Tier 2 First, Optional Tier 3 Add-On)
+## Step 4: Full 100-Epoch ImageNet-1K Suite (Strict Final-Only Official `val/`)
 
-Use `--local-ckpt-dir "$LOCAL_CKPT" --drive-sync-every 5` so per-epoch 90 MB checkpoints write to fast local SSD and only sync to Drive every 5 epochs (preventing Google Drive Trash quota bloat!). Pass `--max-hours 11.0` so the clock (which starts BEFORE extraction and reserves 1.15x recent full epoch wall time) exits cleanly before Colab's 12h disconnect; re-running the identical command resumes safely with non-replaying per-epoch RNG and config verification:
-
-```bash
-# Tier 2 Core (baseline + Dual + Rel-Only):
-python scripts/run_imagenet_colab.py \
-    --stage suite \
-    --suite-methods baseline simhash_bussgang simhash \
-    --data-dir "$IMAGENET_DIR" \
-    --work-dir "$WORK_DIR/imagenet" \
-    --local-ckpt-dir "$LOCAL_CKPT" \
-    --drive-sync-every 5 \
-    --num-workers 12 \
-    --max-hours 11.0 \
-    --tf32 \
-    --seed 42
-```
-
-Once Tier 2 finishes and Dual clearly beats `baseline` and `simhash`, add `sp_online` (Tier 3) so you have your own in-codebase live relational oracle under the exact same hardware/precision pipeline:
+Pass `--final-val-only` so official ImageNet 50k `val/` is evaluated strictly once at epoch 100. The unified artifact resolver automatically extracts/verifies the matching packed table per method:
 
 ```bash
 python scripts/run_imagenet_colab.py \
     --stage suite \
-    --suite-methods sp_online \
+    --suite-methods baseline dual_2bit_global residual_readout_zkd residual_unified_zkd mixed_bit_logits sparse_topk_logits kd_online \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
     --local-ckpt-dir "$LOCAL_CKPT" \
     --drive-sync-every 5 \
-    --num-workers 12 \
+    --num-workers 4 \
     --max-hours 11.0 \
+    --final-val-only \
     --tf32 \
     --seed 42
 ```
@@ -174,6 +150,8 @@ python scripts/run_imagenet_colab.py \
 | Online CRD | Tian et al. (ICLR 2020) | 71.17 | 90.13 | Yes | 83.15 MB |
 | Online DKD | Zhao et al. (CVPR 2022) | 71.70 | 90.41 | Yes | 83.15 MB |
 | Online DIST | Huang et al. (NeurIPS 2022) | 72.07 | 90.42 | Yes | 83.15 MB |
-| Online SP (Our Eq. 4) | Optional Run 4 | TBD | TBD | Yes | 83.15 MB |
-| SimHash-CSD Rel-Only | Run 3 | TBD | TBD | No | 19.6 MB (`1x`) / 78.2 MB (`FKD-4`) |
-| **Dual SimHash-CSD** | **Run 2** | **TBD** | **TBD** | **No** | **19.6 MB (`1x`) / 78.2 MB (`FKD-4`)** |
+| Global 2-Bit Dual (`r=124`) | Suite Run 2 | TBD | TBD | No | 37.9 MiB (`1x`) |
+| Residual Readout `L` (`r=124`, +fb) | Suite Run 3 | TBD | TBD | No | 38.3 MiB (`1x`) / 76.3 MiB (`FKD-2`) |
+| **Unified `U` (`r=124`, +fb)** | **Suite Run 4** | **TBD** | **TBD** | **No** | **38.3 MiB (`1x`) / 76.3 MiB (`FKD-2`)** |
+| Mixed-Bit Logits `M` (matched cap) | Suite Run 5 | TBD | TBD | No | Matched |
+| Sparse Top-$k$ INT8 (`k=9`) | Suite Run 6 | TBD | TBD | No | ~37.9 MiB |

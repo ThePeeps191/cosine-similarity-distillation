@@ -54,7 +54,7 @@ from simhash_csd.trainer import prepare_teacher_cache, train_student, train_teac
 from simhash_csd.utils import set_seed
 
 
-# Exact Apple M6 MPS reference values from Table 2 (3-seed means + exact seed-42 runs)
+# Exact Apple M6 MPS reference values (legacy Table 2 BF16 + ICML FP32 methods)
 MAC_MPS_TABLE2_REF: dict[str, dict[str, float]] = {
     "crd_baseline":         {"final_mean": 68.84, "best_mean": 69.31, "s42_final": 69.42, "s42_best": 69.61, "sec_per_epoch": 8.53},
     "crd_simhash_r64":      {"final_mean": 69.60, "best_mean": 70.20, "s42_final": 69.71, "s42_best": 70.06, "sec_per_epoch": 9.25},
@@ -64,11 +64,26 @@ MAC_MPS_TABLE2_REF: dict[str, dict[str, float]] = {
     "crd_dist_online":      {"final_mean": 70.88, "best_mean": 71.15, "s42_final": 70.77, "s42_best": 70.93, "sec_per_epoch": 18.11},
     "crd_dkd_b2_online":    {"final_mean": 70.87, "best_mean": 71.25, "s42_final": 71.21, "s42_best": 71.54, "sec_per_epoch": 16.71},
     "crd_crd_online":       {"final_mean": 69.86, "best_mean": 70.08, "s42_final": 70.14, "s42_best": 70.14, "sec_per_epoch": 33.03},
+    # ICML FP32 2-bit global/class-residual/unified/mixed-bit specs (updated with 50k FINAL confirmatory means upon completion)
+    "icml_glob_2bit_dual":  {"final_mean": 70.16, "best_mean": 70.51, "s42_final": 70.12, "s42_best": 70.48, "sec_per_epoch": 11.72},
+    "icml_res_readout_zkd": {"final_mean": 69.50, "best_mean": 69.94, "s42_final": 69.50, "s42_best": 69.94, "sec_per_epoch": 6.92},
+    "icml_res_unified_zkd": {"final_mean": 70.55, "best_mean": 70.92, "s42_final": 70.78, "s42_best": 71.08, "sec_per_epoch": 11.88},
+    "icml_mixed_bit_zkd":   {"final_mean": 70.00, "best_mean": 70.30, "s42_final": 70.00, "s42_best": 70.30, "sec_per_epoch": 7.00},
+    "icml_online_zkd":      {"final_mean": 69.90, "best_mean": 70.28, "s42_final": 69.90, "s42_best": 70.28, "sec_per_epoch": 10.80},
 }
 
 
 def get_table2_specs() -> dict[str, dict[str, Any]]:
-    """Exact Table 2 240-epoch CRD-protocol method specifications."""
+    """Exact 240-epoch CRD-protocol method specifications (legacy + ICML 2-bit codecs)."""
+    orth = dict(bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0)
+    base_2b = dict(
+        method="csd_rel", orthogonal=True, center=True, use_multi_layer=False,
+        use_pca_rand_orth=True, tau_rel=0.15, warmup_epochs=20, quant="2bit_lloyd", **orth,
+    )
+    res_base = {
+        **base_2b, "r": 60, "feat_norm_mode": "center_std", "student_bg_norm": "center_raw",
+        "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos",
+    }
     return {
         "crd_baseline": dict(method="baseline"),
         "crd_simhash_dual_r64": dict(
@@ -85,11 +100,17 @@ def get_table2_specs() -> dict[str, dict[str, Any]]:
         "crd_dist_online": dict(method="dist_online", kd_temp=4.0, dist_scale_t2=True),
         "crd_dkd_b2_online": dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=2.0, warmup_epochs=20),
         "crd_crd_online": dict(method="crd_online", crd_beta=0.8),
+        "icml_glob_2bit_dual": {**base_2b, "r": 64, "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0},
+        "icml_res_readout_zkd": {**res_base, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0},
+        "icml_res_unified_zkd": {**res_base, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0},
+        "icml_mixed_bit_zkd": dict(method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
+        "icml_online_zkd": dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
     }
 
 
 PRESETS: dict[str, list[str]] = {
-    "smoke": ["crd_simhash_dual_r64", "crd_dkd_b2_online"],
+    "smoke": ["icml_res_unified_zkd", "icml_online_zkd"],
+    "icml": ["crd_baseline", "icml_glob_2bit_dual", "icml_res_readout_zkd", "icml_res_unified_zkd", "icml_mixed_bit_zkd", "icml_online_zkd"],
     "fast": ["crd_baseline", "crd_simhash_dual_r64", "crd_kd_online", "crd_dkd_b2_online"],
     "full": [
         "crd_baseline",
@@ -100,6 +121,11 @@ PRESETS: dict[str, list[str]] = {
         "crd_dist_online",
         "crd_dkd_b2_online",
         "crd_crd_online",
+        "icml_glob_2bit_dual",
+        "icml_res_readout_zkd",
+        "icml_res_unified_zkd",
+        "icml_mixed_bit_zkd",
+        "icml_online_zkd",
     ],
 }
 
