@@ -67,15 +67,23 @@ from torchvision.transforms import InterpolationMode
 import torchvision.transforms.functional as TF
 
 from simhash_csd.core import (
+    LLOYD_2BIT_LEVELS,
+    LLOYD_2BIT_THRESH,
     BussgangProjector,
+    _gaussian_lloyd_max_codebook,
     bussgang_1bit_loss,
     center_and_normalize,
     charikar_cosine_matrix,
+    compute_pack_bytes,
     csd_jl_relational_loss,
     dequantize_fingerprints,
+    dkd_loss_fn,
     make_pca_rand_orth_matrix,
     make_random_matrix,
+    pack_mixed_bit_residual,
+    pack_sparse_topk,
     quantize_fingerprints,
+    zkd_loss_fn,
 )
 from simhash_csd.utils import format_bytes, set_seed
 
@@ -83,7 +91,18 @@ from simhash_csd.utils import format_bytes, set_seed
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PRIORITY_SUITE_ORDER = ["baseline", "simhash_bussgang", "simhash", "sp_online", "kd_online"]
+EXTENDED_IMAGENET_METHODS = [
+    "dual_2bit_global",
+    "residual_readout_zkd",
+    "residual_readout_dkd",
+    "residual_unified_zkd",
+    "residual_unified_dkd",
+    "mixed_bit_logits",
+    "sparse_topk_logits",
+]
+ALL_IMAGENET_METHODS = PRIORITY_SUITE_ORDER + EXTENDED_IMAGENET_METHODS
 _BIT_SHIFTS = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], dtype=torch.uint8)
+_TWO_BIT_SHIFTS = torch.tensor([6, 4, 2, 0], dtype=torch.uint8)
 
 
 # ============================================================================
@@ -303,6 +322,10 @@ class FKDCropTrainImageFolder(Dataset):
         self.size = size
         self.subset_indices = subset_indices
         self.label_remap = label_remap
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
 
     def __len__(self) -> int:
         return len(self.subset_indices) if self.subset_indices is not None else len(self.ds)
@@ -312,7 +335,13 @@ class FKDCropTrainImageFolder(Dataset):
         img, label = self.ds[raw_idx]
         if self.label_remap is not None:
             label = self.label_remap[label]
-        k = random.randrange(self.num_crops)
+        # Deterministic crop selection from (crop_seed, epoch, local_idx) for exact replay across resume!
+        mix = (
+            (self.crop_seed * 0x9E3779B1)
+            ^ (self.epoch * 0x85EBCA77)
+            ^ (local_idx * 0xC2B2AE3D)
+        ) & 0xFFFFFFFFFFFFFFFF
+        k = int(mix % max(1, self.num_crops))
         tensor = apply_deterministic_rrc(
             img, sample_idx=local_idx, crop_k=k, crop_seed=self.crop_seed,
             size=self.size, scale=(0.08, 1.0),
@@ -366,6 +395,164 @@ def _unpack_batch_signs(
     return bits.float().mul_(2.0).sub_(1.0)
 
 
+def _pack_2bit_lloyd_nd(proj: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Pack 2D (N, r) or 3D (N, M, r) projections into uint8 using 4-level Gaussian Lloyd-Max."""
+    orig_shape = proj.shape[:-1]
+    r = proj.shape[-1]
+    z = proj.detach().cpu().float().reshape(-1, r) / max(float(sigma), 1e-8)
+    q = torch.zeros(z.shape, dtype=torch.uint8)
+    q = torch.where(z >= -LLOYD_2BIT_THRESH, torch.ones_like(q), q)
+    q = torch.where(z >= 0.0, torch.full_like(q, 2), q)
+    q = torch.where(z >= LLOYD_2BIT_THRESH, torch.full_like(q, 3), q)
+    pad = (4 - (r % 4)) % 4
+    if pad > 0:
+        q = F.pad(q, (0, pad), value=0)
+    packed = (
+        (q[:, 0::4] << 6) | (q[:, 1::4] << 4) | (q[:, 2::4] << 2) | q[:, 3::4]
+    ).contiguous()
+    return packed.reshape(*orig_shape, packed.shape[1])
+
+
+def _unpack_batch_2bit_and_readout(
+    sk_runtime: dict[str, Any],
+    idx: torch.Tensor,
+    labels: torch.Tensor,
+    device: torch.device,
+    crop_k: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """True per-minibatch O(B*(r+K)) packed 2-bit decoder (supports 2D/3D, residuals, 1-bit fallback, readout).
+
+    Never materializes a full N x r or N x K decoded table in host or device memory.
+    """
+    packed = sk_runtime["packed_bits"]
+    r = int(sk_runtime["r"])
+    idx_dev = idx.to(packed.device)
+    if packed.ndim == 3:
+        assert crop_k is not None, "crop_k required for 3D fkd_kcrop 2-bit tables"
+        k_dev = crop_k.to(packed.device)
+        sub = packed[idx_dev, k_dev].to(device, non_blocking=True)
+        flat_idx = idx_dev.long() * int(packed.shape[1]) + k_dev.long()
+    else:
+        sub = packed[idx_dev].to(device, non_blocking=True)
+        flat_idx = idx_dev.long()
+
+    shifts = _TWO_BIT_SHIFTS.to(device)
+    codes = ((sub.unsqueeze(-1) >> shifts) & 3).reshape(sub.size(0), -1)[:, :r].long()
+    lut = sk_runtime["lloyd_lut"]
+    sigma_r = float(sk_runtime["sigma"])
+    q_vals = lut[codes]  # (B, r) in {-1.5104, -0.4528, +0.4528, +1.5104}
+    raw = q_vals * sigma_r
+
+    if sk_runtime.get("centroids") is not None:
+        m_hat = sk_runtime["centroids"]
+        h = m_hat[labels.to(device=device, dtype=torch.long)] + raw
+        if sk_runtime.get("fallback_bits") is not None:
+            fb_bytes = sk_runtime["fallback_bits"]
+            f_cpu = flat_idx.to(fb_bytes.device)
+            fb_flag = ((fb_bytes[f_cpu >> 3] >> (7 - (f_cpu & 7))) & 1).bool().to(device, non_blocking=True)
+            sigma_g = float(sk_runtime["fallback_sigma_g"])
+            h = torch.where(fb_flag.unsqueeze(1), q_vals * sigma_g, h)
+    else:
+        h = raw
+
+    readout_logits: torch.Tensor | None = None
+    if sk_runtime.get("W_proj") is not None:
+        readout_logits = h @ sk_runtime["W_proj"].T + sk_runtime["mean_logits"]
+    return h, readout_logits
+
+
+def _prepare_mixed_bit_runtime(pack: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    """Precompute small shared tables (centroids, V_hat, Lloyd LUTs) for O(B*K) packed decoding."""
+    active_bits = pack["bits"].cpu().numpy().astype(np.int32)
+    luts = [torch.from_numpy(_gaussian_lloyd_max_codebook(int(b))[0]).to(device) for b in active_bits]
+    offsets = np.cumsum([0] + [int(b) for b in active_bits[:-1]]).tolist() if len(active_bits) > 0 else []
+    centroids = dequantize_fingerprints(pack["centroids"], device=device)
+    v_hat = dequantize_fingerprints(pack["V_T"], device=device).T if len(active_bits) > 0 else None
+    sigmas = pack["sigmas"].to(device=device, dtype=torch.float32)
+    return {
+        "stream": pack["stream"].contiguous(),  # kept packed uint8 on host (tiny)
+        "total_bits": int(pack["total_bits_per_sample"]),
+        "active_bits": [int(b) for b in active_bits],
+        "bit_offsets": offsets,
+        "luts": luts,
+        "sigmas": sigmas,
+        "V_hat": v_hat,
+        "centroids": centroids,
+        "use_class_residual": bool(pack["use_class_residual"]),
+        "num_crops": int(pack.get("num_crops", 1)),
+    }
+
+
+def _unpack_batch_mixed_bit_logits(
+    rt: dict[str, Any],
+    idx: torch.Tensor,
+    labels: torch.Tensor,
+    device: torch.device,
+    crop_k: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """True per-minibatch O(B*K) packed bitstream decoder for mixed-bit residual logits.
+
+    Handles arbitrary bit-widths crossing byte boundaries without ever unpacking the full dataset!
+    """
+    B = int(idx.numel())
+    total_b = rt["total_bits"]
+    if rt["use_class_residual"]:
+        base = rt["centroids"][labels.to(device=device, dtype=torch.long)]
+    else:
+        base = rt["centroids"].expand(B, -1)
+    if total_b == 0 or rt["V_hat"] is None:
+        return base
+
+    idx_np = idx.detach().cpu().numpy().astype(np.int64)
+    if rt["num_crops"] > 1 and crop_k is not None:
+        flat_np = idx_np * rt["num_crops"] + crop_k.detach().cpu().numpy().astype(np.int64)
+    else:
+        flat_np = idx_np
+
+    stream_np = rt["stream"].numpy()
+    n_bytes_stream = len(stream_np)
+    # Extract exact per-row bit slice for ONLY the B selected rows (handles arbitrary byte crossings)
+    max_span_bytes = (total_b + 7) // 8 + 1
+    row_bits = np.zeros((B, total_b), dtype=np.uint8)
+    for row_i, r_idx in enumerate(flat_np):
+        bit_start = int(r_idx) * total_b
+        byte_start = bit_start >> 3
+        bit_shift = bit_start & 7
+        byte_end = min(n_bytes_stream, byte_start + max_span_bytes)
+        unpacked = np.unpackbits(stream_np[byte_start:byte_end])
+        row_bits[row_i] = unpacked[bit_shift : bit_shift + total_b]
+
+    row_bits_t = torch.from_numpy(row_bits).to(device=device, dtype=torch.long)
+    d_act = len(rt["active_bits"])
+    coeffs = torch.empty((B, d_act), device=device, dtype=torch.float32)
+    for col_j, (b_int, pos) in enumerate(zip(rt["active_bits"], rt["bit_offsets"])):
+        codes = torch.zeros(B, device=device, dtype=torch.long)
+        for s in range(b_int):
+            codes = (codes << 1) | row_bits_t[:, pos + s]
+        coeffs[:, col_j] = rt["luts"][col_j][codes] * rt["sigmas"][col_j]
+    return base + coeffs @ rt["V_hat"].T
+
+
+def _unpack_batch_sparse_logits(
+    pack: dict[str, Any],
+    idx: torch.Tensor,
+    device: torch.device,
+    crop_k: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """True per-minibatch O(B*K) packed decoder for sparse INT8 top-k logits."""
+    num_crops = int(pack.get("num_crops", 1))
+    flat_idx = (idx.long() * num_crops + crop_k.long()) if (num_crops > 1 and crop_k is not None) else idx.long()
+    f_cpu = flat_idx.cpu()
+    K = int(pack["shape"][1])
+    b_idx = pack["indices"][f_cpu].to(device=device, dtype=torch.long)
+    vmin = pack["vmin"][f_cpu].to(device=device, dtype=torch.float32).unsqueeze(1)
+    span = pack["span"][f_cpu].to(device=device, dtype=torch.float32).unsqueeze(1)
+    vals = vmin + (pack["values"][f_cpu].to(device=device, dtype=torch.float32) / 255.0) * span
+    out = vmin.expand(len(f_cpu), K).clone()
+    out.scatter_(1, b_idx, vals)
+    return out
+
+
 def _atomic_torch_save(obj: Any, path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = f"{path}.tmp"
@@ -400,9 +587,22 @@ def _preflight_check(data_dir: str, work_dir: str, expected_classes: int = 1000)
     print(f"[Preflight OK] {data_dir} & writable {work_dir}", flush=True)
 
 
-def _sketch_filename(work_dir: str, r: int, crop_mode: str, num_crops: int, tag: str = "imagenet") -> str:
+def _sketch_filename(
+    work_dir: str,
+    r: int,
+    crop_mode: str,
+    num_crops: int,
+    tag: str = "imagenet",
+    quant_mode: str = "1bit",
+    residual_mode: str = "none",
+    residual_fallback: str = "none",
+) -> str:
     suffix = f"fkd{num_crops}" if crop_mode == "fkd_kcrop" else crop_mode
-    return os.path.join(work_dir, f"{tag}_resnet34_simhash_r{r}_{suffix}_1bit.pt")
+    if quant_mode == "1bit" and residual_mode == "none":
+        return os.path.join(work_dir, f"{tag}_resnet34_simhash_r{r}_{suffix}_1bit.pt")
+    fb_s = f"_fb{residual_fallback}" if residual_fallback != "none" else ""
+    res_s = "_res" if residual_mode == "class_residual" else "_glob"
+    return os.path.join(work_dir, f"{tag}_resnet34_{quant_mode}{res_s}{fb_s}_r{r}_{suffix}.pt")
 
 
 def _make_loader(
@@ -1018,13 +1218,25 @@ def extract_imagenet_sketches(
     tag: str = "imagenet",
     img_size: int = 224,
     teacher_model: nn.Module | None = None,
+    quant_mode: str = "1bit",
+    residual_mode: str = "none",
+    residual_fallback: str = "none",
+    save_classifier_readout: bool = False,
+    num_classes: int = 1000,
+    label_remap: dict[int, int] | None = None,
 ) -> str:
-    """Phase 1: Single-pass ResNet-34 extraction -> compact 1-bit packed uint8 sketches."""
+    """Phase 1: Single-pass ResNet-34 extraction -> packed 1-bit or 2-bit (global or class-residual + INT8 readout + 1-bit fallback)."""
     assert crop_mode in ("center_1view", "multiview_5avg", "fkd_kcrop")
+    assert quant_mode in ("1bit", "2bit_lloyd")
+    assert residual_mode in ("none", "class_residual")
+    assert residual_fallback in ("none", "argmax", "norm")
     os.makedirs(work_dir, exist_ok=True)
     train_root = os.path.join(data_dir, "train")
     expected_n, expected_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
-    out_path = _sketch_filename(work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, tag=tag)
+    out_path = _sketch_filename(
+        work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, tag=tag,
+        quant_mode=quant_mode, residual_mode=residual_mode, residual_fallback=residual_fallback,
+    )
 
     if os.path.exists(out_path):
         sk = torch.load(out_path, map_location="cpu", weights_only=False)
@@ -1041,7 +1253,10 @@ def extract_imagenet_sketches(
     t0 = time.time()
 
     if crop_mode == "center_1view":
-        ds: Dataset = IndexedImageFolder(train_root, transform=_eval_transform(img_size), subset_indices=subset_indices)
+        ds: Dataset = IndexedImageFolder(
+            train_root, transform=_eval_transform(img_size),
+            subset_indices=subset_indices, label_remap=label_remap,
+        )
         eff_bs = batch_size
     else:
         ds = MultiViewExtractImageFolder(
@@ -1058,33 +1273,64 @@ def extract_imagenet_sketches(
     else:
         teacher = teacher_model.to(device).eval()
 
+    W_T = teacher.fc.weight.detach().cpu().float()
+    b_T = teacher.fc.bias.detach().cpu().float() if teacher.fc.bias is not None else torch.zeros(W_T.shape[0])
+    K_cls = int(W_T.shape[0]) if num_classes <= 0 else int(num_classes)
     N = len(ds)
-    C_T = 512
+    C_T = int(W_T.shape[1])
+    labels_all = torch.empty(N, dtype=torch.long)
+    need_logits = save_classifier_readout or (residual_fallback == "argmax")
+    # Track mean logits & per-crop argmax without keeping huge FP32 N x M x K logit tables in RAM!
+    mean_logits_sum = torch.zeros(K_cls, dtype=torch.float64)
+    mean_logits_cnt = 0
+    argmax_all = torch.empty((N, num_crops) if crop_mode == "fkd_kcrop" else (N,), dtype=torch.int16) if need_logits else None
 
     if crop_mode == "fkd_kcrop":
         feats = torch.empty((N, num_crops, C_T), dtype=torch.float16)
-        for step, (views, _, idx) in enumerate(loader):
-            B, K, C, H, W = views.shape
-            flat_imgs = views.reshape(B * K, C, H, W).to(device, non_blocking=True)
-            _, f = _extract_penultimate(teacher, flat_imgs)
-            feats[idx] = f.reshape(B, K, C_T).half().cpu()
+        for step, (views, y_b, idx) in enumerate(loader):
+            if label_remap is not None:
+                y_b = torch.tensor([label_remap[int(v)] for v in y_b], dtype=torch.long)
+            labels_all[idx] = y_b.long()
+            B, K_v, C, H, W = views.shape
+            flat_imgs = views.reshape(B * K_v, C, H, W).to(device, non_blocking=True)
+            lg, f = _extract_penultimate(teacher, flat_imgs)
+            feats[idx] = f.reshape(B, K_v, C_T).half().cpu()
+            if need_logits and argmax_all is not None:
+                lg_cpu = lg.float().cpu()
+                mean_logits_sum += lg_cpu.double().sum(dim=0)
+                mean_logits_cnt += lg_cpu.shape[0]
+                argmax_all[idx] = lg_cpu.argmax(dim=1).reshape(B, K_v).to(torch.int16)
             if step % 250 == 0:
                 print(f"[Extract {crop_mode}] {min((step + 1) * eff_bs, N):,}/{N:,} ({(time.time()-t0)/60:.1f}m)", flush=True)
     elif crop_mode == "multiview_5avg":
         feats = torch.empty((N, C_T), dtype=torch.float16)
-        for step, (views, _, idx) in enumerate(loader):
+        for step, (views, y_b, idx) in enumerate(loader):
+            if label_remap is not None:
+                y_b = torch.tensor([label_remap[int(v)] for v in y_b], dtype=torch.long)
+            labels_all[idx] = y_b.long()
             B, V, C, H, W = views.shape
             flat_imgs = views.reshape(B * V, C, H, W).to(device, non_blocking=True)
-            _, f = _extract_penultimate(teacher, flat_imgs)
+            lg, f = _extract_penultimate(teacher, flat_imgs)
             feats[idx] = f.reshape(B, V, C_T).mean(dim=1).half().cpu()
+            if need_logits and argmax_all is not None:
+                lg_avg = lg.float().reshape(B, V, -1).mean(dim=1).cpu()
+                mean_logits_sum += lg_avg.double().sum(dim=0)
+                mean_logits_cnt += lg_avg.shape[0]
+                argmax_all[idx] = lg_avg.argmax(dim=1).to(torch.int16)
             if step % 250 == 0:
                 print(f"[Extract {crop_mode}] {min((step + 1) * eff_bs, N):,}/{N:,} ({(time.time()-t0)/60:.1f}m)", flush=True)
     else:
         feats = torch.empty((N, C_T), dtype=torch.float16)
-        for step, (imgs, _, idx, _) in enumerate(loader):
+        for step, (imgs, y_b, idx, _) in enumerate(loader):
+            labels_all[idx] = y_b.long()
             imgs = imgs.to(device, non_blocking=True)
-            _, f = _extract_penultimate(teacher, imgs)
+            lg, f = _extract_penultimate(teacher, imgs)
             feats[idx] = f.half().cpu()
+            if need_logits and argmax_all is not None:
+                lg_cpu = lg.float().cpu()
+                mean_logits_sum += lg_cpu.double().sum(dim=0)
+                mean_logits_cnt += lg_cpu.shape[0]
+                argmax_all[idx] = lg_cpu.argmax(dim=1).to(torch.int16)
             if step % 500 == 0:
                 print(f"[Extract {crop_mode}] {min((step + 1) * eff_bs, N):,}/{N:,} ({(time.time()-t0)/60:.1f}m)", flush=True)
 
@@ -1093,54 +1339,226 @@ def extract_imagenet_sketches(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    if crop_mode == "fkd_kcrop":
-        # Fit global mean & PCA on view 0 to bound host RAM on 1.28M x K tables
-        mean = feats[:, 0, :].float().mean(dim=0, keepdim=True)
-        u0 = F.normalize(feats[:, 0, :].float() - mean, p=2, dim=1)
-        if use_pca_rand_orth:
-            R, eta_r = make_pca_rand_orth_matrix(u0, r=r, seed=seed, max_fit=min(N, 50000))
-        else:
-            R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
-            eta_r = min(1.0, float(r) / float(C_T))
-        del u0
-
-        packed_chunks = []
-        chunk_sz = 32768
-        for start in range(0, N, chunk_sz):
-            end = min(N, start + chunk_sz)
-            u_chunk = F.normalize(feats[start:end].float() - mean.unsqueeze(1), p=2, dim=-1)
-            packed_chunks.append(_pack_1bit_signs(u_chunk @ R))
-        packed = torch.cat(packed_chunks, dim=0)
+    use_center_std = (residual_mode == "class_residual") or save_classifier_readout
+    is_3d = (crop_mode == "fkd_kcrop")
+    # Compute global mean & RMS across all extracted rows (streaming-safe over chunks)
+    if is_3d:
+        mean = feats.float().mean(dim=(0, 1)).unsqueeze(0)  # (1, C_T)
+        sq_sum = 0.0
+        for s0 in range(0, N, 16384):
+            dc = feats[s0 : s0 + 16384].float() - mean.unsqueeze(1)
+            sq_sum += float(dc.pow(2).sum().item())
+        rms_val = max(math.sqrt(sq_sum / float(max(1, N * num_crops))), 1e-8)
+        # Fit PCA on a balanced sample of all crops (eliminates view-0 bias)
+        fit_n = min(N, 50000)
+        fit_rows = feats[:fit_n, 0, :].float() - mean
     else:
         mean = feats.float().mean(dim=0, keepdim=True)
-        u = F.normalize(feats.float() - mean, p=2, dim=1)
-        if use_pca_rand_orth:
-            R, eta_r = make_pca_rand_orth_matrix(u, r=r, seed=seed, max_fit=min(N, 50000))
-        else:
-            R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
-            eta_r = min(1.0, float(r) / float(C_T))
-        packed = _pack_1bit_signs(u @ R)
+        d_all = feats.float() - mean
+        rms_val = max(float(d_all.norm(p=2, dim=1).pow(2).mean().sqrt().item()), 1e-8)
+        fit_rows = d_all
 
-    payload_bytes = int(packed.numel() * packed.element_size()) + 4
-    _atomic_torch_save({
+    u_fit = (fit_rows / rms_val) if use_center_std else F.normalize(fit_rows, p=2, dim=1)
+    if use_pca_rand_orth:
+        R, eta_r = make_pca_rand_orth_matrix(u_fit, r=r, seed=seed, max_fit=min(len(u_fit), 50000))
+    else:
+        R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
+        eta_r = min(1.0, float(r) / float(C_T))
+    del u_fit, fit_rows
+
+    extra_artifacts: dict[str, Any] = {}
+    if quant_mode == "1bit":
+        if is_3d:
+            packed_chunks = []
+            for start in range(0, N, 32768):
+                end = min(N, start + 32768)
+                u_chunk = F.normalize(feats[start:end].float() - mean.unsqueeze(1), p=2, dim=-1)
+                packed_chunks.append(_pack_1bit_signs(u_chunk @ R))
+            packed = torch.cat(packed_chunks, dim=0)
+        else:
+            u_all = F.normalize(feats.float() - mean, p=2, dim=1)
+            packed = _pack_1bit_signs(u_all @ R)
+        payload_bytes = int(packed.numel() * packed.element_size()) + 4
+    else:
+        # 2-bit Lloyd-Max (Global or Class-Conditional Residual + optional 1-bit fallback + INT8 W_T R readout)
+        if is_3d:
+            phi_list = []
+            for start in range(0, N, 16384):
+                end = min(N, start + 16384)
+                dc = feats[start:end].float() - mean.unsqueeze(1)
+                uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=-1)
+                phi_list.append(uc @ R)
+            phi = torch.cat(phi_list, dim=0)  # (N, M, r)
+            y_exp = labels_all.unsqueeze(1).expand(N, num_crops).reshape(-1)
+            phi_flat = phi.reshape(-1, r)
+        else:
+            dc = feats.float() - mean
+            uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
+            phi = uc @ R  # (N, r)
+            y_exp = labels_all
+            phi_flat = phi
+
+        if residual_mode == "class_residual":
+            m_c = torch.zeros(K_cls, r, dtype=torch.float32)
+            for c in range(K_cls):
+                m = y_exp == c
+                if m.any():
+                    m_c[c] = phi_flat[m].mean(dim=0)
+            centroids_pack = quantize_fingerprints(m_c, mode="int8")
+            m_hat = dequantize_fingerprints(centroids_pack)
+            e_flat = phi_flat - m_hat[y_exp]
+            extra_artifacts["class_centroids"] = centroids_pack
+
+            if residual_fallback in ("argmax", "norm"):
+                if residual_fallback == "argmax":
+                    assert argmax_all is not None
+                    fb_mask = y_exp != argmax_all.reshape(-1).long()
+                else:
+                    fb_mask = e_flat.pow(2).sum(dim=1) > phi_flat.pow(2).sum(dim=1)
+                res_rows = ~fb_mask
+                sigma_r = float(e_flat[res_rows].pow(2).mean().sqrt().clamp(min=1e-8).item()) if res_rows.any() else float(e_flat.pow(2).mean().sqrt().clamp(min=1e-8).item())
+                sigma_g = float(phi_flat[fb_mask].pow(2).mean().sqrt().clamp(min=1e-8).item()) if int(fb_mask.sum().item()) >= 64 else float(phi_flat.pow(2).mean().sqrt().clamp(min=1e-8).item())
+                target_flat = torch.where(fb_mask.unsqueeze(1), phi_flat * (sigma_r / sigma_g), e_flat)
+                extra_artifacts["fallback_bits"] = torch.from_numpy(np.packbits(fb_mask.numpy().astype(np.uint8)))
+                extra_artifacts["fallback_sigma_g"] = torch.tensor([sigma_g], dtype=torch.float32)
+                extra_artifacts["fallback_rate"] = round(float(fb_mask.float().mean().item()), 4)
+            else:
+                sigma_r = float(e_flat.pow(2).mean().sqrt().clamp(min=1e-8).item())
+                target_flat = e_flat
+            target_nd = target_flat.reshape(phi.shape)
+            packed = _pack_2bit_lloyd_nd(target_nd, sigma_r)
+            extra_artifacts["sigma"] = torch.tensor([sigma_r], dtype=torch.float32)
+        else:
+            sigma_g = float(phi_flat.pow(2).mean().sqrt().clamp(min=1e-8).item())
+            packed = _pack_2bit_lloyd_nd(phi, sigma_g)
+            extra_artifacts["sigma"] = torch.tensor([sigma_g], dtype=torch.float32)
+
+        if save_classifier_readout:
+            W_proj = (rms_val * (W_T @ R)).float()  # (K_cls, r)
+            mean_lg = (mean_logits_sum / float(max(1, mean_logits_cnt))).float().half()
+            extra_artifacts["classifier_readout"] = {
+                "W_proj": quantize_fingerprints(W_proj, mode="int8"),
+                "mean_logits": mean_lg,
+            }
+
+        payload_bytes = int(packed.numel() * packed.element_size()) + 4 + compute_pack_bytes(extra_artifacts)
+
+    blob = {
         "packed_bits": packed,
-        "shape": (N, num_crops, r) if crop_mode == "fkd_kcrop" else (N, r),
+        "quant_mode": quant_mode,
+        "residual_mode": residual_mode,
+        "residual_fallback": residual_fallback,
+        "feat_norm_mode": "center_std" if use_center_std else "center_l2",
+        "shape": (N, num_crops, r) if is_3d else (N, r),
         "num_samples": expected_n,
         "samples_sha1": expected_sha1,
         "r": r,
         "crop_mode": crop_mode,
-        "num_crops": num_crops if crop_mode == "fkd_kcrop" else 1,
+        "num_crops": num_crops if is_3d else 1,
         "crop_seed": crop_seed,
         "eta_r": float(eta_r),
         "seed": seed,
         "payload_bytes": payload_bytes,
         "extract_seconds": round(time.time() - t0, 1),
-    }, out_path)
+        **extra_artifacts,
+    }
+    _atomic_torch_save(blob, out_path)
     print(
-        f"[Extract DONE] {out_path} ({crop_mode}, {format_bytes(payload_bytes)}, "
-        f"eta_r={eta_r:.3f}, sha1={expected_sha1[:8]}) in {(time.time()-t0)/60:.1f}m",
+        f"[Extract DONE] {out_path} ({quant_mode}/{residual_mode}/fb={residual_fallback}, {crop_mode}, "
+        f"{format_bytes(payload_bytes)}, eta_r={eta_r:.3f}, sha1={expected_sha1[:8]}) in {(time.time()-t0)/60:.1f}m",
         flush=True,
     )
+    return out_path
+
+
+@torch.no_grad()
+def extract_imagenet_logit_baseline(
+    data_dir: str,
+    work_dir: str,
+    codec: str = "mixed_bit",
+    target_total_bytes: int = 0,
+    top_m: int = 10,
+    crop_mode: str = "multiview_5avg",
+    num_crops: int = 4,
+    crop_seed: int = 2026,
+    batch_size: int = 256,
+    num_workers: int = 8,
+    subset_indices: list[int] | None = None,
+    tag: str = "imagenet",
+    img_size: int = 224,
+    num_classes: int = 1000,
+    label_remap: dict[int, int] | None = None,
+    teacher_model: nn.Module | None = None,
+) -> str:
+    """Extract packed mixed-bit class-residual logits or sparse top-k logits for fair ImageNet comparison."""
+    assert codec in ("mixed_bit", "sparse_topk")
+    os.makedirs(work_dir, exist_ok=True)
+    train_root = os.path.join(data_dir, "train")
+    expected_n, expected_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
+    suffix = f"fkd{num_crops}" if crop_mode == "fkd_kcrop" else crop_mode
+    out_path = os.path.join(work_dir, f"{tag}_resnet34_{codec}_{suffix}.pt")
+    if os.path.exists(out_path):
+        sk = torch.load(out_path, map_location="cpu", weights_only=False)
+        if sk.get("num_samples") == expected_n and sk.get("samples_sha1") == expected_sha1:
+            return out_path
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if crop_mode == "center_1view":
+        ds: Dataset = IndexedImageFolder(train_root, transform=_eval_transform(img_size), subset_indices=subset_indices, label_remap=label_remap)
+        eff_bs = batch_size
+    else:
+        ds = MultiViewExtractImageFolder(train_root, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed, size=img_size, subset_indices=subset_indices)
+        n_v = 5 if crop_mode == "multiview_5avg" else num_crops
+        eff_bs = max(16, batch_size // n_v)
+    loader = _make_loader(ds, batch_size=eff_bs, shuffle=False, num_workers=num_workers, pin_memory=(device.type == "cuda"))
+    teacher = (
+        torchvision.models.resnet34(weights=torchvision.models.ResNet34_Weights.IMAGENET1K_V1).to(device).eval()
+        if teacher_model is None else teacher_model.to(device).eval()
+    )
+    N = len(ds)
+    is_3d = (crop_mode == "fkd_kcrop")
+    M = num_crops if is_3d else 1
+    logits_all = torch.empty((N, M, num_classes) if is_3d else (N, num_classes), dtype=torch.float32)
+    labels_all = torch.empty(N, dtype=torch.long)
+
+    for batch in loader:
+        if crop_mode == "center_1view":
+            imgs, y_b, idx, _ = batch
+            labels_all[idx] = y_b.long()
+            lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
+            logits_all[idx] = lg.float().cpu()
+        else:
+            views, y_b, idx = batch
+            if label_remap is not None:
+                y_b = torch.tensor([label_remap[int(v)] for v in y_b], dtype=torch.long)
+            labels_all[idx] = y_b.long()
+            B, V, C, H, W = views.shape
+            lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
+            lg = lg.float().reshape(B, V, -1).cpu()
+            logits_all[idx] = lg if is_3d else lg.mean(dim=1)
+
+    if teacher_model is None:
+        del teacher
+
+    flat_logits = logits_all.reshape(-1, num_classes)
+    flat_labels = labels_all.unsqueeze(1).expand(N, M).reshape(-1) if is_3d else labels_all
+    if codec == "mixed_bit":
+        budget = target_total_bytes if target_total_bytes > 0 else int(flat_logits.shape[0] * 32 + num_classes * (num_classes + 2) + 4096)
+        pack = pack_mixed_bit_residual(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes)
+    else:
+        pack = pack_sparse_topk(flat_logits, top_m=top_m, quant="int8")
+    pack["num_crops"] = M
+    payload_bytes = compute_pack_bytes(pack)
+    _atomic_torch_save({
+        "codec": codec,
+        "pack": pack,
+        "num_samples": expected_n,
+        "samples_sha1": expected_sha1,
+        "crop_mode": crop_mode,
+        "num_crops": M,
+        "crop_seed": crop_seed,
+        "payload_bytes": payload_bytes,
+    }, out_path)
     return out_path
 
 
@@ -1202,8 +1620,8 @@ def train_imagenet_student(
     local_ckpt_dir: str | None = None,
     drive_sync_every: int = 5,
 ) -> dict[str, Any]:
-    """Phase 2: Train ResNet-18 student on ImageNet-1K (or pilot split) with safe atomic resume."""
-    assert method in PRIORITY_SUITE_ORDER, f"Unknown method {method}; expected one of {PRIORITY_SUITE_ORDER}"
+    """Phase 2: Train ResNet-18 student on ImageNet-1K (or pilot split) with true per-minibatch packed decoding."""
+    assert method in ALL_IMAGENET_METHODS, f"Unknown method {method}; expected one of {ALL_IMAGENET_METHODS}"
     assert train_aug in ("auto", "standard", "fkd")
     set_seed(seed)
     backend_cfg = configure_cuda_backend(allow_tf32=allow_tf32, deterministic=False)
@@ -1215,9 +1633,17 @@ def train_imagenet_student(
 
     teacher = None
     packed_bits = None
+    sk_runtime: dict[str, Any] | None = None
+    mixed_rt: dict[str, Any] | None = None
+    sparse_pack: dict[str, Any] | None = None
     r, eta_r, payload_bytes = 0, 1.0, 0
-    if method in ("simhash", "simhash_bussgang"):
-        assert sketch_path is not None and os.path.exists(sketch_path), f"Missing sketch file: {sketch_path}"
+    offline_feature_methods = (
+        "simhash", "simhash_bussgang", "dual_2bit_global",
+        "residual_readout_zkd", "residual_readout_dkd",
+        "residual_unified_zkd", "residual_unified_dkd",
+    )
+    if method in offline_feature_methods or method in ("mixed_bit_logits", "sparse_topk_logits"):
+        assert sketch_path is not None and os.path.exists(sketch_path), f"Missing artifact file: {sketch_path}"
         sk = torch.load(sketch_path, map_location="cpu", weights_only=False)
         exp_n, exp_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=train_subset_indices)
         if sk.get("num_samples") != exp_n or sk.get("samples_sha1") != exp_sha1:
@@ -1225,13 +1651,32 @@ def train_imagenet_student(
                 f"Sketch alignment mismatch! {sketch_path} has (N={sk.get('num_samples')}, sha1={str(sk.get('samples_sha1'))[:8]}) "
                 f"but active dataset has (N={exp_n}, sha1={exp_sha1[:8]})."
             )
-        packed_bits = sk["packed_bits"].to(device)
-        r = int(sk["r"])
-        eta_r = float(sk["eta_r"])
         payload_bytes = int(sk["payload_bytes"])
         crop_mode = str(sk.get("crop_mode", crop_mode))
         num_crops = int(sk.get("num_crops", num_crops))
         crop_seed = int(sk.get("crop_seed", crop_seed))
+        if method in ("simhash", "simhash_bussgang"):
+            packed_bits = sk["packed_bits"].to(device)
+            r = int(sk["r"])
+            eta_r = float(sk["eta_r"])
+        elif method in offline_feature_methods:
+            r = int(sk["r"])
+            eta_r = float(sk["eta_r"])
+            sk_runtime = {
+                "packed_bits": sk["packed_bits"].to(device),
+                "r": r,
+                "sigma": float(sk["sigma"].item()),
+                "lloyd_lut": torch.tensor(LLOYD_2BIT_LEVELS, device=device, dtype=torch.float32),
+                "centroids": dequantize_fingerprints(sk["class_centroids"], device=device) if "class_centroids" in sk else None,
+                "fallback_bits": sk["fallback_bits"].to(device) if "fallback_bits" in sk else None,
+                "fallback_sigma_g": float(sk["fallback_sigma_g"].item()) if "fallback_sigma_g" in sk else 0.0,
+                "W_proj": dequantize_fingerprints(sk["classifier_readout"]["W_proj"], device=device) if "classifier_readout" in sk else None,
+                "mean_logits": sk["classifier_readout"]["mean_logits"].to(device=device, dtype=torch.float32).unsqueeze(0) if "classifier_readout" in sk else None,
+            }
+        elif method == "mixed_bit_logits":
+            mixed_rt = _prepare_mixed_bit_runtime(sk["pack"], device=device)
+        elif method == "sparse_topk_logits":
+            sparse_pack = sk["pack"]
     elif method in ("sp_online", "kd_online"):
         if teacher_model is not None:
             teacher = teacher_model.to(device).eval()
@@ -1243,7 +1688,7 @@ def train_imagenet_student(
             p.requires_grad = False
         payload_bytes = int(sum(p.numel() * p.element_size() for p in teacher.parameters()))
 
-    use_fkd_aug = (train_aug == "fkd") or (train_aug == "auto" and method in ("simhash", "simhash_bussgang") and crop_mode == "fkd_kcrop")
+    use_fkd_aug = (train_aug == "fkd") or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits", "sparse_topk_logits")) and crop_mode == "fkd_kcrop")
     if use_fkd_aug:
         train_ds: Dataset = FKDCropTrainImageFolder(
             train_root, num_crops=num_crops, crop_seed=crop_seed, size=img_size,
@@ -1274,9 +1719,20 @@ def train_imagenet_student(
     student = torchvision.models.resnet18(weights=None, num_classes=num_classes).to(device)
     if device.type == "cuda":
         student = student.to(memory_format=torch.channels_last)
-    bg_proj = BussgangProjector(512, r).to(device) if method == "simhash_bussgang" else None
-    params = list(student.parameters()) + (list(bg_proj.parameters()) if bg_proj is not None else [])
-    opt = torch.optim.SGD(params, lr=lr, momentum=0.9, weight_decay=weight_decay)
+    needs_proj = method in ("simhash_bussgang", "dual_2bit_global", "residual_unified_zkd", "residual_unified_dkd")
+    orth_p = "matrix_exp" if method in ("dual_2bit_global", "residual_unified_zkd", "residual_unified_dkd") else "soft"
+    bg_proj = BussgangProjector(512, r, orth_param=orth_p).to(device) if needs_proj else None
+    if bg_proj is not None and orth_p == "matrix_exp":
+        opt = torch.optim.SGD(
+            [
+                {"params": list(student.parameters()), "lr": lr, "weight_decay": weight_decay},
+                {"params": list(bg_proj.parameters()), "lr": lr, "weight_decay": 0.0},
+            ],
+            momentum=0.9,
+        )
+    else:
+        params = list(student.parameters()) + (list(bg_proj.parameters()) if bg_proj is not None else [])
+        opt = torch.optim.SGD(params, lr=lr, momentum=0.9, weight_decay=weight_decay)
     sched = _proportional_multistep_lr(opt, epochs=epochs)
 
     precision_str = "bf16" if use_bf16 else ("tf32" if allow_tf32 else "fp32_strict")
@@ -1392,6 +1848,8 @@ def train_imagenet_student(
             dl_gen.manual_seed(ep_seed)
             random.seed(ep_seed)
             np.random.seed(ep_seed % (2**32 - 1))
+            if isinstance(train_ds, FKDCropTrainImageFolder):
+                train_ds.set_epoch(ep)
 
             student.train()
             if bg_proj is not None:
@@ -1447,7 +1905,7 @@ def train_imagenet_student(
                     s_norm = center_and_normalize(feat_f, ema_s)
                     l_rel = csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
                     loss = ce + warm * lam_rel * l_rel
-                else:
+                elif method in ("simhash", "simhash_bussgang"):
                     with torch.no_grad():
                         bm = feat_f.mean(0, keepdim=True)
                         if not ema_init:
@@ -1456,12 +1914,50 @@ def train_imagenet_student(
                         else:
                             ema_s.mul_(0.9).add_(bm, alpha=0.1)
                     s_norm = center_and_normalize(feat_f, ema_s)
+                    assert packed_bits is not None
                     t_b = _unpack_batch_signs(packed_bits, idx, r, device, crop_k=crop_k)
                     l_rel = csd_jl_relational_loss(s_norm, t_b, is_1bit=True, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
                     loss = ce + warm * lam_rel * l_rel
                     if bg_proj is not None and lam_bg > 0.0:
                         l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_cos", orth_weight=1.0)
                         loss = loss + warm * lam_bg * l_bg
+                elif method in ("dual_2bit_global", "residual_readout_zkd", "residual_readout_dkd", "residual_unified_zkd", "residual_unified_dkd"):
+                    assert sk_runtime is not None
+                    t_h, t_z = _unpack_batch_2bit_and_readout(sk_runtime, idx, targets, device, crop_k=crop_k)
+                    loss = ce
+                    if method in ("dual_2bit_global", "residual_unified_zkd", "residual_unified_dkd"):
+                        with torch.no_grad():
+                            bm = feat_f.mean(0, keepdim=True)
+                            if not ema_init:
+                                ema_s.copy_(bm)
+                                ema_init = True
+                            else:
+                                ema_s.mul_(0.9).add_(bm, alpha=0.1)
+                        s_norm = center_and_normalize(feat_f, ema_s)
+                        s_bg = (feat_f - ema_s) if method != "dual_2bit_global" else s_norm
+                        w_rel = lam_rel if method == "dual_2bit_global" else (0.5 * lam_rel)
+                        w_bg = lam_bg if method == "dual_2bit_global" else (0.5 * lam_bg)
+                        l_rel = csd_jl_relational_loss(s_norm, t_h, is_1bit=False, tau=tau_rel, kl_weight=1.0, mse_weight=1.0)
+                        loss = loss + warm * w_rel * l_rel
+                        if bg_proj is not None and w_bg > 0.0:
+                            l_bg = bussgang_1bit_loss(bg_proj, s_bg, t_h, mode="orth_cos", orth_weight=0.0)
+                            loss = loss + warm * w_bg * l_bg
+                    if method in ("residual_readout_zkd", "residual_unified_zkd"):
+                        assert t_z is not None
+                        loss = loss + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
+                    elif method in ("residual_readout_dkd", "residual_unified_dkd"):
+                        assert t_z is not None
+                        loss = loss + warm * dkd_loss_fn(logits_f, t_z, targets, T=1.0, alpha=1.0, beta=2.0)
+                elif method == "mixed_bit_logits":
+                    assert mixed_rt is not None
+                    t_z = _unpack_batch_mixed_bit_logits(mixed_rt, idx, targets, device, crop_k=crop_k)
+                    loss = ce + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
+                elif method == "sparse_topk_logits":
+                    assert sparse_pack is not None
+                    t_z = _unpack_batch_sparse_logits(sparse_pack, idx, device, crop_k=crop_k)
+                    loss = ce + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
+                else:
+                    raise ValueError(f"Unsupported method: {method}")
 
                 if not torch.isfinite(loss):
                     raise RuntimeError(f"Non-finite loss detected at epoch {ep}, step {step_idx}: {loss.item()}")
@@ -1616,9 +2112,29 @@ def build_heldout_pilot_split(
     return tr_idx, va_idx, label_remap
 
 
-def _estimated_full_imagenet_sketch_mb(r: int, crop_mode: str, num_crops: int) -> float:
-    k = num_crops if crop_mode == "fkd_kcrop" else 1
-    return 1281167.0 * k * (r / 8.0) / (1024.0 * 1024.0)
+def _estimated_full_imagenet_sketch_mb(
+    r: int,
+    crop_mode: str,
+    num_crops: int,
+    quant_mode: str = "1bit",
+    residual_mode: str = "none",
+    residual_fallback: str = "none",
+    num_classes: int = 1000,
+) -> float:
+    """Exact full-ImageNet (1,281,167 images) tensor-payload estimate in MiB (Eq. D.6-D.7)."""
+    n_img = 1281167
+    m = num_crops if crop_mode == "fkd_kcrop" else 1
+    if quant_mode == "1bit":
+        row_bytes = (r + 7) // 8
+        total_b = n_img * m * row_bytes + 4
+    else:
+        row_bytes = (r + 3) // 4
+        total_b = n_img * m * row_bytes + 8
+        if residual_mode == "class_residual":
+            total_b += num_classes * (2 * r + 6) + 4
+        if residual_fallback != "none":
+            total_b += (n_img * m + 7) // 8 + 4
+    return float(total_b) / (1024.0 * 1024.0)
 
 
 def run_heldout_pilot(
@@ -1959,8 +2475,11 @@ def main() -> None:
     p.add_argument("--work-dir", required=True, help="Writable persistent checkpoint & summary directory (e.g., Drive)")
     p.add_argument("--local-ckpt-dir", default=None, help="Optional fast local SSD dir for per-epoch checkpoints (synced to work-dir periodically)")
     p.add_argument("--drive-sync-every", type=int, default=5, help="Copy local checkpoint to work-dir every N epochs")
-    p.add_argument("--method", default="simhash_bussgang", choices=PRIORITY_SUITE_ORDER)
-    p.add_argument("--suite-methods", nargs="+", default=None, choices=PRIORITY_SUITE_ORDER)
+    p.add_argument("--method", default="simhash_bussgang", choices=ALL_IMAGENET_METHODS)
+    p.add_argument("--suite-methods", nargs="+", default=None, choices=ALL_IMAGENET_METHODS)
+    p.add_argument("--quant-mode", default="1bit", choices=["1bit", "2bit_lloyd"])
+    p.add_argument("--residual-mode", default="none", choices=["none", "class_residual"])
+    p.add_argument("--residual-fallback", default="none", choices=["none", "argmax", "norm"])
     p.add_argument("--crop-mode", default="multiview_5avg", choices=["center_1view", "multiview_5avg", "fkd_kcrop"])
     p.add_argument("--train-aug", default="auto", choices=["auto", "standard", "fkd"])
     p.add_argument("--num-crops", type=int, default=4, help="Number of deterministic crops K for fkd_kcrop mode")

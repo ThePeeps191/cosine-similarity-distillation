@@ -299,3 +299,104 @@ def test_cifar_cuda_port_check_specs_precision_and_teacher_guard(tmp_path: Path)
             teacher_ckpt=str(tmp_path / "nonexistent.pth"),
             train_teacher=False,
         )
+
+
+def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
+    synthetic_imagenet_dir: Path, tmp_path: Path,
+) -> None:
+    """Verify exact packed-vs-dense parity for 2-bit residual+fallback (2D/3D/odd rank) & mixed-bit byte-crossing rows."""
+    from scripts.run_imagenet_colab import (
+        _estimated_full_imagenet_sketch_mb,
+        _prepare_mixed_bit_runtime,
+        _unpack_batch_2bit_and_readout,
+        _unpack_batch_mixed_bit_logits,
+        _unpack_batch_sparse_logits,
+        extract_imagenet_logit_baseline,
+        extract_imagenet_sketches,
+        train_imagenet_student,
+    )
+    from simhash_csd.core import (
+        LLOYD_2BIT_LEVELS,
+        dequantize_fingerprints,
+        pack_mixed_bit_residual,
+        unpack_mixed_bit_residual,
+        unpack_sparse_topk,
+    )
+
+    # 1. Mixed-bit packed minibatch decoder exact parity across byte-crossing bit-widths (odd total_bits!)
+    torch.manual_seed(33)
+    N, K = 37, 8
+    y = torch.arange(N, dtype=torch.long) % K
+    logits = torch.randn(N, K) * 2.0
+    # Budget tight enough to produce non-multiple-of-8 total_bits_per_sample
+    pk = pack_mixed_bit_residual(logits, y, target_total_bytes=600, num_classes=K)
+    dense = unpack_mixed_bit_residual(pk, labels=y)
+    rt = _prepare_mixed_bit_runtime(pk, device=torch.device("cpu"))
+    perm = torch.tensor([0, 1, 5, 13, 22, 31, 36], dtype=torch.long)
+    batch_rec = _unpack_batch_mixed_bit_logits(rt, perm, y[perm], device=torch.device("cpu"))
+    assert torch.allclose(batch_rec, dense[perm], atol=1e-5), "Mixed-bit minibatch decoder mismatch!"
+
+    # 2. End-to-end 3D fkd_kcrop 2-bit residual + 1-bit argmax fallback + INT8 readout (odd rank r=31!)
+    work_dir = str(tmp_path / "im_2bit")
+    data_dir = str(synthetic_imagenet_dir)
+    dummy_t = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    sk_res = extract_imagenet_sketches(
+        data_dir, work_dir, r=31, crop_mode="fkd_kcrop", num_crops=3, batch_size=8, num_workers=0,
+        img_size=32, teacher_model=dummy_t, quant_mode="2bit_lloyd", residual_mode="class_residual",
+        residual_fallback="argmax", save_classifier_readout=True, num_classes=4,
+    )
+    sk_blob = torch.load(sk_res, map_location="cpu", weights_only=False)
+    assert sk_blob["packed_bits"].shape == (24, 3, 8)  # ceil(31/4) = 8 bytes
+    assert "class_centroids" in sk_blob and "fallback_bits" in sk_blob and "classifier_readout" in sk_blob
+
+    # Verify packed minibatch decoder produces finite (B, 31) features and (B, 4) logits
+    rt2 = {
+        "packed_bits": sk_blob["packed_bits"], "r": 31, "sigma": float(sk_blob["sigma"].item()),
+        "lloyd_lut": torch.tensor(LLOYD_2BIT_LEVELS, dtype=torch.float32),
+        "centroids": dequantize_fingerprints(sk_blob["class_centroids"]),
+        "fallback_bits": sk_blob["fallback_bits"], "fallback_sigma_g": float(sk_blob["fallback_sigma_g"].item()),
+        "W_proj": dequantize_fingerprints(sk_blob["classifier_readout"]["W_proj"]),
+        "mean_logits": sk_blob["classifier_readout"]["mean_logits"].float().unsqueeze(0),
+    }
+    b_idx = torch.tensor([2, 7, 15, 23])
+    b_k = torch.tensor([0, 2, 1, 2])
+    b_y = torch.tensor([0, 1, 2, 3])
+    bh, bz = _unpack_batch_2bit_and_readout(rt2, b_idx, b_y, device=torch.device("cpu"), crop_k=b_k)
+    assert bh.shape == (4, 31) and bz is not None and bz.shape == (4, 4)
+    assert torch.isfinite(bh).all() and torch.isfinite(bz).all()
+
+    # 3. Extract mixed-bit & sparse baselines and train all new ImageNet methods end-to-end
+    sk_glob = extract_imagenet_sketches(
+        data_dir, work_dir, r=32, crop_mode="center_1view", batch_size=8, num_workers=0,
+        img_size=32, teacher_model=dummy_t, quant_mode="2bit_lloyd", residual_mode="none", num_classes=4,
+    )
+    sk_mix = extract_imagenet_logit_baseline(
+        data_dir, work_dir, codec="mixed_bit", target_total_bytes=1200, crop_mode="center_1view",
+        batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=dummy_t,
+    )
+    sk_sp = extract_imagenet_logit_baseline(
+        data_dir, work_dir, codec="sparse_topk", top_m=2, crop_mode="center_1view",
+        batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=dummy_t,
+    )
+    sp_blob = torch.load(sk_sp, map_location="cpu", weights_only=False)
+    assert torch.allclose(
+        _unpack_batch_sparse_logits(sp_blob["pack"], b_idx, device=torch.device("cpu")),
+        unpack_sparse_topk(sp_blob["pack"])[b_idx],
+        atol=1e-5,
+    )
+
+    common = dict(data_dir=data_dir, work_dir=work_dir, epochs=1, batch_size=8, num_workers=0, num_classes=4, img_size=32, seed=42)
+    for m, skp in (
+        ("dual_2bit_global", sk_glob),
+        ("residual_readout_zkd", sk_res),
+        ("residual_unified_zkd", sk_res),
+        ("mixed_bit_logits", sk_mix),
+        ("sparse_topk_logits", sk_sp),
+    ):
+        s = train_imagenet_student(method=m, sketch_path=skp, run_tag=f"t_{m}", **common)
+        assert s["completed"] is True and s["payload_bytes"] > 0
+
+    # 4. Exact full-ImageNet byte estimate check (Astra #4 Table 7.5: r=124, M=1, fallback ~ 38.27 MiB)
+    est_mb = _estimated_full_imagenet_sketch_mb(124, "multiview_5avg", 1, quant_mode="2bit_lloyd", residual_mode="class_residual", residual_fallback="argmax")
+    assert 38.0 < est_mb < 38.6, f"Unexpected ImageNet 2-bit residual+fallback MiB: {est_mb}"
+

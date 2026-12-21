@@ -51,6 +51,8 @@ MODULES = [
     "scripts.run_phase2_val_screen",
     "scripts.run_phase2_final_suite",
     "scripts.screen_srd_vkd_2bit",
+    "scripts.verify_icml_theory",
+    "scripts.run_icml_confirmatory",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",
     "scripts.storage_audit",

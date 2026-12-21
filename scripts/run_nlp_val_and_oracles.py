@@ -579,6 +579,9 @@ def main() -> None:
             ("p2_2bit_r64_l10", dict(mode="simhash", r=64, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=1.0, **vkd_kw), seeds5),
             # Matched iso-byte 1-bit r=256 Dual (32 B/sent = 1.53 MB, upgraded orth_cos + matrix_exp + wd=0)
             ("p2_1bit_r256_vkd", dict(mode="simhash", r=256, quant="1bit", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=lam_win, **vkd_kw), seeds5),
+            # Matched iso-byte 4-bit r=64 Dual & Angular INT8 r=32 Dual (exact 32 B/sent = 1.53 MB)
+            ("p2_4bit_r64_vkd", dict(mode="simhash", r=64, quant="4bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=lam_win, **vkd_kw), seeds5),
+            ("p2_int8_ang_r32_vkd", dict(mode="simhash", r=32, quant="int8_angular", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=lam_win, **vkd_kw), seeds5),
             # Ablations on 2-bit r=128: Pointwise-Only & Relational-Only
             ("p2_2bit_r128_pt_only", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=0.0, lam_bg=lam_win, **vkd_kw), seeds5),
             ("p2_2bit_r128_rel_only", dict(mode="simhash", r=128, quant="2bit_lloyd", use_pca_rand_orth=True, lam_rel=1.0, lam_bg=0.0, **vkd_kw), seeds5),
