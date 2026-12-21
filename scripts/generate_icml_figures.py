@@ -304,10 +304,11 @@ def make_fig3_sparse_crossover(theory: dict[str, Any]) -> None:
     _save(fig, "fig3_sparse_crossover.png")
 
 
-def make_fig5_label_reliability(theory: dict[str, Any]) -> None:
-    """Figure 5: Label-reliability failure mode (MSE vs Z-KL contradiction) + 1-bit fallback repair."""
+def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | None = None) -> None:
+    """Figure 5: Label-reliability failure mode, 1-bit fallback repair, and held-out quartile breakdown."""
     _set_icml_style()
-    fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.65))
+    n_panels = 3 if mech is not None else 2
+    fig, axes = plt.subplots(1, n_panels, figsize=(13.2 if n_panels == 3 else 10.8, 3.80))
     fig.subplots_adjust(wspace=0.28)
 
     rows = theory["label_perturbation_fallback"]["r32x4_45k_r124"]
@@ -321,47 +322,80 @@ def make_fig5_label_reliability(theory: dict[str, Any]) -> None:
     z_nrm = [r["fallback_norm_zkl"] * t2 for r in rows]
     z_mkl = [r["fallback_minkl_zkl"] * t2 for r in rows]
 
-    # Left: Projected feature MSE gain vs perturbation %
+    # Panel (a): Projected feature MSE gain vs perturbation %
     ax = axes[0]
-    ax.plot(ps, mse_plain, "-o", color=C_ORANGE, lw=2.0, ms=5.0, label="Plain class-residual MSE gain")
-    ax.plot(ps, mse_arg, "-s", color=C_GREEN, lw=2.0, ms=5.0, label="1-bit argmax fallback MSE gain")
+    ax.plot(ps, mse_plain, "-o", color=C_ORANGE, lw=2.0, ms=4.8, label="Plain residual MSE gain")
+    ax.plot(ps, mse_arg, "-s", color=C_GREEN, lw=2.0, ms=4.8, label="1-bit argmax fallback")
     ax.axhline(1.0, color=C_BLUE, ls="--", lw=1.2, label="Global 2-bit parity (1.0×)")
     ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.1)
     ax.annotate(
         "At 5% label error:\nPlain residual STILL wins\n2.19× on feature MSE...",
-        xy=(5.0, mse_plain[2]), xytext=(20.0, 3.85),
-        fontsize=7.6, color="#222222",
+        xy=(5.0, mse_plain[2]), xytext=(21.0, 3.80),
+        fontsize=7.3, color="#222222",
         arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
-        bbox=dict(boxstyle="round,pad=0.24", fc="#FFF7ED", ec=C_ORANGE),
+        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
     )
     ax.set_xlabel("Conditioning label perturbation (%)")
-    ax.set_ylabel("Projected Feature MSE Gain vs. Global (×)")
-    ax.set_title("(a) Feature MSE Gain Under Label Perturbation (R32×4)")
+    ax.set_ylabel("Projected MSE Gain vs. Global (×)")
+    ax.set_title("(a) Feature MSE Under Noise (R32×4)")
     ax.set_xlim(-2, 103)
     ax.set_ylim(0.7, 6.6)
-    ax.legend(loc="upper right", frameon=True, framealpha=0.92)
+    ax.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=6.9)
 
-    # Right: Standardized Z-KL vs perturbation %
+    # Panel (b): Standardized Z-KL vs perturbation %
     ax = axes[1]
-    ax.plot(ps, z_plain, "-o", color=C_ORANGE, lw=2.1, ms=5.0, label="Plain class-residual (no fallback)")
-    ax.plot(ps, z_glob, "--", color=C_BLUE, lw=1.6, label="Global 2-bit (label-free)")
-    ax.plot(ps, z_arg, "-s", color=C_GREEN, lw=1.9, ms=4.8, label="1-bit argmax fallback (+0.125 B)")
-    ax.plot(ps, z_nrm, ":^", color=C_PURPLE, lw=1.6, ms=4.5, label="1-bit geometric norm fallback (0 logits)")
-    ax.plot(ps, z_mkl, "-d", color="#111111", lw=1.5, ms=4.2, label="1-bit min-KL routing (exact bound)")
+    ax.plot(ps, z_plain, "-o", color=C_ORANGE, lw=2.1, ms=4.8, label="Plain residual (no fallback)")
+    ax.plot(ps, z_glob, "--", color=C_BLUE, lw=1.5, label="Global 2-bit (label-free)")
+    ax.plot(ps, z_arg, "-s", color=C_GREEN, lw=1.8, ms=4.5, label="1-bit argmax (+0.125 B)")
+    ax.plot(ps, z_nrm, ":^", color=C_PURPLE, lw=1.5, ms=4.3, label="1-bit norm (0 logits)")
+    ax.plot(ps, z_mkl, "-d", color="#111111", lw=1.5, ms=4.0, label="1-bit min-KL (exact bound)")
     ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.1)
     ax.annotate(
         "...yet Z-KL doubles (2.1× worse)!\n1-bit fallback cuts Z-KL 7.9–9.8×",
-        xy=(5.0, z_plain[2]), xytext=(34.0, 0.044),
-        fontsize=7.6, fontweight="bold", color=C_ORANGE,
-        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.2),
-        bbox=dict(boxstyle="round,pad=0.25", fc="#FFF7ED", ec=C_ORANGE),
+        xy=(5.0, z_plain[2]), xytext=(26.0, 0.043),
+        fontsize=6.6, fontweight="bold", color=C_ORANGE,
+        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
+        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
     )
     ax.set_xlabel("Conditioning label perturbation (%)")
-    ax.set_ylabel(r"Standardized Logit KL, $T^2\mathrm{KL}$ ($T=2$, lower is better)")
-    ax.set_title("(b) Predictive Z-KL Failure & 1-Bit Repair (R32×4)")
+    ax.set_ylabel(r"Standardized Logit KL, $T^2\mathrm{KL}$ ($T=2$)")
+    ax.set_title("(b) Predictive KL Failure & 1-Bit Repair")
     ax.set_xlim(-2, 103)
     ax.set_ylim(0.0, 0.092)
-    ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.9)
+    ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.6)
+
+    # Panel (c): Held-out unseen validation rows by teacher confidence quartile (R32x4)
+    if mech is not None:
+        ax = axes[2]
+        c_dict = mech["structured_sparse_and_buckets"]["cifar100_r32x4_45k"]["codecs"]
+        qs = np.arange(4)
+        q_labels = ["Q1\n(Lowest)", "Q2", "Q3", "Q4\n(Highest)"]
+        series = [
+            ("resid_2bit_readout_L", "Plain residual L (no fb)", C_ORANGE, "-o"),
+            ("mixed_bit_logit_pca_M", "Mixed-bit logit PCA M", C_PURPLE, "-^"),
+            ("resid_sparse_k14", "Class-resid sparse (k=14)", C_GRAY, "--s"),
+            ("global_2bit_readout", "Global 2-bit readout", C_BLUE, ":D"),
+            ("resid_2bit_fb_minkl", "Resid + 1-bit min-KL fb", "#111111", "-d"),
+        ]
+        for key, lbl, col, sty in series:
+            vals = c_dict[key]["val_zkl_quartiles_Q1_to_Q4"]
+            ax.plot(qs, vals, sty, color=col, lw=1.9, ms=4.8, label=lbl)
+        ax.set_yscale("log")
+        ax.set_xticks(qs)
+        ax.set_xticklabels(q_labels)
+        ax.set_xlabel("Held-out Teacher Confidence Quartile")
+        ax.set_ylabel(r"Held-out $T^2\mathrm{KL}$ (log scale)")
+        ax.set_title("(c) Unseen Val Breakdown (21.8% Teacher Err)")
+        ax.set_ylim(2.2e-3, 1.05)
+        ax.annotate(
+            "4.2× lower than M\n11.6× lower than L",
+            xy=(0.0, c_dict["resid_2bit_fb_minkl"]["val_zkl_quartiles_Q1_to_Q4"][0]),
+            xytext=(0.75, 0.0048),
+            fontsize=7.1, fontweight="bold", color="#111111",
+            arrowprops=dict(arrowstyle="->", color="#111111", lw=1.1),
+            bbox=dict(boxstyle="round,pad=0.22", fc="#F3F4F6", ec="#374151"),
+        )
+        ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
 
     _save(fig, "fig5_label_reliability.png")
 
@@ -369,10 +403,14 @@ def make_fig5_label_reliability(theory: dict[str, Any]) -> None:
 def main() -> None:
     with open("artifacts/summary_theory_verification.json") as f:
         theory = json.load(f)
+    mech = None
+    if os.path.exists("artifacts/summary_icml_mechanistic_cpu.json"):
+        with open("artifacts/summary_icml_mechanistic_cpu.json") as f:
+            mech = json.load(f)
     make_fig1_mechanism(theory)
     make_fig2_architecture()
     make_fig3_sparse_crossover(theory)
-    make_fig5_label_reliability(theory)
+    make_fig5_label_reliability(theory, mech)
 
 
 if __name__ == "__main__":
