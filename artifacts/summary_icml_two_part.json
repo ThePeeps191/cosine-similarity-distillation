@@ -1,0 +1,22 @@
+{
+  "observed": {
+    "glob_r16": 66.48,
+    "post_r16": 66.28,
+    "pre_r16": 68.76
+  },
+  "predicted": {
+    "shared": {
+      "glob_r16": 68.07,
+      "post_r16": 68.24,
+      "pre_r16": 69.52,
+      "resid_sparse_k6": 69.11
+    },
+    "per_pair": {
+      "glob_r16": 68.9,
+      "post_r16": 69.14,
+      "pre_r16": 69.25,
+      "resid_sparse_k6": 68.82
+    }
+  },
+  "TP3": false
+}

@@ -34,6 +34,38 @@
           "transfer_mae_pp": 1.726
         }
       }
+    },
+    "r56_r20": {
+      "seed": 42,
+      "acc": {
+        "bt_r20_glob_r16_ro": 66.48,
+        "bt_r20_post_pca_r16_ro": 66.28,
+        "bt_r20_pre_pca_r16_ro": 68.76
+      },
+      "class_mean_acc": 67.2,
+      "reference_acc": 69.5,
+      "metrics": {
+        "neg_zkl_t2": {
+          "spearman": 0.5,
+          "pearson": 0.9518,
+          "transfer_mae_pp": 1.425
+        },
+        "wc_cos": {
+          "spearman": -0.5,
+          "pearson": 0.3737,
+          "transfer_mae_pp": 1.961
+        },
+        "nt_wc_cos": {
+          "spearman": -0.5,
+          "pearson": 0.3807,
+          "transfer_mae_pp": 1.965
+        },
+        "wc_r2": {
+          "spearman": 0.5,
+          "pearson": 0.4672,
+          "transfer_mae_pp": 1.714
+        }
+      }
     }
   }
 }
