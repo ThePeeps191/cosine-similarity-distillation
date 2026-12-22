@@ -458,6 +458,86 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
         max_sketch_mb=80.0, seed=42, img_size=32, teacher_model=dummy_t, pilot_mode="icml_4phase", r_2bit=16,
     )
     assert locked4["locked_from_pilot"] is True and locked4["pilot_mode"] == "icml_4phase"
-    assert set(locked4["results"].keys()) >= {"ce_std", "codec_glob_ro", "codec_res_ro", "codec_res_fb", "cons_unified", "comp_mixed", "comp_sparse"}
+    assert set(locked4["results"].keys()) >= {
+        "ce_std", "codec_glob_ro", "codec_post_ro", "codec_pre_ro", "codec_pre_fb_minkl",
+        "cons_unified", "comp_mixed", "comp_sparse",
+    }
+    assert locked4["residual_pca_mode"] in ("post_pca", "pre_pca")
+
+
+def test_imagenet_prepca_streaming_mixed_bit_and_incomplete_pilot_no_lock(synthetic_imagenet_dir, tmp_path):
+    """Regression tests for Astra #7 P0s: Pre-PCA + min_kl, streaming mixed-bit parity, and incomplete pilot locking."""
+    import torchvision
+    from simhash_csd.core import compute_pack_bytes, pack_mixed_bit_residual, unpack_mixed_bit_residual
+    from scripts.run_imagenet_colab import (
+        _estimated_full_imagenet_sketch_mb,
+        _pack_mixed_bit_residual_streaming,
+        _prepare_mixed_bit_runtime,
+        _unpack_batch_mixed_bit_logits,
+        extract_imagenet_sketches,
+        run_heldout_pilot,
+        train_imagenet_student,
+    )
+
+    # 1. Exact Pre-PCA ImageNet-1K byte estimates stay under 40 MiB (1-view) and 80 MiB (2-4 crops)
+    est_pre_1v = _estimated_full_imagenet_sketch_mb(
+        124, "multiview_5avg", 1, quant_mode="2bit_lloyd", residual_mode="class_residual",
+        residual_fallback="min_kl", save_classifier_readout=True, residual_pca_mode="pre_pca",
+    )
+    est_pre_4c = _estimated_full_imagenet_sketch_mb(
+        60, "fkd_kcrop", 4, quant_mode="2bit_lloyd", residual_mode="class_residual",
+        residual_fallback="min_kl", save_classifier_readout=True, residual_pca_mode="pre_pca",
+    )
+    assert 39.2 < est_pre_1v < 40.5, f"Unexpected Pre-PCA 1-view MiB: {est_pre_1v}"
+    assert 75.0 < est_pre_4c < 76.5, f"Unexpected Pre-PCA 4-crop r=60 MiB: {est_pre_4c}"
+
+    # 2. Streaming mixed-bit residual encoder parity vs dense core encoder across non-byte-aligned bit widths
+    torch.manual_seed(17)
+    n_rows, k_cls = 257, 16
+    y = torch.arange(n_rows) % k_cls
+    centers = torch.randn(k_cls, k_cls) * 3.0
+    logits_fp16 = (centers[y] + 0.4 * torch.randn(n_rows, k_cls)).half()
+    budget = 2800
+    pk_stream = _pack_mixed_bit_residual_streaming(logits_fp16, y, target_total_bytes=budget, num_classes=k_cls, chunk_n=64)
+    pk_dense = pack_mixed_bit_residual(logits_fp16.float(), y, target_total_bytes=budget, num_classes=k_cls)
+    assert compute_pack_bytes(pk_stream) <= budget
+    rt = _prepare_mixed_bit_runtime(pk_stream, device=torch.device("cpu"))
+    idx_all = torch.arange(n_rows)
+    dec_batch = _unpack_batch_mixed_bit_logits(rt, idx_all, y, device=torch.device("cpu"))
+    dec_full_stream = unpack_mixed_bit_residual(pk_stream, labels=y)
+    dec_full_dense = unpack_mixed_bit_residual(pk_dense, labels=y)
+    assert torch.allclose(dec_batch, dec_full_stream, atol=1e-5)
+    # Streaming vs dense should have nearly identical MSE (within floating-point tie tolerance)
+    mse_s = (logits_fp16.float() - logits_fp16.float().mean(1, keepdim=True) - dec_full_stream).pow(2).mean().item()
+    mse_d = (logits_fp16.float() - logits_fp16.float().mean(1, keepdim=True) - dec_full_dense).pow(2).mean().item()
+    assert abs(mse_s - mse_d) < 0.05
+
+    # 3. Pre-PCA + min_kl end-to-end extraction & unified/readout training on tiny dataset
+    data_dir = str(synthetic_imagenet_dir)
+    work_dir = str(tmp_path / "work")
+    dummy_t = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    sk_pre = extract_imagenet_sketches(
+        data_dir, work_dir, r=12, crop_mode="fkd_kcrop", num_crops=2, batch_size=8, num_workers=0,
+        seed=42, tag="pre_test", img_size=32, teacher_model=dummy_t, quant_mode="2bit_lloyd",
+        residual_mode="class_residual", residual_pca_mode="pre_pca", residual_fallback="min_kl",
+        save_classifier_readout=True, num_classes=4,
+    )
+    res_u = train_imagenet_student(
+        data_dir, work_dir, sketch_path=sk_pre, method="residual_unified_zkd",
+        crop_mode="fkd_kcrop", num_crops=2, epochs=1, batch_size=8, num_workers=0,
+        seed=42, img_size=32, num_classes=4, run_tag="pre_uni_smoke",
+    )
+    assert res_u["completed"] is True and res_u["epochs_completed"] == 1
+
+    # 4. Incomplete 4-phase pilot (max_hours=0.0) MUST NOT write locked_imagenet_config.json!
+    pilot_inc_dir = str(tmp_path / "pilot_inc")
+    out_inc = run_heldout_pilot(
+        data_dir=data_dir, work_dir=pilot_inc_dir, pilot_classes=4, pilot_max_per_class=6,
+        pilot_epochs=2, batch_size=4, num_workers=0, num_crops=2, max_sketch_mb=80.0,
+        seed=42, max_hours=0.0, img_size=32, teacher_model=dummy_t, pilot_mode="icml_4phase", r_2bit=12,
+    )
+    assert out_inc["locked_from_pilot"] is False
+    assert not os.path.exists(os.path.join(pilot_inc_dir, "locked_imagenet_config.json"))
+
 
 

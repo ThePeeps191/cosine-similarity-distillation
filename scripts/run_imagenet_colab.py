@@ -78,6 +78,7 @@ from simhash_csd.core import (
     csd_jl_relational_loss,
     dequantize_fingerprints,
     dkd_loss_fn,
+    logit_standardize,
     make_pca_rand_orth_matrix,
     make_random_matrix,
     pack_mixed_bit_residual,
@@ -492,40 +493,222 @@ def _unpack_batch_2bit_and_readout(
     sigma_r = float(sk_runtime["sigma"])
     q_vals = lut[codes]  # (B, r) in {-1.5104, -0.4528, +0.4528, +1.5104}
     raw = q_vals * sigma_r
+    is_pre_pca = sk_runtime.get("pre_pca_basis") is not None
+    y_dev = labels.to(device=device, dtype=torch.long)
+
+    fb_flag: torch.Tensor | None = None
+    raw_g: torch.Tensor | None = None
+    if sk_runtime.get("fallback_bits") is not None:
+        fb_bytes = sk_runtime["fallback_bits"]
+        f_cpu = flat_idx.to(fb_bytes.device)
+        fb_flag = ((fb_bytes[f_cpu >> 3] >> (7 - (f_cpu & 7))) & 1).bool().to(device, non_blocking=True)
+        raw_g = q_vals * float(sk_runtime["fallback_sigma_g"])
+
+    if is_pre_pca:
+        R_u = sk_runtime["pre_pca_basis"]  # (d, r)
+        m_hat = sk_runtime["centroids"]    # (K, d)
+        h = m_hat[y_dev] + raw @ R_u.T
+        if fb_flag is not None and raw_g is not None:
+            h = torch.where(fb_flag.unsqueeze(1), raw_g @ R_u.T, h)
+        readout_logits: torch.Tensor | None = None
+        if sk_runtime.get("W_proj") is not None:
+            c_lg = sk_runtime["class_logits_res"]
+            readout_logits = sk_runtime["mean_logits"] + c_lg[y_dev] + raw @ sk_runtime["W_proj"].T
+            if fb_flag is not None and raw_g is not None:
+                g_lg = sk_runtime["mean_logits"] + raw_g @ sk_runtime["W_proj"].T
+                readout_logits = torch.where(fb_flag.unsqueeze(1), g_lg, readout_logits)
+        return h, readout_logits
 
     if sk_runtime.get("centroids") is not None:
         m_hat = sk_runtime["centroids"]
-        h = m_hat[labels.to(device=device, dtype=torch.long)] + raw
-        if sk_runtime.get("fallback_bits") is not None:
-            fb_bytes = sk_runtime["fallback_bits"]
-            f_cpu = flat_idx.to(fb_bytes.device)
-            fb_flag = ((fb_bytes[f_cpu >> 3] >> (7 - (f_cpu & 7))) & 1).bool().to(device, non_blocking=True)
-            sigma_g = float(sk_runtime["fallback_sigma_g"])
-            h = torch.where(fb_flag.unsqueeze(1), q_vals * sigma_g, h)
+        h = m_hat[y_dev] + raw
+        if fb_flag is not None and raw_g is not None:
+            h = torch.where(fb_flag.unsqueeze(1), raw_g, h)
     else:
         h = raw
 
-    readout_logits: torch.Tensor | None = None
+    readout_logits = None
     if sk_runtime.get("W_proj") is not None:
         readout_logits = h @ sk_runtime["W_proj"].T + sk_runtime["mean_logits"]
     return h, readout_logits
 
 
+def _pack_mixed_bit_residual_streaming(
+    logits_fp16: torch.Tensor,
+    labels: torch.Tensor,
+    target_total_bytes: int,
+    num_classes: int = 1000,
+    max_bits: int = 5,
+    chunk_n: int = 16384,
+) -> dict[str, Any]:
+    """Memory-safe multipass streaming mixed-bit class-residual logit PCA encoder.
+
+    Never materializes full (N*M, K) FP32 matrices or full unpacked bit arrays in host RAM,
+    keeping peak extra working memory under ~128 MiB even at 4-crop ImageNet-1K scale (5.12M rows).
+    """
+    N_tot, D = logits_fp16.shape
+    y = labels.detach().cpu().long()
+    assert len(y) == N_tot
+
+    # Pass 1: exact FP64 per-class means -> INT8 centroids
+    c_sum = torch.zeros(num_classes, D, dtype=torch.float64)
+    c_cnt = torch.zeros(num_classes, dtype=torch.long)
+    for s0 in range(0, N_tot, chunk_n):
+        s1 = min(N_tot, s0 + chunk_n)
+        xc = logits_fp16[s0:s1].float()
+        xc = xc - xc.mean(dim=1, keepdim=True)
+        yc = y[s0:s1]
+        c_sum.index_add_(0, yc, xc.double())
+        c_cnt.index_add_(0, yc, torch.ones_like(yc))
+    centroids_f = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
+    centroids_pack = quantize_fingerprints(centroids_f, mode="int8")
+    centroids_hat = dequantize_fingerprints(centroids_pack)
+
+    # Pass 2: exact FP64 residual covariance (K x K = 8 MiB for K=1000)
+    cov = torch.zeros(D, D, dtype=torch.float64)
+    for s0 in range(0, N_tot, chunk_n):
+        s1 = min(N_tot, s0 + chunk_n)
+        xc = logits_fp16[s0:s1].float()
+        xc = xc - xc.mean(dim=1, keepdim=True)
+        ec = (xc - centroids_hat[y[s0:s1]]).double()
+        cov += ec.T @ ec
+    cov /= float(max(1, N_tot))
+    evals, evecs = torch.linalg.eigh(cov)
+    order = torch.argsort(evals, descending=True)
+    evals = evals[order].clamp(min=0.0).numpy()
+    V = evecs[:, order].float()  # (D, D)
+
+    d_curve = {0: 1.0}
+    codebooks: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for b in range(1, max_bits + 1):
+        lv, th, dist_b = _gaussian_lloyd_max_codebook(b)
+        d_curve[b] = float(dist_b)
+        codebooks[b] = (lv, th)
+
+    centroid_bytes = compute_pack_bytes(centroids_pack)
+
+    def _cost_bytes(tot_bits: int, active_cols: int) -> int:
+        v_bytes = active_cols * (D + 2)
+        meta_bytes = active_cols * 3
+        stream_bytes = (N_tot * tot_bits + 7) // 8
+        return centroid_bytes + v_bytes + meta_bytes + stream_bytes
+
+    bits = np.zeros(D, dtype=np.int32)
+    tot_bits = 0
+    active_cols = 0
+    while True:
+        best_j = -1
+        best_gain_per_byte = 0.0
+        cur_bytes = _cost_bytes(tot_bits, active_cols)
+        for j in range(D):
+            bj = int(bits[j])
+            if bj >= max_bits or evals[j] <= 1e-12:
+                continue
+            new_tot = tot_bits + 1
+            new_act = active_cols + (1 if bj == 0 else 0)
+            new_bytes = _cost_bytes(new_tot, new_act)
+            if new_bytes > target_total_bytes:
+                continue
+            delta_b = max(new_bytes - cur_bytes, 1)
+            gain = float(evals[j]) * (d_curve[bj] - d_curve[bj + 1])
+            score = gain / float(delta_b)
+            if score > best_gain_per_byte:
+                best_gain_per_byte = score
+                best_j = j
+        if best_j < 0:
+            break
+        if bits[best_j] == 0:
+            active_cols += 1
+        bits[best_j] += 1
+        tot_bits += 1
+
+    active_idx = np.where(bits > 0)[0]
+    active_bits = bits[active_idx]
+    V_act = V[:, active_idx]  # (D, d_act)
+    V_pack = quantize_fingerprints(V_act.T, mode="int8")
+    V_hat = dequantize_fingerprints(V_pack).T  # (D, d_act)
+    d_act = len(active_idx)
+    total_bits_per_sample = int(active_bits.sum())
+
+    # Pass 3: exact FP64 per-component RMS sigmas
+    sq_c = torch.zeros(d_act, dtype=torch.float64)
+    if d_act > 0:
+        for s0 in range(0, N_tot, chunk_n):
+            s1 = min(N_tot, s0 + chunk_n)
+            xc = logits_fp16[s0:s1].float()
+            xc = xc - xc.mean(dim=1, keepdim=True)
+            ec = xc - centroids_hat[y[s0:s1]]
+            cc = (ec @ V_hat).double()
+            sq_c += cc.pow(2).sum(dim=0)
+    sigmas = (sq_c / float(max(1, N_tot))).sqrt().clamp(min=1e-8).float()
+
+    # Pass 4: streaming chunked bit-packing directly into final packed uint8 stream!
+    n_stream_bytes = (N_tot * total_bits_per_sample + 7) // 8 if total_bits_per_sample > 0 else 0
+    stream_np = np.zeros(n_stream_bytes, dtype=np.uint8)
+    if total_bits_per_sample > 0:
+        sig_np = sigmas.numpy()
+        # Use chunk size divisible by 8 so every chunk aligns on exact byte boundaries!
+        pack_chunk = max(8, (chunk_n // 8) * 8)
+        for s0 in range(0, N_tot, pack_chunk):
+            s1 = min(N_tot, s0 + pack_chunk)
+            bs = s1 - s0
+            xc = logits_fp16[s0:s1].float()
+            xc = xc - xc.mean(dim=1, keepdim=True)
+            ec = xc - centroids_hat[y[s0:s1]]
+            c_np = (ec @ V_hat).numpy()  # (bs, d_act)
+            row_bits = np.empty((bs, total_bits_per_sample), dtype=np.uint8)
+            pos = 0
+            for j in range(d_act):
+                bj = int(active_bits[j])
+                _, th = codebooks[bj]
+                z = c_np[:, j] / sig_np[j]
+                q = np.searchsorted(th, z, side="right").astype(np.int32)
+                for shift in range(bj - 1, -1, -1):
+                    row_bits[:, pos] = (q >> shift) & 1
+                    pos += 1
+            packed_c = np.packbits(row_bits.reshape(-1))
+            b_start = (s0 * total_bits_per_sample) >> 3
+            stream_np[b_start : b_start + len(packed_c)] = packed_c
+
+    return {
+        "mode": "mixed_bit_residual",
+        "use_class_residual": True,
+        "center_rows": True,
+        "centroids": centroids_pack,
+        "V_T": V_pack,
+        "bits": torch.from_numpy(active_bits.astype(np.uint8)),
+        "sigmas": sigmas.half(),
+        "stream": torch.from_numpy(stream_np),
+        "total_bits_per_sample": total_bits_per_sample,
+        "shape": (N_tot, D),
+    }
+
+
 def _prepare_mixed_bit_runtime(pack: dict[str, Any], device: torch.device) -> dict[str, Any]:
-    """Precompute small shared tables (centroids, V_hat, Lloyd LUTs) for O(B*K) packed decoding."""
+    """Precompute small shared tables & bit-group index tensors ONCE for O(B*K) packed decoding."""
     active_bits = pack["bits"].cpu().numpy().astype(np.int32)
     luts = [torch.from_numpy(_gaussian_lloyd_max_codebook(int(b))[0]).to(device) for b in active_bits]
     offsets = np.cumsum([0] + [int(b) for b in active_bits[:-1]]).tolist() if len(active_bits) > 0 else []
     centroids = dequantize_fingerprints(pack["centroids"], device=device)
     v_hat = dequantize_fingerprints(pack["V_T"], device=device).T if len(active_bits) > 0 else None
     sigmas = pack["sigmas"].to(device=device, dtype=torch.float32)
+    b_arr = [int(b) for b in active_bits]
+    grp_specs = []
+    for b_int in sorted(set(b_arr)):
+        cols = [j for j, bj in enumerate(b_arr) if bj == b_int]
+        pos_list = [offsets[j] for j in cols]
+        bit_pos = torch.tensor([[p + s for s in range(b_int)] for p in pos_list], device=device, dtype=torch.long)
+        weights = (1 << torch.arange(b_int - 1, -1, -1, device=device, dtype=torch.long)).view(1, 1, b_int)
+        col_t = torch.tensor(cols, device=device, dtype=torch.long)
+        grp_specs.append((bit_pos, weights, luts[cols[0]], col_t, sigmas[col_t].unsqueeze(0)))
     return {
-        "stream": pack["stream"].contiguous(),  # kept packed uint8 on host (tiny)
+        "stream": pack["stream"].contiguous(),
         "total_bits": int(pack["total_bits_per_sample"]),
-        "active_bits": [int(b) for b in active_bits],
+        "active_bits": b_arr,
         "bit_offsets": offsets,
         "luts": luts,
         "sigmas": sigmas,
+        "grp_specs": grp_specs,
         "V_hat": v_hat,
         "centroids": centroids,
         "use_class_residual": bool(pack["use_class_residual"]),
@@ -576,18 +759,9 @@ def _unpack_batch_mixed_bit_logits(
     row_bits_t = torch.from_numpy(row_bits_np).to(device=device, dtype=torch.long)
     d_act = len(rt["active_bits"])
     coeffs = torch.empty((B, d_act), device=device, dtype=torch.float32)
-    # Group by bit-width (only 1..6 distinct groups!) for fast vectorized bit assembly
-    b_arr = rt["active_bits"]
-    p_arr = rt["bit_offsets"]
-    for b_int in sorted(set(b_arr)):
-        cols = [j for j, bj in enumerate(b_arr) if bj == b_int]
-        pos_list = [p_arr[j] for j in cols]
-        bit_pos = torch.tensor([[p + s for s in range(b_int)] for p in pos_list], device=device, dtype=torch.long)
-        weights = (1 << torch.arange(b_int - 1, -1, -1, device=device, dtype=torch.long))
-        codes_grp = (row_bits_t[:, bit_pos] * weights.view(1, 1, b_int)).sum(dim=-1)  # (B, n_cols)
-        lut = rt["luts"][cols[0]]
-        col_t = torch.tensor(cols, device=device, dtype=torch.long)
-        coeffs[:, col_t] = lut[codes_grp] * rt["sigmas"][col_t].unsqueeze(0)
+    for bit_pos, weights, lut, col_t, sig_c in rt["grp_specs"]:
+        codes_grp = (row_bits_t[:, bit_pos] * weights).sum(dim=-1)
+        coeffs[:, col_t] = lut[codes_grp] * sig_c
     return base + coeffs @ rt["V_hat"].T
 
 
@@ -653,6 +827,7 @@ def _sketch_filename(
     tag: str = "imagenet",
     quant_mode: str = "1bit",
     residual_mode: str = "none",
+    residual_pca_mode: str = "post_pca",
     residual_fallback: str = "none",
     save_classifier_readout: bool = False,
     crop_seed: int = 2026,
@@ -662,7 +837,7 @@ def _sketch_filename(
     if quant_mode == "1bit" and residual_mode == "none" and not save_classifier_readout:
         return os.path.join(work_dir, f"{tag}_resnet34_simhash_r{r}_{suffix}{cs_s}_1bit.pt")
     fb_s = f"_fb{residual_fallback}" if residual_fallback != "none" else ""
-    res_s = "_res" if residual_mode == "class_residual" else "_glob"
+    res_s = (f"_res_{residual_pca_mode}" if residual_pca_mode == "pre_pca" else "_res") if residual_mode == "class_residual" else "_glob"
     ro_s = "_ro" if save_classifier_readout else ""
     return os.path.join(work_dir, f"{tag}_resnet34_{quant_mode}{res_s}{ro_s}{fb_s}_r{r}_{suffix}{cs_s}.pt")
 
@@ -1287,23 +1462,25 @@ def extract_imagenet_sketches(
     teacher_model: nn.Module | None = None,
     quant_mode: str = "1bit",
     residual_mode: str = "none",
+    residual_pca_mode: str = "post_pca",
     residual_fallback: str = "none",
     save_classifier_readout: bool = False,
     num_classes: int = 1000,
     label_remap: dict[int, int] | None = None,
 ) -> str:
-    """Phase 1: Single-pass ResNet-34 extraction -> packed 1-bit or 2-bit (global or class-residual + INT8 readout + 1-bit fallback)."""
+    """Phase 1: Single-pass ResNet-34 extraction -> packed 1-bit or 2-bit (Post-PCA / Pre-PCA + INT8 readout + 1-bit fallback)."""
     assert crop_mode in ("center_1view", "multiview_5avg", "fkd_kcrop")
     assert quant_mode in ("1bit", "2bit_lloyd")
     assert residual_mode in ("none", "class_residual")
-    assert residual_fallback in ("none", "argmax", "norm")
+    assert residual_pca_mode in ("post_pca", "pre_pca")
+    assert residual_fallback in ("none", "argmax", "norm", "min_kl")
     os.makedirs(work_dir, exist_ok=True)
     train_root = os.path.join(data_dir, "train")
     expected_n, expected_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
     out_path = _sketch_filename(
         work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, tag=tag,
-        quant_mode=quant_mode, residual_mode=residual_mode, residual_fallback=residual_fallback,
-        save_classifier_readout=save_classifier_readout, crop_seed=crop_seed,
+        quant_mode=quant_mode, residual_mode=residual_mode, residual_pca_mode=residual_pca_mode,
+        residual_fallback=residual_fallback, save_classifier_readout=save_classifier_readout, crop_seed=crop_seed,
     )
 
     if os.path.exists(out_path):
@@ -1313,9 +1490,12 @@ def extract_imagenet_sketches(
             and sk.get("samples_sha1") == expected_sha1
             and sk.get("quant_mode", "1bit") == quant_mode
             and sk.get("residual_mode", "none") == residual_mode
+            and sk.get("residual_pca_mode", "post_pca") == residual_pca_mode
             and sk.get("residual_fallback", "none") == residual_fallback
             and bool("classifier_readout" in sk) == bool(save_classifier_readout)
             and int(sk.get("crop_seed", crop_seed)) == int(crop_seed)
+            and int(sk.get("seed", seed)) == int(seed)
+            and int(sk.get("img_size", img_size)) == int(img_size)
         ):
             print(f"[SKIP] Verified sketch table already exists: {out_path} (N={expected_n:,}, sha1={expected_sha1[:8]})", flush=True)
             return out_path
@@ -1349,14 +1529,23 @@ def extract_imagenet_sketches(
     else:
         teacher = teacher_model.to(device).eval()
 
-    W_T = teacher.fc.weight.detach().cpu().float()
-    b_T = teacher.fc.bias.detach().cpu().float() if teacher.fc.bias is not None else torch.zeros(W_T.shape[0])
-    K_cls = int(W_T.shape[0]) if num_classes <= 0 else int(num_classes)
+    W_T_raw = teacher.fc.weight.detach().cpu().float()
+    b_T_raw = teacher.fc.bias.detach().cpu().float() if teacher.fc.bias is not None else torch.zeros(W_T_raw.shape[0])
+    # Align teacher classifier rows cleanly if pilot uses a reduced class subset (label_remap)
+    cls_slice_idx: torch.Tensor | None = None
+    if label_remap is not None and len(label_remap) < W_T_raw.shape[0]:
+        inv_map = {new_c: old_c for old_c, new_c in label_remap.items()}
+        cls_slice_idx = torch.tensor([inv_map[c] for c in range(len(label_remap))], dtype=torch.long)
+        W_T = W_T_raw[cls_slice_idx].contiguous()
+        b_T = b_T_raw[cls_slice_idx].contiguous()
+    else:
+        W_T = W_T_raw
+        b_T = b_T_raw
+    K_cls = int(W_T.shape[0])
     N = len(ds)
     C_T = int(W_T.shape[1])
     labels_all = torch.empty(N, dtype=torch.long)
-    need_logits = save_classifier_readout or (residual_fallback == "argmax")
-    # Track mean logits & per-crop argmax without keeping huge FP32 N x M x K logit tables in RAM!
+    need_logits = save_classifier_readout or (residual_fallback in ("argmax", "min_kl"))
     mean_logits_sum = torch.zeros(K_cls, dtype=torch.float64)
     mean_logits_cnt = 0
     argmax_all = torch.empty((N, num_crops) if crop_mode == "fkd_kcrop" else (N,), dtype=torch.int16) if need_logits else None
@@ -1373,6 +1562,8 @@ def extract_imagenet_sketches(
             feats[idx] = f.reshape(B, K_v, C_T).half().cpu()
             if need_logits and argmax_all is not None:
                 lg_cpu = lg.float().cpu()
+                if cls_slice_idx is not None:
+                    lg_cpu = lg_cpu[:, cls_slice_idx]
                 mean_logits_sum += lg_cpu.double().sum(dim=0)
                 mean_logits_cnt += lg_cpu.shape[0]
                 argmax_all[idx] = lg_cpu.argmax(dim=1).reshape(B, K_v).to(torch.int16)
@@ -1390,6 +1581,8 @@ def extract_imagenet_sketches(
             feats[idx] = f.reshape(B, V, C_T).mean(dim=1).half().cpu()
             if need_logits and argmax_all is not None:
                 lg_avg = lg.float().reshape(B, V, -1).mean(dim=1).cpu()
+                if cls_slice_idx is not None:
+                    lg_avg = lg_avg[:, cls_slice_idx]
                 mean_logits_sum += lg_avg.double().sum(dim=0)
                 mean_logits_cnt += lg_avg.shape[0]
                 argmax_all[idx] = lg_avg.argmax(dim=1).to(torch.int16)
@@ -1404,6 +1597,8 @@ def extract_imagenet_sketches(
             feats[idx] = f.half().cpu()
             if need_logits and argmax_all is not None:
                 lg_cpu = lg.float().cpu()
+                if cls_slice_idx is not None:
+                    lg_cpu = lg_cpu[:, cls_slice_idx]
                 mean_logits_sum += lg_cpu.double().sum(dim=0)
                 mean_logits_cnt += lg_cpu.shape[0]
                 argmax_all[idx] = lg_cpu.argmax(dim=1).to(torch.int16)
@@ -1434,7 +1629,46 @@ def extract_imagenet_sketches(
         sq_sum += float(dc.pow(2).sum().item())
     rms_val = max(math.sqrt(sq_sum / float(max(1, total_rows))), 1e-8)
 
-    if use_pca_rand_orth and r < C_T:
+    is_pre_pca = (residual_mode == "class_residual" and residual_pca_mode == "pre_pca" and quant_mode != "1bit")
+    m_hat_full: torch.Tensor | None = None
+    extra_artifacts: dict[str, Any] = {}
+
+    if is_pre_pca:
+        # Pre-PCA full-d INT8 class centroids -> residual-subspace FP64 covariance PCA+RandOrth
+        c_sum_full = torch.zeros(K_cls, C_T, dtype=torch.float64)
+        c_cnt_full = torch.zeros(K_cls, dtype=torch.long)
+        for s0 in range(0, N, chunk_n):
+            s1 = min(N, s0 + chunk_n)
+            dc = feats[s0:s1].reshape(-1, C_T).float() - mean
+            uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
+            yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+            c_sum_full.index_add_(0, yc, uc.double())
+            c_cnt_full.index_add_(0, yc, torch.ones_like(yc))
+        m_full = (c_sum_full / c_cnt_full.clamp(min=1).unsqueeze(1).double()).float()
+        centroids_full_pack = quantize_fingerprints(m_full, mode="int8")
+        m_hat_full = dequantize_fingerprints(centroids_full_pack)
+        extra_artifacts["class_centroids"] = centroids_full_pack
+        if use_pca_rand_orth and r < C_T:
+            cov = torch.zeros(C_T, C_T, dtype=torch.float64)
+            for s0 in range(0, N, chunk_n):
+                s1 = min(N, s0 + chunk_n)
+                dc = feats[s0:s1].reshape(-1, C_T).float() - mean
+                uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
+                yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                u_res = (uc - m_hat_full[yc]).double()
+                cov += u_res.T @ u_res
+            cov /= float(max(1, total_rows))
+            evals, evecs = torch.linalg.eigh(cov)
+            evals_pos = evals.clamp(min=0.0)
+            eta_r = float((evals_pos[-r:].sum() / evals_pos.sum().clamp(min=1e-12)).item())
+            p_pca = evecs[:, -r:].float()
+            q_rand = make_random_matrix(r, r, seed=seed, orthogonal=True, device="cpu")
+            R = F.normalize(p_pca @ q_rand, p=2, dim=0)
+        else:
+            R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
+            eta_r = 1.0 if r >= C_T else min(1.0, float(r) / float(C_T))
+        extra_artifacts["pre_pca_basis"] = R.half().contiguous()
+    elif use_pca_rand_orth and r < C_T:
         cov = torch.zeros(C_T, C_T, dtype=torch.float64)
         for s0 in range(0, N, chunk_n):
             dc = feats[s0 : s0 + chunk_n].reshape(-1, C_T).float() - mean
@@ -1452,7 +1686,7 @@ def extract_imagenet_sketches(
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         eta_r = 1.0 if r >= C_T else min(1.0, float(r) / float(C_T))
 
-    extra_artifacts: dict[str, Any] = {}
+    R_pinv_T = R if r <= C_T else torch.linalg.pinv(R).T
     if quant_mode == "1bit":
         row_b = (r + 7) // 8
         packed = torch.empty((N, M, row_b) if is_3d else (N, row_b), dtype=torch.uint8)
@@ -1467,26 +1701,47 @@ def extract_imagenet_sketches(
         # Streaming chunked 2-bit Lloyd-Max (ZERO full N x M x r FP32 temporary in host RAM!)
         row_b = (r + 3) // 4
         packed = torch.empty((N, M, row_b) if is_3d else (N, row_b), dtype=torch.uint8)
+        mean_lg_f = (mean_logits_sum / float(max(1, mean_logits_cnt))).float().half() if need_logits else torch.zeros(K_cls, dtype=torch.float16)
+        W_proj_hat: torch.Tensor | None = None
+        cls_logits_hat: torch.Tensor | None = None
+        if save_classifier_readout or residual_fallback == "min_kl":
+            W_proj_pk = quantize_fingerprints((rms_val * (W_T @ R_pinv_T)).float(), mode="int8")
+            W_proj_hat = dequantize_fingerprints(W_proj_pk)
+            if save_classifier_readout:
+                ro_dict: dict[str, Any] = {"W_proj": W_proj_pk, "mean_logits": mean_lg_f}
+                if is_pre_pca:
+                    assert m_hat_full is not None
+                    cl_pk = quantize_fingerprints((rms_val * (m_hat_full @ W_T.T)).float(), mode="int8")
+                    cls_logits_hat = dequantize_fingerprints(cl_pk)
+                    ro_dict["class_logits_res"] = cl_pk
+                extra_artifacts["classifier_readout"] = ro_dict
+            elif is_pre_pca:
+                assert m_hat_full is not None
+                cl_pk = quantize_fingerprints((rms_val * (m_hat_full @ W_T.T)).float(), mode="int8")
+                cls_logits_hat = dequantize_fingerprints(cl_pk)
 
         if residual_mode == "class_residual":
-            # Streaming class centroids in projected space
-            c_sum = torch.zeros(K_cls, r, dtype=torch.float64)
-            c_cnt = torch.zeros(K_cls, dtype=torch.long)
-            for s0 in range(0, N, chunk_n):
-                s1 = min(N, s0 + chunk_n)
-                dc = feats[s0:s1].reshape(-1, C_T).float() - mean
-                uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
-                phi_c = uc @ R
-                yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
-                c_sum.index_add_(0, yc, phi_c.double())
-                c_cnt.index_add_(0, yc, torch.ones_like(yc))
-            m_c = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
-            centroids_pack = quantize_fingerprints(m_c, mode="int8")
-            m_hat = dequantize_fingerprints(centroids_pack)
-            extra_artifacts["class_centroids"] = centroids_pack
+            if not is_pre_pca:
+                c_sum = torch.zeros(K_cls, r, dtype=torch.float64)
+                c_cnt = torch.zeros(K_cls, dtype=torch.long)
+                for s0 in range(0, N, chunk_n):
+                    s1 = min(N, s0 + chunk_n)
+                    dc = feats[s0:s1].reshape(-1, C_T).float() - mean
+                    uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
+                    phi_c = uc @ R
+                    yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                    c_sum.index_add_(0, yc, phi_c.double())
+                    c_cnt.index_add_(0, yc, torch.ones_like(yc))
+                m_c = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
+                centroids_pack = quantize_fingerprints(m_c, mode="int8")
+                m_hat = dequantize_fingerprints(centroids_pack)
+                extra_artifacts["class_centroids"] = centroids_pack
+            else:
+                assert m_hat_full is not None
+                m_hat = m_hat_full @ R
 
-            # Streaming fallback mask & exact sigma_r / sigma_g calibration
-            fb_mask_all = torch.zeros(total_rows, dtype=torch.bool) if residual_fallback in ("argmax", "norm") else None
+            # Pass A: compute fixed global/residual scales and routing mask
+            fb_mask_all = torch.zeros(total_rows, dtype=torch.bool) if residual_fallback in ("argmax", "norm", "min_kl") else None
             res_sq_sum, res_cnt = 0.0, 0
             fb_sq_sum, fb_cnt = 0.0, 0
             glob_sq_sum = 0.0
@@ -1496,13 +1751,15 @@ def extract_imagenet_sketches(
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
                 phi_c = uc @ R
                 yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
-                e_c = phi_c - m_hat[yc]
+                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else (phi_c - m_hat[yc])
                 glob_sq_sum += float(phi_c.pow(2).sum().item())
-                if fb_mask_all is not None:
+                if residual_fallback in ("argmax", "norm") and fb_mask_all is not None:
                     if residual_fallback == "argmax":
                         assert argmax_all is not None
-                        am_c = argmax_all[s0:s1].reshape(-1).long()
-                        fb_c = yc != am_c
+                        fb_c = yc != argmax_all[s0:s1].reshape(-1).long()
+                    elif is_pre_pca:
+                        assert m_hat_full is not None
+                        fb_c = (uc - m_hat_full[yc]).pow(2).sum(dim=1) > uc.pow(2).sum(dim=1)
                     else:
                         fb_c = e_c.pow(2).sum(dim=1) > phi_c.pow(2).sum(dim=1)
                     fb_mask_all[s0 * M : s1 * M] = fb_c
@@ -1516,36 +1773,58 @@ def extract_imagenet_sketches(
                     res_sq_sum += float(e_c.pow(2).sum().item())
                     res_cnt += len(e_c)
 
-            if res_cnt > 0:
-                sigma_r = max(math.sqrt(res_sq_sum / float(res_cnt * r)), 1e-8)
-            else:
-                sigma_r = max(math.sqrt(glob_sq_sum / float(max(1, total_rows * r))), 1e-8)
+            sigma_r = max(math.sqrt(res_sq_sum / float(max(1, res_cnt * r))), 1e-8)
             sigma_g = (
                 max(math.sqrt(fb_sq_sum / float(fb_cnt * r)), 1e-8)
-                if fb_cnt >= 64
+                if (residual_fallback in ("argmax", "norm") and fb_cnt >= 64)
                 else max(math.sqrt(glob_sq_sum / float(max(1, total_rows * r))), 1e-8)
             )
-            if fb_mask_all is not None:
-                extra_artifacts["fallback_bits"] = torch.from_numpy(np.packbits(fb_mask_all.numpy().astype(np.uint8)))
-                extra_artifacts["fallback_sigma_g"] = torch.tensor([sigma_g], dtype=torch.float32)
-                extra_artifacts["fallback_rate"] = round(float(fb_mask_all.float().mean().item()), 4)
+            lut_cpu = torch.tensor(LLOYD_2BIT_LEVELS, dtype=torch.float32)
+            ml_1 = mean_lg_f.float().unsqueeze(0)
 
-            # Streaming fixed-scale packing (exact two-pack merge when fallback enabled!)
+            # Pass B: streaming fixed-scale packing (and exact chunked min_kl selection with 0 dominance violations!)
             for s0 in range(0, N, chunk_n):
                 s1 = min(N, s0 + chunk_n)
-                dc = feats[s0:s1].reshape(-1, C_T).float() - mean
+                f_flat = feats[s0:s1].reshape(-1, C_T).float()
+                dc = f_flat - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
                 phi_c = uc @ R
                 yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
-                e_c = phi_c - m_hat[yc]
+                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else (phi_c - m_hat[yc])
                 pk_r = _pack_2bit_lloyd_nd(e_c, sigma_r)
                 if fb_mask_all is not None:
-                    fb_c = fb_mask_all[s0 * M : s1 * M]
                     pk_g = _pack_2bit_lloyd_nd(phi_c, sigma_g)
+                    if residual_fallback == "min_kl":
+                        assert W_proj_hat is not None
+                        # Exact fixed-scale dequantization for both candidates -> pointwise optimal min-KL bit!
+                        codes_r = ((pk_r.unsqueeze(-1) >> _TWO_BIT_SHIFTS) & 3).reshape(len(e_c), -1)[:, :r].long()
+                        codes_g = ((pk_g.unsqueeze(-1) >> _TWO_BIT_SHIFTS) & 3).reshape(len(e_c), -1)[:, :r].long()
+                        vr = lut_cpu[codes_r] * sigma_r
+                        vg = lut_cpu[codes_g] * sigma_g
+                        if is_pre_pca:
+                            assert cls_logits_hat is not None
+                            lr_c = ml_1 + cls_logits_hat[yc] + vr @ W_proj_hat.T
+                            lg_c = ml_1 + vg @ W_proj_hat.T
+                        else:
+                            lr_c = (m_hat[yc] + vr) @ W_proj_hat.T + ml_1
+                            lg_c = vg @ W_proj_hat.T + ml_1
+                        true_lg = f_flat @ W_T.T + b_T.unsqueeze(0)
+                        pt_c = F.softmax(logit_standardize(true_lg) / 2.0, dim=1)
+                        kl_r_c = (pt_c * (pt_c.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(lr_c) / 2.0, dim=1))).sum(dim=1)
+                        kl_g_c = (pt_c * (pt_c.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(lg_c) / 2.0, dim=1))).sum(dim=1)
+                        fb_c = kl_g_c < kl_r_c
+                        fb_mask_all[s0 * M : s1 * M] = fb_c
+                    else:
+                        fb_c = fb_mask_all[s0 * M : s1 * M]
                     pk_c = torch.where(fb_c.unsqueeze(1), pk_g, pk_r)
                 else:
                     pk_c = pk_r
                 packed[s0:s1] = pk_c.reshape(s1 - s0, M, row_b) if is_3d else pk_c
+
+            if fb_mask_all is not None:
+                extra_artifacts["fallback_bits"] = torch.from_numpy(np.packbits(fb_mask_all.numpy().astype(np.uint8)))
+                extra_artifacts["fallback_sigma_g"] = torch.tensor([sigma_g], dtype=torch.float32)
+                extra_artifacts["fallback_rate"] = round(float(fb_mask_all.float().mean().item()), 4)
             extra_artifacts["sigma"] = torch.tensor([sigma_r], dtype=torch.float32)
         else:
             glob_sq_sum = 0.0
@@ -1563,25 +1842,19 @@ def extract_imagenet_sketches(
                 packed[s0:s1] = pk_c.reshape(s1 - s0, M, row_b) if is_3d else pk_c
             extra_artifacts["sigma"] = torch.tensor([sigma_g], dtype=torch.float32)
 
-        if save_classifier_readout:
-            W_proj = (rms_val * (W_T @ R)).float()  # (K_cls, r)
-            mean_lg = (mean_logits_sum / float(max(1, mean_logits_cnt))).float().half()
-            extra_artifacts["classifier_readout"] = {
-                "W_proj": quantize_fingerprints(W_proj, mode="int8"),
-                "mean_logits": mean_lg,
-            }
-
         payload_bytes = int(packed.numel() * packed.element_size()) + 4 + compute_pack_bytes(extra_artifacts)
 
     blob = {
         "packed_bits": packed,
         "quant_mode": quant_mode,
         "residual_mode": residual_mode,
+        "residual_pca_mode": residual_pca_mode,
         "residual_fallback": residual_fallback,
         "feat_norm_mode": "center_std" if use_center_std else "center_l2",
         "shape": (N, num_crops, r) if is_3d else (N, r),
         "num_samples": expected_n,
         "samples_sha1": expected_sha1,
+        "img_size": img_size,
         "r": r,
         "crop_mode": crop_mode,
         "num_crops": num_crops if is_3d else 1,
@@ -1719,7 +1992,7 @@ def extract_imagenet_logit_baseline(
         flat_logits = logits_fp16.reshape(-1, num_classes)
         flat_labels = labels_all.unsqueeze(1).expand(N, M).reshape(-1) if is_3d else labels_all
         budget = target_total_bytes if target_total_bytes > 0 else int(flat_logits.shape[0] * 32 + num_classes * (num_classes + 2) + 4096)
-        pack = pack_mixed_bit_residual(flat_logits.float(), flat_labels, target_total_bytes=budget, num_classes=num_classes)
+        pack = _pack_mixed_bit_residual_streaming(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes)
         pack["num_crops"] = M
 
     if teacher_model is None:
@@ -1751,6 +2024,7 @@ def _resolve_or_extract_artifact(
     crop_seed: int = 2026,
     quant_mode: str = "1bit",
     residual_mode: str = "none",
+    residual_pca_mode: str = "post_pca",
     residual_fallback: str = "none",
     top_m: int = 9,
     target_total_bytes: int = 0,
@@ -1789,8 +2063,9 @@ def _resolve_or_extract_artifact(
             data_dir, work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed,
             batch_size=batch_size, num_workers=num_workers, seed=seed, subset_indices=subset_indices,
             tag=tag, img_size=img_size, teacher_model=teacher_model,
-            quant_mode="2bit_lloyd", residual_mode=eff_res, residual_fallback=residual_fallback,
-            save_classifier_readout=True, num_classes=num_classes, label_remap=label_remap,
+            quant_mode="2bit_lloyd", residual_mode=eff_res, residual_pca_mode=residual_pca_mode,
+            residual_fallback=residual_fallback, save_classifier_readout=True,
+            num_classes=num_classes, label_remap=label_remap,
         )
     if method == "mixed_bit_logits":
         return extract_imagenet_logit_baseline(
@@ -1919,10 +2194,15 @@ def train_imagenet_student(
                 "sigma": float(sk["sigma"].item()),
                 "lloyd_lut": torch.tensor(LLOYD_2BIT_LEVELS, device=device, dtype=torch.float32),
                 "centroids": dequantize_fingerprints(sk["class_centroids"], device=device) if "class_centroids" in sk else None,
+                "pre_pca_basis": sk["pre_pca_basis"].to(device=device, dtype=torch.float32) if "pre_pca_basis" in sk else None,
                 "fallback_bits": sk["fallback_bits"].to(device) if "fallback_bits" in sk else None,
                 "fallback_sigma_g": float(sk["fallback_sigma_g"].item()) if "fallback_sigma_g" in sk else 0.0,
                 "W_proj": dequantize_fingerprints(sk["classifier_readout"]["W_proj"], device=device) if "classifier_readout" in sk else None,
+                "class_logits_res": dequantize_fingerprints(sk["classifier_readout"]["class_logits_res"], device=device) if ("classifier_readout" in sk and "class_logits_res" in sk["classifier_readout"]) else None,
                 "mean_logits": sk["classifier_readout"]["mean_logits"].to(device=device, dtype=torch.float32).unsqueeze(0) if "classifier_readout" in sk else None,
+                "residual_mode": str(sk.get("residual_mode", "none")),
+                "residual_pca_mode": str(sk.get("residual_pca_mode", "post_pca")),
+                "residual_fallback": str(sk.get("residual_fallback", "none")),
             }
         elif method == "mixed_bit_logits":
             mixed_rt = _prepare_mixed_bit_runtime(sk["pack"], device=device)
@@ -1982,7 +2262,8 @@ def train_imagenet_student(
         student = student.to(memory_format=torch.channels_last)
     needs_proj = method in ("simhash_bussgang", "dual_2bit_global", "residual_unified_zkd", "residual_unified_dkd")
     orth_p = "matrix_exp" if method in ("dual_2bit_global", "residual_unified_zkd", "residual_unified_dkd") else "soft"
-    bg_proj = BussgangProjector(512, r, orth_param=orth_p).to(device) if needs_proj else None
+    proj_out_dim = int(sk_runtime["pre_pca_basis"].shape[0]) if (sk_runtime is not None and sk_runtime.get("pre_pca_basis") is not None) else r
+    bg_proj = BussgangProjector(512, proj_out_dim, orth_param=orth_p).to(device) if needs_proj else None
     if bg_proj is not None and orth_p == "matrix_exp":
         opt = torch.optim.SGD(
             [
@@ -2017,6 +2298,9 @@ def train_imagenet_student(
         "num_crops": num_crops if use_fkd_aug else 1,
         "crop_seed": crop_seed if use_fkd_aug else 0,
         "r": r,
+        "residual_mode": sk_runtime.get("residual_mode", "none") if sk_runtime is not None else "none",
+        "residual_pca_mode": sk_runtime.get("residual_pca_mode", "post_pca") if sk_runtime is not None else "post_pca",
+        "residual_fallback": sk_runtime.get("residual_fallback", "none") if sk_runtime is not None else "none",
         "epochs": epochs,
         "batch_size": batch_size,
         "lr": lr,
@@ -2232,7 +2516,7 @@ def train_imagenet_student(
                 else:
                     raise ValueError(f"Unsupported method: {method}")
 
-                if not torch.isfinite(loss):
+                if (step_idx == 1 or step_idx % 50 == 0 or step_idx == n_steps) and not torch.isfinite(loss):
                     raise RuntimeError(f"Non-finite loss detected at epoch {ep}, step {step_idx}: {loss.item()}")
 
                 loss.backward()
@@ -2396,9 +2680,11 @@ def _estimated_full_imagenet_sketch_mb(
     residual_fallback: str = "none",
     save_classifier_readout: bool | None = None,
     num_classes: int = 1000,
+    residual_pca_mode: str = "post_pca",
+    feat_dim: int = 512,
+    n_img: int = 1281167,
 ) -> float:
     """Exact full-ImageNet (1,281,167 images) tensor-payload estimate in MiB matching extract_imagenet_sketches."""
-    n_img = 1281167
     m = num_crops if crop_mode == "fkd_kcrop" else 1
     if save_classifier_readout is None:
         save_classifier_readout = (residual_mode == "class_residual")
@@ -2409,9 +2695,14 @@ def _estimated_full_imagenet_sketch_mb(
         row_bytes = (r + 3) // 4
         total_b = n_img * m * row_bytes + 8
         if residual_mode == "class_residual":
-            total_b += num_classes * (r + 2)
+            if residual_pca_mode == "pre_pca":
+                total_b += num_classes * (feat_dim + 2) + 2 * feat_dim * r
+            else:
+                total_b += num_classes * (r + 2)
         if save_classifier_readout:
             total_b += num_classes * (r + 4)
+            if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
+                total_b += num_classes * (num_classes + 2)
         if residual_fallback != "none":
             total_b += (n_img * m + 7) // 8 + 4
     return float(total_b) / (1024.0 * 1024.0)
@@ -2469,12 +2760,14 @@ def run_heldout_pilot(
             num_classes=len(label_remap), img_size=img_size,
         )
         phase_res: dict[str, Any] = {}
+        pilot_incomplete = False
 
-        def _run_4p(key: str, method: str, crop_m: str, r_cur: int, res_m: str = "class_residual", fb_m: str = "none", top_m: int = 9, target_b: int = 0, **extra_kw: Any) -> dict[str, Any]:
+        def _run_4p(key: str, method: str, crop_m: str, r_cur: int, res_m: str = "class_residual", pca_m: str = "post_pca", fb_m: str = "none", top_m: int = 9, target_b: int = 0, **extra_kw: Any) -> dict[str, Any]:
+            nonlocal pilot_incomplete
             sk = _resolve_or_extract_artifact(
                 method=method, data_dir=data_dir, work_dir=pilot_dir, r=r_cur,
                 crop_mode=crop_m, num_crops=num_crops, quant_mode="2bit_lloyd",
-                residual_mode=res_m, residual_fallback=fb_m, top_m=top_m,
+                residual_mode=res_m, residual_pca_mode=pca_m, residual_fallback=fb_m, top_m=top_m,
                 target_total_bytes=target_b, batch_size=batch_size, num_workers=num_workers,
                 seed=seed, subset_indices=tr_idx, tag="pilot4p", img_size=img_size,
                 num_classes=len(label_remap), label_remap=label_remap, teacher_model=teacher_model,
@@ -2485,17 +2778,33 @@ def run_heldout_pilot(
                 max_hours=rem, run_tag=f"p4_{key}", **common_4p, **extra_kw,
             )
             phase_res[key] = res
+            if not res.get("completed", False):
+                pilot_incomplete = True
             return res
+
+        def _incomplete_return() -> dict[str, Any]:
+            print("[Pilot 4-Phase] Budget exhausted before completion — NOT locking config; resume to finish.", flush=True)
+            return {
+                "locked_from_pilot": False,
+                "pilot_mode": "icml_4phase",
+                "results": {k: {"final_top1": v["final_top1"], "completed": bool(v.get("completed", False))} for k, v in phase_res.items()},
+            }
 
         # Phase 1: Crop control (CE-std, CE-FKD, Global 2-bit under feasible crop modes)
         _run_4p("ce_std", "baseline", "multiview_5avg", r_2bit, train_aug="standard")
+        if pilot_incomplete:
+            return _incomplete_return()
         _run_4p("ce_fkd", "baseline", "fkd_kcrop", r_2bit, train_aug="fkd")
+        if pilot_incomplete:
+            return _incomplete_return()
         crop_cands = [("multiview_5avg", r_2bit), ("center_1view", r_2bit)]
-        fkd_r = r_2bit if _estimated_full_imagenet_sketch_mb(r_2bit, "fkd_kcrop", num_crops, "2bit_lloyd", "class_residual", "argmax", True) <= max_sketch_mb else 60
-        if _estimated_full_imagenet_sketch_mb(fkd_r, "fkd_kcrop", num_crops, "2bit_lloyd", "class_residual", "argmax", True) <= max_sketch_mb:
+        fkd_r = r_2bit if _estimated_full_imagenet_sketch_mb(r_2bit, "fkd_kcrop", num_crops, "2bit_lloyd", "class_residual", "min_kl", True, residual_pca_mode="pre_pca") <= max_sketch_mb else 60
+        if _estimated_full_imagenet_sketch_mb(fkd_r, "fkd_kcrop", num_crops, "2bit_lloyd", "class_residual", "min_kl", True, residual_pca_mode="pre_pca") <= max_sketch_mb:
             crop_cands.append(("fkd_kcrop", fkd_r))
         for cm, rc in crop_cands:
             _run_4p(f"glob_{cm}", "dual_2bit_global", cm, rc, res_m="none", lam_rel=5.0, lam_bg=10.0)
+            if pilot_incomplete:
+                return _incomplete_return()
 
         # Select winning crop mode by gain over matched CE control (1.0 pp tie-break favoring 1x storage)
         gain_1x = {
@@ -2509,23 +2818,36 @@ def run_heldout_pilot(
             if gain_fkd >= gain_1x[best_cm] + fkd_tiebreak_pp:
                 best_cm, best_r = "fkd_kcrop", fkd_r
 
-        # Phase 2: Codec control (Global readout vs Residual readout vs Residual+Fallback)
-        _run_4p("codec_glob_ro", "residual_readout_zkd", best_cm, best_r, res_m="none", fb_m="none")
-        _run_4p("codec_res_ro", "residual_readout_zkd", best_cm, best_r, res_m="class_residual", fb_m="none")
-        _run_4p("codec_res_fb", "residual_readout_zkd", best_cm, best_r, res_m="class_residual", fb_m="argmax")
-        win_fb = "argmax" if phase_res["codec_res_fb"]["final_top1"] >= phase_res["codec_res_ro"]["final_top1"] else "none"
-        win_bytes = int(phase_res["codec_res_fb" if win_fb == "argmax" else "codec_res_ro"]["payload_bytes"])
+        # Phase 2: Codec control (Global vs Post-PCA vs Pre-PCA vs Pre-PCA+min_kl — any can legitimately win!)
+        p2_specs = [
+            ("codec_glob_ro", "none", "post_pca", "none"),
+            ("codec_post_ro", "class_residual", "post_pca", "none"),
+            ("codec_pre_ro", "class_residual", "pre_pca", "none"),
+            ("codec_pre_fb_minkl", "class_residual", "pre_pca", "min_kl"),
+        ]
+        for k2, rm2, pm2, fb2 in p2_specs:
+            _run_4p(k2, "residual_readout_zkd", best_cm, best_r, res_m=rm2, pca_m=pm2, fb_m=fb2)
+            if pilot_incomplete:
+                return _incomplete_return()
+        win_k2, win_res_m, win_pca_m, win_fb = max(p2_specs, key=lambda sp: phase_res[sp[0]]["final_top1"])
+        win_bytes = int(phase_res[win_k2]["payload_bytes"])
 
-        # Phase 3: Consumer control (Readout vs Unified)
-        _run_4p("cons_unified", "residual_unified_zkd", best_cm, best_r, res_m="class_residual", fb_m=win_fb, lam_rel=5.0, lam_bg=10.0)
-        win_method = "residual_unified_zkd" if phase_res["cons_unified"]["final_top1"] >= phase_res["codec_res_fb" if win_fb == "argmax" else "codec_res_ro"]["final_top1"] else "residual_readout_zkd"
+        # Phase 3: Consumer control (Readout vs Unified under winning codec)
+        _run_4p("cons_unified", "residual_unified_zkd", best_cm, best_r, res_m=win_res_m, pca_m=win_pca_m, fb_m=win_fb, lam_rel=5.0, lam_bg=10.0)
+        if pilot_incomplete:
+            return _incomplete_return()
+        win_method = "residual_unified_zkd" if phase_res["cons_unified"]["final_top1"] >= phase_res[win_k2]["final_top1"] else "residual_readout_zkd"
 
         # Phase 4: Competitive controls (Mixed-Bit Logits & Sparse Top-k under matched byte cap)
         m_views = num_crops if best_cm == "fkd_kcrop" else 1
         row_cap = max(12.0, float(win_bytes) / float(len(tr_idx) * m_views))
         sp_k = max(1, int((row_cap - 4.0) // (2 if len(label_remap) <= 256 else 3)))
         _run_4p("comp_mixed", "mixed_bit_logits", best_cm, best_r, target_b=win_bytes)
+        if pilot_incomplete:
+            return _incomplete_return()
         _run_4p("comp_sparse", "sparse_topk_logits", best_cm, best_r, top_m=sp_k)
+        if pilot_incomplete:
+            return _incomplete_return()
 
         locked = {
             "locked_from_pilot": True,
@@ -2539,7 +2861,8 @@ def run_heldout_pilot(
             "num_crops": num_crops if best_cm == "fkd_kcrop" else 1,
             "r": best_r,
             "quant_mode": "2bit_lloyd",
-            "residual_mode": "class_residual",
+            "residual_mode": win_res_m,
+            "residual_pca_mode": win_pca_m,
             "residual_fallback": win_fb,
             "winning_method": win_method,
             "matched_pilot_bytes": win_bytes,
@@ -2555,8 +2878,10 @@ def run_heldout_pilot(
             "results": {k: {"final_top1": v["final_top1"], "payload_bytes": v["payload_bytes"]} for k, v in phase_res.items()},
         }
         lock_path = os.path.join(work_dir, "locked_imagenet_config.json")
-        with open(lock_path, "w") as f:
+        tmp_lock = f"{lock_path}.tmp"
+        with open(tmp_lock, "w") as f:
             json.dump(locked, f, indent=2)
+        os.replace(tmp_lock, lock_path)
         return locked
 
     diag_path = os.path.join(work_dir, "imagenet_teacher_diagnostics.json")
@@ -2770,14 +3095,26 @@ def run_priority_suite(
         except Exception as exc:
             print(f"[Suite WARN] Could not merge existing {out_path}: {exc}", flush=True)
 
+    # Derive exact full-dataset matched byte cap & sparse top-m from the active training set size
+    n_train_full, _ = compute_dataset_samples_sha1(os.path.join(data_dir, "train"))
+    suite_m = int(cfg["num_crops"]) if str(cfg["crop_mode"]) == "fkd_kcrop" else 1
+    exact_suite_mb = _estimated_full_imagenet_sketch_mb(
+        r=int(cfg["r"]), crop_mode=str(cfg["crop_mode"]), num_crops=int(cfg["num_crops"]),
+        quant_mode=str(cfg.get("quant_mode", "2bit_lloyd")),
+        residual_mode=str(cfg.get("residual_mode", "class_residual")),
+        residual_fallback=str(cfg.get("residual_fallback", "none")),
+        save_classifier_readout=True, num_classes=num_classes,
+        residual_pca_mode=str(cfg.get("residual_pca_mode", "post_pca")),
+        n_img=n_train_full,
+    )
+    matched_full_bytes = int(cfg.get("target_total_bytes", 0)) or int(round(exact_suite_mb * 1024.0 * 1024.0))
+    row_cap_full = max(12.0, float(matched_full_bytes) / float(max(1, n_train_full * suite_m)))
+    matched_sparse_k = int(cfg.get("sparse_top_m_override", 0)) or max(1, int((row_cap_full - 4.0) // (2 if num_classes <= 256 else 3)))
+
     for method in run_order:
-        rem_hours = None
-        if max_hours is not None:
-            elapsed_h = (time.time() - suite_t0) / 3600.0
-            rem_hours = max_hours - elapsed_h
-            if rem_hours <= 0.0:
-                print(f"[Suite Budget Stop] Out of budget ({elapsed_h:.2f}h >= {max_hours:.2f}h) before starting '{method}'.", flush=True)
-                break
+        if max_hours is not None and ((time.time() - suite_t0) / 3600.0) >= max_hours:
+            print(f"[Suite Budget Stop] Out of budget before starting '{method}'.", flush=True)
+            break
 
         sk_path = _resolve_or_extract_artifact(
             method=method,
@@ -2788,9 +3125,10 @@ def run_priority_suite(
             num_crops=int(cfg["num_crops"]),
             quant_mode=str(cfg.get("quant_mode", "2bit_lloyd" if method not in ("simhash", "simhash_bussgang") else "1bit")),
             residual_mode=str(cfg.get("residual_mode", "class_residual" if "residual" in method else "none")),
+            residual_pca_mode=str(cfg.get("residual_pca_mode", "post_pca")),
             residual_fallback=str(cfg.get("residual_fallback", "none")),
-            top_m=int(cfg.get("sparse_top_m", 9)),
-            target_total_bytes=int(cfg.get("target_total_bytes", 0)),
+            top_m=matched_sparse_k,
+            target_total_bytes=matched_full_bytes,
             batch_size=int(cfg["batch_size"]),
             num_workers=num_workers,
             seed=seed,
@@ -2798,6 +3136,11 @@ def run_priority_suite(
             num_classes=num_classes,
             teacher_model=teacher_model,
         )
+        # Recompute remaining time AFTER extraction so extraction never overflows the suite budget
+        rem_hours = (max_hours - (time.time() - suite_t0) / 3600.0) if max_hours is not None else None
+        if rem_hours is not None and rem_hours <= 0.0:
+            print(f"[Suite Budget Stop] Budget exhausted during extraction of '{method}'.", flush=True)
+            break
 
         res = train_imagenet_student(
             data_dir=data_dir,
@@ -2868,9 +3211,10 @@ def main() -> None:
     p.add_argument("--suite-methods", nargs="+", default=None, choices=ALL_IMAGENET_METHODS)
     p.add_argument("--quant-mode", default="1bit", choices=["1bit", "2bit_lloyd"])
     p.add_argument("--residual-mode", default="none", choices=["none", "class_residual"])
-    p.add_argument("--residual-fallback", default="none", choices=["none", "argmax", "norm"])
+    p.add_argument("--residual-pca-mode", default="pre_pca", choices=["post_pca", "pre_pca"])
+    p.add_argument("--residual-fallback", default="none", choices=["none", "argmax", "norm", "min_kl"])
     p.add_argument("--logit-loss", default="zkd", choices=["zkd", "dkd"])
-    p.add_argument("--sparse-top-m", type=int, default=9)
+    p.add_argument("--sparse-top-m", type=int, default=0, help="0 = auto-matched to exact locked codec bytes")
     p.add_argument("--target-total-bytes", type=int, default=0)
     p.add_argument("--pilot-mode", default="icml_4phase", choices=["legacy_1bit", "icml_4phase"])
     p.add_argument("--final-val-only", action="store_true", help="Evaluate official ImageNet val/ only on the final epoch")
@@ -2949,8 +3293,11 @@ def main() -> None:
         override: dict[str, Any] = {
             "kd_alpha": args.kd_alpha, "kd_temp": args.kd_temp, "logit_loss": args.logit_loss,
             "eval_val_during_train": not args.final_val_only,
-            "sparse_top_m": args.sparse_top_m, "target_total_bytes": args.target_total_bytes,
         }
+        if args.sparse_top_m > 0:
+            override["sparse_top_m_override"] = args.sparse_top_m
+        if args.target_total_bytes > 0:
+            override["target_total_bytes"] = args.target_total_bytes
         if not lock_exists:
             override.update({
                 "crop_mode": args.crop_mode,
@@ -2958,6 +3305,7 @@ def main() -> None:
                 "r": args.r,
                 "quant_mode": args.quant_mode,
                 "residual_mode": args.residual_mode,
+                "residual_pca_mode": args.residual_pca_mode,
                 "residual_fallback": args.residual_fallback,
                 "tau_rel": args.tau_rel,
                 "lam_rel": args.lam_rel,
@@ -2983,20 +3331,23 @@ def main() -> None:
         return
 
     sk_path = None
+    eff_sp_m = args.sparse_top_m if args.sparse_top_m > 0 else 9
     if args.stage in ("extract", "both"):
         sk_path = _resolve_or_extract_artifact(
             method=args.method, data_dir=args.data_dir, work_dir=args.work_dir, r=args.r,
             crop_mode=args.crop_mode, num_crops=args.num_crops, quant_mode=args.quant_mode,
-            residual_mode=args.residual_mode, residual_fallback=args.residual_fallback,
-            top_m=args.sparse_top_m, target_total_bytes=args.target_total_bytes,
+            residual_mode=args.residual_mode, residual_pca_mode=args.residual_pca_mode,
+            residual_fallback=args.residual_fallback,
+            top_m=eff_sp_m, target_total_bytes=args.target_total_bytes,
             batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
         )
     elif args.stage == "train":
         sk_path = _resolve_or_extract_artifact(
             method=args.method, data_dir=args.data_dir, work_dir=args.work_dir, r=args.r,
             crop_mode=args.crop_mode, num_crops=args.num_crops, quant_mode=args.quant_mode,
-            residual_mode=args.residual_mode, residual_fallback=args.residual_fallback,
-            top_m=args.sparse_top_m, target_total_bytes=args.target_total_bytes,
+            residual_mode=args.residual_mode, residual_pca_mode=args.residual_pca_mode,
+            residual_fallback=args.residual_fallback,
+            top_m=eff_sp_m, target_total_bytes=args.target_total_bytes,
             batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
         )
     if args.stage in ("train", "both"):

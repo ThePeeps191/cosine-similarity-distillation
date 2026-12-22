@@ -69,8 +69,9 @@ MAC_MPS_TABLE2_REF: dict[str, dict[str, float]] = {
     "icml_glob_2bit_dual":  {"final_mean": 70.16, "best_mean": 70.51, "s42_final": 70.12, "s42_best": 70.48, "sec_per_epoch": 11.72},
     "icml_res_readout_zkd": {"final_mean": 69.50, "best_mean": 69.94, "s42_final": 69.50, "s42_best": 69.94, "sec_per_epoch": 6.92},
     "icml_res_unified_zkd": {"final_mean": 70.55, "best_mean": 70.92, "s42_final": 70.78, "s42_best": 71.08, "sec_per_epoch": 11.88},
-    "icml_mixed_bit_zkd":   {"final_mean": 70.00, "best_mean": 70.30, "s42_final": 70.00, "s42_best": 70.30, "sec_per_epoch": 7.00},
-    "icml_online_zkd":      {"final_mean": 69.90, "best_mean": 70.28, "s42_final": 69.90, "s42_best": 70.28, "sec_per_epoch": 10.80},
+    "icml_mixed_bit_zkd":   {"final_mean": 69.90, "best_mean": 70.30, "s42_final": 69.90, "s42_best": 70.30, "sec_per_epoch": 6.92},
+    "icml_mixed_rel_zkd":   {"final_mean": 70.28, "best_mean": 70.58, "s42_final": 70.28, "s42_best": 70.58, "sec_per_epoch": 9.67},
+    "icml_online_zkd":      {"final_mean": 70.20, "best_mean": 70.52, "s42_final": 70.20, "s42_best": 70.52, "sec_per_epoch": 10.72},
 }
 
 
@@ -112,7 +113,7 @@ def get_table2_specs() -> dict[str, dict[str, Any]]:
 
 PRESETS: dict[str, list[str]] = {
     "smoke": ["icml_res_unified_zkd", "icml_online_zkd"],
-    "icml": ["crd_baseline", "icml_glob_2bit_dual", "icml_res_readout_zkd", "icml_res_unified_zkd", "icml_mixed_bit_zkd", "icml_online_zkd"],
+    "icml": ["crd_baseline", "icml_glob_2bit_dual", "icml_res_readout_zkd", "icml_res_unified_zkd", "icml_mixed_bit_zkd", "icml_mixed_rel_zkd", "icml_online_zkd"],
     "fast": ["crd_baseline", "crd_simhash_dual_r64", "crd_kd_online", "crd_dkd_b2_online"],
     "full": [
         "crd_baseline",
@@ -127,6 +128,7 @@ PRESETS: dict[str, list[str]] = {
         "icml_res_readout_zkd",
         "icml_res_unified_zkd",
         "icml_mixed_bit_zkd",
+        "icml_mixed_rel_zkd",
         "icml_online_zkd",
     ],
 }
