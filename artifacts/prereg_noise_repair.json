@@ -1,0 +1,33 @@
+{
+  "locked_at": "2026-12-22T00:48:29-06:00",
+  "label_noise": 0.2,
+  "exception_payload_bytes": 15075,
+  "n_rows": 50000,
+  "exception_rate": 0.20011,
+  "state_equals_clean_label": 0.99987,
+  "arms": {
+    "bt_r8x4_pre_pca_r16_noise20": {
+      "neg_zkl_t2": -0.41586,
+      "wc_cos": 0.47869,
+      "nt_wc_cos": 0.49569,
+      "wc_r2": -1.12635
+    },
+    "bt_r8x4_pre_pca_r16_noise20_fb": {
+      "neg_zkl_t2": -0.23358,
+      "wc_cos": 0.51942,
+      "nt_wc_cos": 0.5344,
+      "wc_r2": -0.18743
+    },
+    "bt_r8x4_pre_pca_r16_noise20_exc": {
+      "neg_zkl_t2": -0.0454,
+      "wc_cos": 0.65547,
+      "nt_wc_cos": 0.65682,
+      "wc_r2": 0.45492
+    }
+  },
+  "hypotheses": {
+    "NR1": "Exception index recovers at least 75% of the Final Top-1 lost by plain conditioning at 20% noise (loss measured against clean Pre-PCA r16).",
+    "NR2": "Exception index exceeds the 1-bit min_kl fallback in Final Top-1.",
+    "NR3": "Plain noisy Pre-PCA lands within 0.5 pp of clean Global r16 (equal WC-Cos), although its Z-KL is less than half of Global's."
+  }
+}

@@ -48,6 +48,7 @@ from simhash_csd.core import (
 )
 
 LOCK_PATH = "artifacts/prereg_student_ranking.json"
+NOISE_LOCK_PATH = "artifacts/prereg_noise_repair.json"
 SCORE_PATH = "artifacts/summary_icml_prospective_ranking.json"
 METRICS = ("neg_zkl_t2", "wc_cos", "nt_wc_cos", "wc_r2")
 K = 100
@@ -169,6 +170,43 @@ def lock() -> None:
     print(json.dumps(out, indent=1))
 
 
+def lock_noise() -> None:
+    """Lock predictions for the 20% conditioning-noise repair arms (R32x4->R8x4, r=16)."""
+    if _os.path.exists(NOISE_LOCK_PATH):
+        raise SystemExit(f"{NOISE_LOCK_PATH} is already locked.")
+    from scripts.run_breakthrough_probes import noisy_and_exception_states
+
+    td = _load("results/teacher_resnet32x4_feats_n8_fp32_f21beddb75.pt")
+    y = td["labels"].long()
+    tr, _ = stratified_split_indices(y, K, 0.1, 0)
+    y_n, state, exc_bytes = noisy_and_exception_states(td["l3"], y, tr)
+    arms = {}
+    for tag, lab, fb in [("noise20", y_n, "none"), ("noise20_fb", y_n, "min_kl"), ("noise20_exc", state, "none")]:
+        art = build_csd_artifacts(
+            {**td, "labels": lab}, r=16, num_classes=K, quant="2bit_lloyd", orthogonal=True, center=True, seed=0,
+            use_pca_rand_orth=True, train_indices=tr, feat_norm_mode="center_std", residual_mode="class_residual",
+            residual_pca_mode="pre_pca", residual_fallback=fb, save_classifier_readout=True,
+        )
+        _, lg = reconstruct_l3_sketches(art["sample_jl_artifacts"], labels=lab, train_indices=tr)
+        assert lg is not None
+        arms[f"bt_r8x4_pre_pca_r16_{tag}"] = _score(td, tr, lg)
+    out = {
+        "locked_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "label_noise": 0.20, "exception_payload_bytes": exc_bytes, "n_rows": len(y),
+        "exception_rate": round(float((state[tr] != y_n[tr]).float().mean()), 5),
+        "state_equals_clean_label": round(float((state[tr] == y[tr]).float().mean()), 5),
+        "arms": arms,
+        "hypotheses": {
+            "NR1": "Exception index recovers at least 75% of the Final Top-1 lost by plain conditioning at 20% noise (loss measured against clean Pre-PCA r16).",
+            "NR2": "Exception index exceeds the 1-bit min_kl fallback in Final Top-1.",
+            "NR3": "Plain noisy Pre-PCA lands within 0.5 pp of clean Global r16 (equal WC-Cos), although its Z-KL is less than half of Global's.",
+        },
+    }
+    with open(NOISE_LOCK_PATH, "w") as fh:
+        json.dump(out, fh, indent=2)
+    print(json.dumps(out, indent=1))
+
+
 def score() -> None:
     lk = json.load(open(LOCK_PATH))
     out: dict[str, Any] = {"lock": LOCK_PATH, "pairs": {}}
@@ -207,9 +245,10 @@ def main() -> None:
     p = argparse.ArgumentParser()
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--lock", action="store_true")
+    g.add_argument("--lock-noise", action="store_true")
     g.add_argument("--score", action="store_true")
     a = p.parse_args()
-    lock() if a.lock else score()
+    lock() if a.lock else lock_noise() if a.lock_noise else score()
 
 
 if __name__ == "__main__":

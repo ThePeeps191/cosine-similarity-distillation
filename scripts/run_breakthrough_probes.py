@@ -527,6 +527,29 @@ def _file_sha1_prefix(path: str, n: int = 10) -> str:
     return h.hexdigest()[:n]
 
 
+def noisy_and_exception_states(
+    l3: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor, pi: float = 0.20, num_classes: int = 100, seed: int = 777,
+) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """Corrupt conditioning labels on ``pi`` of the fit rows, then derive exception-coded states.
+
+    States come from the corrupted labels only: noisy class centroids, one nearest-centroid
+    reassignment, one refit. Returns ``(noisy_labels, states, exception_payload_bytes)`` where the
+    payload is one flag per row plus a ``ceil(log2 K)``-bit state on flagged rows.
+    """
+    rng = np.random.RandomState(seed)
+    y_n = y.clone().long()
+    pick = fit_idx[torch.from_numpy(rng.choice(len(fit_idx), size=int(round(pi * len(fit_idx))), replace=False))]
+    y_n[pick] = (y_n[pick] + torch.from_numpy(rng.randint(1, num_classes, size=len(pick)))) % num_classes
+    x = l3.float() - l3[fit_idx].float().mean(0, keepdim=True)
+    state = y_n
+    for _ in range(2):
+        cent = torch.stack([x[fit_idx[state[fit_idx] == c]].mean(0) for c in range(num_classes)])
+        state = torch.cdist(x, cent).argmin(1).long()
+    n_exc = int((state != y_n).sum())
+    bits = len(y) + n_exc * int(np.ceil(np.log2(num_classes)))
+    return y_n, state, (bits + 7) // 8
+
+
 def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list[str] | None = None) -> None:
     """Leak-free 45k CIFAR-100 causal breakthrough probes (strict zero test peeking!)."""
     cfg = Config()
@@ -535,6 +558,8 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
     cfg.results_dir = "results"
 
     is_r56 = (stage == "r56_breakthroughs")
+    extra_bytes: dict[str, int] = {}
+    override_ids = {"bt_r8x4_pre_pca_r16_idx7": "idx7_tr45k"}
     teacher_arch = "resnet56" if is_r56 else "resnet32x4"
     student_arch = "resnet20" if is_r56 else "resnet8x4"
     t_ckpt = os.path.join(cfg.results_dir, f"teacher45k_{teacher_arch}_final_s42.pth")
@@ -585,6 +610,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         # Nearest centroid index per row (label-free at decode time; +0.875 B/img = +43,750 B for 50k rows)
         idx7_labels = torch.cdist(x_l3, cent_tr).argmin(dim=1).long()
         idx7_extra_bytes = (len(y_all) * 7 + 7) // 8
+        y_n20, state_n20, exc_bytes = noisy_and_exception_states(f_l3, y_all, tr_45k)
 
         cands = [
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
@@ -596,7 +622,12 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r8x4_pre_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", **zkd_ro}),
             ("bt_r8x4_pre_pca_r16_idx7", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "cond_labels_override": idx7_labels, **zkd_ro}),
             ("bt_r8x4_mixed_r16", dict(method="offline_mixed_logit", r=16, quant="2bit_lloyd", residual_mode="class_residual", target_total_bytes=212000, lam_rel=0.0, **off_zkd)),
+            # Conditioning-label noise (20% of rows; CE labels stay clean): plain vs 1-bit fallback vs exception index
+            ("bt_r8x4_pre_pca_r16_noise20", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "cond_labels_override": y_n20, **zkd_ro}),
+            ("bt_r8x4_pre_pca_r16_noise20_fb", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "cond_labels_override": y_n20, "residual_fallback": "min_kl", **zkd_ro}),
+            ("bt_r8x4_pre_pca_r16_noise20_exc", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "cond_labels_override": state_n20, **zkd_ro}),
         ]
+        extra_bytes = {"bt_r8x4_pre_pca_r16_idx7": idx7_extra_bytes, "bt_r8x4_pre_pca_r16_noise20_exc": exc_bytes}
         out_path = "artifacts/summary_icml_r32x4_lowrate_45k.json"
 
     if only:
@@ -617,7 +648,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             summary["candidates"].update(old_s.get("candidates", {}))
 
     for tag, kw in cands:
-        kw_hashable = {k: ("idx7_tr45k" if k == "cond_labels_override" else v) for k, v in kw.items()}
+        kw_hashable = {k: (override_ids.get(tag, tag) if k == "cond_labels_override" else v) for k, v in kw.items()}
         chash = _cfg_hash({"teacher_sha1": t_sha, "sched": sched_kw, "kw": kw_hashable})
         # Preserve already completed seeds in summary when adding more seeds later!
         prev_entry = summary["candidates"].get(tag, {})
@@ -637,7 +668,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
                     print(f"[SKIP] {tag} s{s} | Val Last={h['last_val_acc']:.2f}%", flush=True)
                     seed_map[str(s)] = float(h["last_val_acc"])
                     sec_map[str(s)] = float(h["sec_per_epoch"])
-                    sbytes = int(h["storage_bytes"]) + (idx7_extra_bytes if tag.endswith("_idx7") else 0)
+                    sbytes = int(h["storage_bytes"]) + extra_bytes.get(tag, 0)
                     sstr = format_bytes(sbytes)
                     continue
             h = train_student(
@@ -650,7 +681,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
                 json.dump(h, f, indent=2)
             seed_map[str(s)] = float(h["last_val_acc"])
             sec_map[str(s)] = float(h["sec_per_epoch"])
-            sbytes = int(h["storage_bytes"]) + (idx7_extra_bytes if tag.endswith("_idx7") else 0)
+            sbytes = int(h["storage_bytes"]) + extra_bytes.get(tag, 0)
             sstr = format_bytes(sbytes)
 
         ordered_keys = sorted(seed_map.keys(), key=lambda x: int(x))

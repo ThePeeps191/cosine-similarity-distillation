@@ -239,6 +239,80 @@ def compute_causal_2d_phase_diagram() -> dict[str, Any]:
     return {"alphas": alphas, "pis": pis, "grid": grid}
 
 
+def compute_low_rate_router_under_noise(r: int = 16, pis: tuple[float, ...] = (0.0, 0.02, 0.05, 0.10, 0.20, 0.40)) -> dict[str, Any]:
+    """One- vs two-basis 1-bit routing at low rate with corrupted conditioning labels (training rows).
+
+    The one-basis router falls back to global coding in the residual basis R_u. The two-basis router
+    falls back to global coding in the total-feature PCA basis, i.e. the actual Global codec.
+    """
+    out: dict[str, Any] = {"r": r}
+    for tag, path in [
+        ("r32x4_45k", "results/teacher_resnet32x4_feats_n8_fp32_f21beddb75.pt"),
+        ("r56_45k", "results/teacher_resnet56_feats_n8_fp32_f64eb814b3.pt"),
+    ]:
+        td = torch.load(path, map_location="cpu", weights_only=False)
+        y0, W_T = td["labels"].long(), td["classifier_weight"].float()
+        K = W_T.shape[0]
+        tr, _ = stratified_split_indices(y0, K, 0.1, 0)
+        f, lg, y0 = td["l3"].float()[tr], td["logits"].float()[tr], y0[tr]
+        mu_g = f.mean(0, keepdim=True)
+        rms = float((f - mu_g).pow(2).sum(1).mean().sqrt())
+        x = (f - mu_g) / rms
+        ml = lg.mean(0, keepdim=True).half().float()
+
+        def _global(basis: torch.Tensor) -> torch.Tensor:
+            W = dequantize_fingerprints(quantize_fingerprints((rms * (W_T @ basis)).float(), mode="int8"))
+            return _zkl_t2(lg, dequantize_fingerprints(quantize_fingerprints(x @ basis, mode="2bit_lloyd")) @ W.T + ml)
+
+        R_T, _ = make_pca_rand_orth_matrix(x, r, seed=0)
+        kl_g = _global(R_T)
+        rows = []
+        for pi in pis:
+            rng = np.random.RandomState(777)
+            y = y0.clone()
+            n = int(round(pi * len(y)))
+            if n:
+                idx = torch.from_numpy(rng.choice(len(y), size=n, replace=False))
+                y[idx] = (y[idx] + torch.from_numpy(rng.randint(1, K, size=n))) % K
+            M = torch.stack([x[y == c].mean(0) for c in range(K)])
+            M_hat = dequantize_fingerprints(quantize_fingerprints(M, mode="int8"))
+            u = x - M_hat[y]
+            R_u, _ = make_pca_rand_orth_matrix(u, r, seed=0)
+            W_u = dequantize_fingerprints(quantize_fingerprints((rms * (W_T @ R_u)).float(), mode="int8"))
+            C_hat = dequantize_fingerprints(quantize_fingerprints((rms * (M_hat @ W_T.T)).float(), mode="int8"))
+            kl_p = _zkl_t2(lg, C_hat[y] + dequantize_fingerprints(quantize_fingerprints(u @ R_u, mode="2bit_lloyd")) @ W_u.T + ml)
+            kl_1, kl_2 = torch.minimum(kl_p, _global(R_u)), torch.minimum(kl_p, kl_g)
+            # Exception index: send the nearest-centroid state only where it differs from the label.
+            # One reassignment/refit step; decoder needs (label, flag, 7-bit state on flagged rows).
+            s_1 = torch.cdist(x, M_hat).argmin(1)
+            M_s = dequantize_fingerprints(quantize_fingerprints(torch.stack([x[s_1 == c].mean(0) for c in range(K)]), mode="int8"))
+            state = torch.cdist(x, M_s).argmin(1)
+            u_s = x - M_s[state]
+            R_s, _ = make_pca_rand_orth_matrix(u_s, r, seed=0)
+            W_s = dequantize_fingerprints(quantize_fingerprints((rms * (W_T @ R_s)).float(), mode="int8"))
+            C_s = dequantize_fingerprints(quantize_fingerprints((rms * (M_s @ W_T.T)).float(), mode="int8"))
+            lg_s = C_s[state] + dequantize_fingerprints(quantize_fingerprints(u_s @ R_s, mode="2bit_lloyd")) @ W_s.T + ml
+            q = float((state != y).float().mean())
+            joint = torch.bincount(y * K + state, minlength=K * K).double().view(K, K) / len(y)
+            h_joint = float(-(joint[joint > 0] * joint[joint > 0].log2()).sum())
+            p_y = joint.sum(1)
+            h_cond = h_joint - float(-(p_y[p_y > 0] * p_y[p_y > 0].log2()).sum())
+            rows.append({
+                "pi": pi, "global": round(float(kl_g.mean()), 5), "pre_pca": round(float(kl_p.mean()), 5),
+                "one_basis": round(float(kl_1.mean()), 5), "two_basis": round(float(kl_2.mean()), 5),
+                "one_basis_rows_worse_than_global_pct": round(100.0 * float((kl_1 > kl_g + 1e-6).float().mean()), 2),
+                "fallback_rate_pct": round(100.0 * float((kl_g < kl_p).float().mean()), 2),
+                "exception_index": round(float(_zkl_t2(lg, lg_s).mean()), 5),
+                "exception_rate_pct": round(100.0 * q, 2),
+                "exception_bits_per_row": round(1.0 + q * math.ceil(math.log2(K)), 3),
+                "entropy_state_given_label_bits": round(h_cond, 3),
+                "wc_cos_pre_pca": _wc_metrics(lg, C_hat[y] + dequantize_fingerprints(quantize_fingerprints(u @ R_u, mode="2bit_lloyd")) @ W_u.T + ml, y0, K)["wc_cos"],
+                "wc_cos_exception_index": _wc_metrics(lg, lg_s, y0, K)["wc_cos"],
+            })
+        out[tag] = rows
+    return out
+
+
 def compute_bge_kmeans_and_bits_audit() -> dict[str, Any]:
     cache = torch.load("results/nlp_bge_large_cache_50000.pt", map_location="cpu", weights_only=False)
     x = center_and_normalize(cache["teacher_feats_fp16"].float())
@@ -307,6 +381,7 @@ def main() -> None:
         "r56_student_predictor_audit": compute_r56_student_predictor_audit(),
         "prepca_decomposition_and_two_basis": compute_prepca_decomposition_and_two_basis(),
         "causal_2d_phase_diagram": compute_causal_2d_phase_diagram(),
+        "low_rate_router_under_noise": compute_low_rate_router_under_noise(),
         **compute_bge_kmeans_and_bits_audit(),
     }
     os.makedirs("artifacts", exist_ok=True)
