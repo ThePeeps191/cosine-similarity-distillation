@@ -27,7 +27,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 20,
+    "cap": 18,
     "values": [
      29,
      29,
@@ -96,7 +96,7 @@
     "k": 256,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 8,
+    "cap": 7,
     "values": [
      6,
      6,
@@ -123,7 +123,7 @@
     "k": 512,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 9,
+    "cap": 7,
     "values": [
      5,
      5,
@@ -152,7 +152,7 @@
     "k": 1024,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 10,
+    "cap": 7,
     "values": [
      4,
      4,
@@ -183,7 +183,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      2,
@@ -204,7 +204,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      3,
@@ -225,7 +225,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      3,
@@ -397,7 +397,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 20,
+    "cap": 18,
     "values": [
      20,
      20,
@@ -466,7 +466,7 @@
     "k": 256,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 8,
+    "cap": 7,
     "values": [
      6,
      6,
@@ -493,7 +493,7 @@
     "k": 512,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 9,
+    "cap": 7,
     "values": [
      5,
      5,
@@ -522,7 +522,7 @@
     "k": 1024,
     "class_subset_seed": 0,
     "log2_K": 6.644,
-    "cap": 10,
+    "cap": 7,
     "values": [
      5,
      4,
@@ -553,7 +553,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      3,
@@ -574,7 +574,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      2,
@@ -595,7 +595,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 3.322,
-    "cap": 5,
+    "cap": 4,
     "values": [
      3,
      3,

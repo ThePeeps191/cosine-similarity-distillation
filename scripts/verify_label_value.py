@@ -190,8 +190,7 @@ def audit(f: torch.Tensor, L: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     }
     out["value"] = {q: label_value(curves[f"{q}_blind"], curves[f"{q}_class"], grid) for q in ("rvq", "alloc")}
     gen = torch.Generator().manual_seed(0)
-    step = 1 if d <= 64 else 4
-    blind = [(2 * r, float((x - scalar_2bit(x, [x], r, gen)[0]).pow(2).sum())) for r in range(2, d + 1, step)]
+    blind = [(2 * r, float((x - scalar_2bit(x, [x], r, gen)[0]).pow(2).sum())) for r in range(2, d + 1)]
     uni = []
     for r in (2, 4, 8, 16):
         e = float((u - scalar_2bit(u, [u], r, gen)[0]).pow(2).sum())
@@ -206,8 +205,9 @@ def audit(f: torch.Tensor, L: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
 
 
 def additive_cap(k: int, kc: int) -> int:
-    """Upper bound on the label's value to an optimized additive code with k-word codebooks (Theorem 1, part 2)."""
-    return int(round(math.log2(k))) * math.ceil((kc - 1) / (k - 1))
+    """Most bits the label can save an optimized additive code with k-word codebooks (Theorem 1, part 2)."""
+    m = math.ceil((kc - 1) / (k - 1))
+    return (m - 1) * int(round(math.log2(k))) + math.ceil(math.log2(kc - (m - 1) * (k - 1)))
 
 
 def transition(path: str) -> dict[str, Any]:
