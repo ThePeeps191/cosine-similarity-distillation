@@ -151,12 +151,12 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
 
     # 2g-transition. Bound and measured medians by codebook size
     tr = {c: {r["k"]: r for r in v["settings"] if r["K"] == 100} for c, v in _load_json("artifacts/summary_icml_label_value_transition.json").items()}
-    caps = [tr["r56_45k"][k]["cap"] for k in (128, 64, 32, 16)]
-    check(caps == [7, 12, 18, 28] and "$7$, $12$, $18$ and $28$ bits" in tex_main, f"Counting bound {caps} in TeX")
-    m56 = [int(tr["r56_45k"][k]["median_value"]) for k in (128, 64, 32, 16)]
-    check("${}$, ${}$, ${}$ and ${}$".format(*m56) in tex_main, f"R56 median label values {m56} in TeX")
-    m32 = [tr["r32x4_45k"][k]["median_value"] for k in (128, 64, 32, 16)]
-    check(m32[3] is None and "${}$, ${}$ and ${}$".format(*map(int, m32[:3])) in tex_main, f"R32x4 median label values {m32} in TeX")
+    def med(cell: float | None) -> str:
+        return "not reached" if cell is None else f"{cell:.0f}"
+
+    for k in (1024, 256, 128, 64, 32, 16):
+        row = f"100 & {k} & {tr['r56_45k'][k]['cap']} & {med(tr['r56_45k'][k]['median_value'])} & {med(tr['r32x4_45k'][k]['median_value'])} "
+        check(row in tex_main, f"Codeword table row in TeX: {row.strip()}")
 
     # 2g-external. Label value on public networks
     lx = _load_json("artifacts/summary_icml_label_value_external.json")

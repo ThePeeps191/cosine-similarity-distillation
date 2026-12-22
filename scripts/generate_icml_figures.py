@@ -172,7 +172,8 @@ def fig_total(tot: dict[str, Any]) -> None:
     """Predictive distortion against the full size of the stored table."""
     _style()
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.1), gridspec_kw={"wspace": 0.22})
-    fam = [([f"scalar{r}_global" for r in (8, 16, 24, 32)], "scalar, class-blind", C_BLUE, "-o"),
+    fam = [([f"scalar{r}_global" for r in (8, 16, 24, 32)], "scalar, class-blind, 2-bit", C_BLUE, "-o"),
+           ([f"alloc{b}_global" for b in (16, 32, 48, 64)], "scalar, class-blind, allocated", C_GRAY, "-v"),
            ([f"rvq{t}_global" for t in (1, 2, 3, 4, 6)], "residual VQ, no label", C_GREEN, "-^"),
            ([f"scalar{r}_prepca" for r in (8, 16, 24, 32)], "scalar, label before PCA", C_ORANGE, "--s"),
            ([f"rvq{t}_class" for t in (1, 2, 3, 4, 6)], "residual VQ, label", C_PURPLE, "--d")]
@@ -183,10 +184,10 @@ def fig_total(tot: dict[str, Any]) -> None:
         for n, lbl, mk in (("class_mean", "class means only", "X"), ("kmeans256_r12", "cluster index + scalar", "*")):
             ax.plot([rows[n]["bytes"] / 1024], [rows[n]["zkl_t2"]], mk, color=C_BLACK, ms=6 if mk == "*" else 5, label=lbl, ls="")
         ax.set(xscale="log", yscale="log", xlabel="total table size (KiB)", ylabel=r"training $T^2$Z-KL")
-        ax.set_xticks([50, 100, 200, 400], ["50", "100", "200", "400"])
+        ax.set_xticks([10, 30, 100, 400], ["10", "30", "100", "400"])
         ax.minorticks_off()
         ax.set_title(title)
-    axes[0].set_ylim(0.015, 9)
+    axes[0].set_ylim(0.015, 25)
     axes[0].legend(loc="upper right", ncol=2, fontsize=6.0, columnspacing=0.9, labelspacing=0.25)
     _save(fig, "fig_total")
 
