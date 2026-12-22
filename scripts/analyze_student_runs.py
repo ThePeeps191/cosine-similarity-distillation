@@ -147,7 +147,7 @@ def main() -> None:
         f"{a} - {b}": r for a, b in TABLE2 if (r := compare(f"{a}_crd240", f"{b}_crd240", "resnet20", ["42"], y_val))}
     # Rank-16 ResNet-20 arms against runs from the earlier sweep (different file naming, same split and seed)
     out["comparisons"]["r56_r20_rank16_vs_earlier"] = {
-        f"{x} - {z}": r for x in ("glob_r16_ro", "post_pca_r16_ro", "pre_pca_r16_ro", "resid_sparse_k6", "class_mean_w3")
+        f"{x} - {z}": r for x in ("glob_r16_ro", "post_pca_r16_ro", "pre_pca_r16_ro", "resid_sparse_k6", "class_mean_w3", "rvq4_global", "rvq2_global", "kmeans256_r12")
         for z in ("lf_r20_ce", "p0_r20_classmean_zkd", "lf_r20_readout_zkd")
         if (r := compare(R20 + x, f"{z}_crd240", "resnet20", ["42"], y_val))}
     for key, spec in PAIRS.items():

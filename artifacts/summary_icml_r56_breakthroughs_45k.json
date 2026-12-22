@@ -109,6 +109,69 @@
       "storage_bytes": 710200,
       "storage_str": "693.55 KB",
       "sec_per_epoch": 6.97
+    },
+    "bt_r20_rvq4_global": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        42
+      ],
+      "seed_map": {
+        "42": 69.04
+      },
+      "sec_map": {
+        "42": 7.05
+      },
+      "val_last_mean": 69.04,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.04
+      ],
+      "storage_bytes": 304648,
+      "storage_str": "297.51 KB",
+      "sec_per_epoch": 7.05
+    },
+    "bt_r20_rvq2_global": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        42
+      ],
+      "seed_map": {
+        "42": 68.5
+      },
+      "sec_map": {
+        "42": 7.1
+      },
+      "val_last_mean": 68.5,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        68.5
+      ],
+      "storage_bytes": 152424,
+      "storage_str": "148.85 KB",
+      "sec_per_epoch": 7.1
+    },
+    "bt_r20_kmeans256_r12": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        42
+      ],
+      "seed_map": {
+        "42": 68.56
+      },
+      "sec_map": {
+        "42": 7.06
+      },
+      "val_last_mean": 68.56,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        68.56
+      ],
+      "storage_bytes": 227716,
+      "storage_str": "222.38 KB",
+      "sec_per_epoch": 7.06
     }
   }
 }
