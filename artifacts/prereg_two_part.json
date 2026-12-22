@@ -1,0 +1,274 @@
+{
+  "locked_at": "2026-12-22T08:31:58-06:00",
+  "status": "Model forms chosen after PR1 failed; fits use finished seed-42 runs only.",
+  "features": {
+    "r32x4_r8x4": {
+      "class_mean": {
+        "B": 0.9952,
+        "WC": -0.001
+      },
+      "glob_r16": {
+        "B": 0.5859,
+        "WC": 0.4707
+      },
+      "res_hi": {
+        "B": 0.9997,
+        "WC": 0.9546
+      },
+      "post_r16": {
+        "B": 0.5801,
+        "WC": 0.646
+      },
+      "mid_r16": {
+        "B": 0.9983,
+        "WC": 0.6451
+      },
+      "pre_r16": {
+        "B": 0.9984,
+        "WC": 0.6556
+      },
+      "mixed_r16": {
+        "B": 0.9987,
+        "WC": 0.7009
+      }
+    },
+    "r56_r20": {
+      "class_mean": {
+        "B": 0.9629,
+        "WC": 0.0013
+      },
+      "glob_r16": {
+        "B": 0.7756,
+        "WC": 0.6313
+      },
+      "res_hi": {
+        "B": 0.999,
+        "WC": 0.9464
+      },
+      "post_r16": {
+        "B": 0.7693,
+        "WC": 0.722
+      },
+      "mid_r16": {
+        "B": 0.9934,
+        "WC": 0.7192
+      },
+      "pre_r16": {
+        "B": 0.993,
+        "WC": 0.7151
+      },
+      "shuffled": {
+        "B": 0.999,
+        "WC": 0.0011
+      },
+      "glob_hi": {
+        "B": 0.9913,
+        "WC": 0.8722
+      },
+      "mixed_hi": {
+        "B": 0.9997,
+        "WC": 0.9678
+      },
+      "sparse6": {
+        "B": 0.5724,
+        "WC": 0.4155
+      },
+      "resid_sparse_k6": {
+        "B": 0.9852,
+        "WC": 0.5595
+      },
+      "fp16": {
+        "B": 1.0,
+        "WC": 1.0
+      }
+    }
+  },
+  "models": {
+    "shared": {
+      "coefficients": {
+        "base_r32": 73.905,
+        "w_r32": 0.859,
+        "base_r56": 67.9,
+        "w_r56": 2.323,
+        "c": 5.778
+      },
+      "fit": [
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "res_hi",
+          "obs": 75.3,
+          "fit": 74.72
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "class_mean",
+          "obs": 74.48,
+          "fit": 73.88
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "glob_r16",
+          "obs": 70.7,
+          "fit": 71.92
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "post_r16",
+          "obs": 71.44,
+          "fit": 72.03
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "mid_r16",
+          "obs": 75.08,
+          "fit": 74.45
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "class_mean",
+          "obs": 67.2,
+          "fit": 67.69
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "shuffled",
+          "obs": 67.42,
+          "fit": 67.9
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "sparse6",
+          "obs": 68.2,
+          "fit": 66.39
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "glob_hi",
+          "obs": 69.48,
+          "fit": 69.88
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "res_hi",
+          "obs": 69.5,
+          "fit": 70.09
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "mixed_hi",
+          "obs": 69.9,
+          "fit": 70.15
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "fp16",
+          "obs": 70.62,
+          "fit": 70.22
+        }
+      ],
+      "fit_mae_pp": 0.67,
+      "predicted_r56_r20_seed42": {
+        "glob_r16": 68.07,
+        "post_r16": 68.24,
+        "pre_r16": 69.52,
+        "resid_sparse_k6": 69.11
+      }
+    },
+    "per_pair": {
+      "coefficients": {
+        "base_r32": 74.472,
+        "w_r32": 0.94,
+        "base_r56": 67.297,
+        "w_r56": 2.739,
+        "c_r32": 9.411,
+        "c_r56": 0.577
+      },
+      "fit": [
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "res_hi",
+          "obs": 75.3,
+          "fit": 75.37
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "class_mean",
+          "obs": 74.48,
+          "fit": 74.43
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "glob_r16",
+          "obs": 70.7,
+          "fit": 71.02
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "post_r16",
+          "obs": 71.44,
+          "fit": 71.13
+        },
+        {
+          "pair": "r32x4_r8x4",
+          "arm": "mid_r16",
+          "obs": 75.08,
+          "fit": 75.06
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "class_mean",
+          "obs": 67.2,
+          "fit": 67.28
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "shuffled",
+          "obs": 67.42,
+          "fit": 67.3
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "sparse6",
+          "obs": 68.2,
+          "fit": 68.19
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "glob_hi",
+          "obs": 69.48,
+          "fit": 69.68
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "res_hi",
+          "obs": 69.5,
+          "fit": 69.89
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "mixed_hi",
+          "obs": 69.9,
+          "fit": 69.95
+        },
+        {
+          "pair": "r56_r20",
+          "arm": "fp16",
+          "obs": 70.62,
+          "fit": 70.04
+        }
+      ],
+      "fit_mae_pp": 0.183,
+      "predicted_r56_r20_seed42": {
+        "glob_r16": 68.9,
+        "post_r16": 69.14,
+        "pre_r16": 69.25,
+        "resid_sparse_k6": 68.82
+      }
+    }
+  },
+  "hypotheses": {
+    "TP1": "per_pair has lower mean absolute error than shared on the four R56->R20 arms (glob, post, pre at r=16; class-residual sparse k=6).",
+    "TP2": "The better model has mean absolute error below 0.6 pp on those arms.",
+    "TP3": "Pre-PCA minus Post-PCA is below 1.0 pp on R56->R20 (shared predicts above 1.0)."
+  }
+}
