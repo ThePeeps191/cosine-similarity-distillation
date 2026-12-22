@@ -5,6 +5,7 @@ conditioning, and read the label's value as the horizontal gap between the two c
 coder gains at most log2(K) bits from the label (Gray 1973). Fixed-rate scalar coding has no such cap.
 
     .venv/bin/python scripts/verify_label_value.py                  # two cached teachers
+    .venv/bin/python scripts/verify_label_value.py --transition     # codebook size against class count
     .venv/bin/python scripts/verify_label_value.py --external REPO  # 15 public networks
     .venv/bin/python scripts/verify_label_value.py --summarize-external
 
@@ -155,6 +156,35 @@ def audit(f: torch.Tensor, L: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     return out
 
 
+def transition(path: str) -> dict[str, Any]:
+    """Label value against codebook size k and class count Kc. Fitted on 30k rows, measured on the other 15k."""
+    td = torch.load(path, map_location="cpu", weights_only=False)
+    y, f = td["labels"].long(), td["l3"].float()
+    tr, _ = stratified_split_indices(y, K, 0.1, 0)
+    perm = tr[torch.randperm(len(tr), generator=torch.Generator().manual_seed(1))]
+    fit, ev = perm[:30000], perm[30000:]
+    rows = []
+    settings = [(K, k, st, 0) for k, st in ((32, 12), (64, 8), (128, 6), (256, 5), (512, 5), (1024, 4))]
+    settings += [(kc, 32, 7, s) for kc in (10, 25, 50) for s in range(3)]
+    for kc, k, stages, seed in settings:
+        cls = torch.randperm(K, generator=torch.Generator().manual_seed(100 + seed))[:kc] if kc < K else torch.arange(K)
+        remap = torch.full((K,), -1).scatter_(0, cls, torch.arange(kc))
+        a, b = fit[remap[y[fit]] >= 0], ev[remap[y[ev]] >= 0]
+        ya, yb = remap[y[a]], remap[y[b]]
+        xa, xb = f[a] - f[a].mean(0), f[b] - f[a].mean(0)
+        m = torch.stack([xa[ya == c].mean(0) for c in range(kc)])
+        e = float(xb.pow(2).sum())
+        curve = {}
+        for cond in (False, True):
+            sa, sb = (xa - m[ya], xb - m[yb]) if cond else (xa, xb)
+            rec = residual_vq(sa, [sb], stages, torch.Generator().manual_seed(seed), k=k, dim=f.shape[1])[0]
+            curve[cond] = [(math.log2(k) * (i + 1), float((sb - h).pow(2).sum()) / e) for i, h in enumerate(rec)]
+        vals = [round(g - bits, 2) for bits, d in curve[True] if (g := bits_at(curve[False], d)) is not None]
+        rows.append({"K": kc, "k": k, "class_subset_seed": seed, "log2_K": round(math.log2(kc), 3), "values_by_stage": vals,
+                     "median_value": round(float(np.median(vals)), 2) if vals else None})
+    return {"n_fit": len(fit), "n_eval": len(ev), "settings": rows}
+
+
 def residual_vq_logits(td: dict[str, Any], fit_idx: torch.Tensor, class_cond: bool, stages: int = 4, dim: int = 64) -> tuple[torch.Tensor, int]:
     """Decoded teacher logits for every row from a ``stages``-byte residual-VQ code, and its total size in bytes.
 
@@ -249,9 +279,23 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--external", metavar="REPO")
     ap.add_argument("--summarize-external", action="store_true")
+    ap.add_argument("--transition", choices=[*CACHES, "merge"])
     a = ap.parse_args()
     torch.set_num_threads(3)
-    if a.external:
+    if a.transition == "merge":
+        merged = {}
+        for t in CACHES:
+            with open(f"results/labeltransition_{t}.json") as fh:
+                merged[t] = json.load(fh)
+        with open(OUT.replace(".json", "_transition.json"), "w") as fh:
+            json.dump(merged, fh, indent=1)
+    elif a.transition:
+        res = transition(CACHES[a.transition])
+        with open(f"results/labeltransition_{a.transition}.json", "w") as fh:
+            json.dump(res, fh)
+        for r in res["settings"]:
+            print(a.transition, r["K"], r["k"], r["median_value"], r["values_by_stage"], flush=True)
+    elif a.external:
         external(a.external)
     elif a.summarize_external:
         summarize_external()
