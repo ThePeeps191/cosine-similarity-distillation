@@ -1,10 +1,9 @@
-"""Turnkey CPU Theory Verification, Figure Generation, and ICML Confirmatory Entry Point.
+"""Turnkey Clean-Clone Verification, Figure Regeneration, and ICML Confirmatory Entry Point.
 
 Usage:
-    python main.py                  # Run zero-GPU theory verification + regenerate all paper figures
-    python main.py --run-students   # Also launch the confirmatory CIFAR/STL-10/NLP student pipeline
-
-Every stage is idempotent and skips any run whose tracked artifact or history already exists.
+    python main.py                  # Clean-clone safe: check imports + regenerate all figures from artifacts/*.json
+    python main.py --rebuild-theory # Recompute CPU theory JSONs from cached teacher tensors in results/
+    python main.py --run-students   # Also launch the confirmatory CIFAR/STL-10 student benchmarks (GPU/MPS)
 """
 
 from __future__ import annotations
@@ -26,6 +25,11 @@ from simhash_csd.config import Config
 def main() -> None:
     parser = argparse.ArgumentParser(description="Condition, Then Quantize — Reproducible Entry Point")
     parser.add_argument(
+        "--rebuild-theory",
+        action="store_true",
+        help="Recompute CPU theory & mechanism JSONs from cached teacher features in results/.",
+    )
+    parser.add_argument(
         "--run-students",
         action="store_true",
         help="Also run multi-seed confirmatory student benchmarks (GPU/MPS recommended).",
@@ -39,13 +43,17 @@ def main() -> None:
     print(f"Condition, Then Quantize | Device: {cfg.device}")
     print("=" * 72)
 
-    cpu_cmds = [
-        [py, "scripts/check_imports.py"],
-        [py, "scripts/verify_icml_theory.py"],
-        [py, "scripts/verify_icml_breakthrough_theory.py"],
-        [py, "scripts/generate_icml_figures.py"],
-    ]
-    for cmd in cpu_cmds:
+    cmds: list[list[str]] = [[py, "scripts/check_imports.py"]]
+    if args.rebuild_theory:
+        cmds.extend([
+            [py, "scripts/verify_icml_theory.py"],
+            [py, "scripts/verify_icml_cpu_mechanisms.py"],
+            [py, "scripts/verify_icml_breakthrough_theory.py"],
+            [py, "scripts/verify_icml_unified_metrics.py"],
+        ])
+    cmds.append([py, "scripts/generate_icml_figures.py"])
+
+    for cmd in cmds:
         print(f"[RUN] {' '.join(cmd)}", flush=True)
         subprocess.run(cmd, check=True)
 

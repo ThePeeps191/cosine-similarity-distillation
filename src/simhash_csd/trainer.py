@@ -720,15 +720,19 @@ def train_student(
                 pinv_mean_l: torch.Tensor | None = None
                 extra_inv_bytes = 0
                 if mixed_rebuild_features:
-                    # "One message, decoded twice" (U_from_M): ridge pseudoinverse of W_T packed in INT8
-                    # and deducted from the mixed-bit logit budget for strict iso-byte parity.
+                    # "One message, decoded twice" (U_from_M): centered ridge pseudoinverse of J*W_T
+                    # packed in INT8 (matching pack_mixed_bit_residual's row-centered logits) and
+                    # deducted from the mixed-bit logit budget for strict iso-byte parity.
                     W_t = td_for_art["classifier_weight"].float().cpu()  # (K, d)
-                    d_t = W_t.shape[1]
-                    gram_w = W_t.T @ W_t + 1e-4 * torch.eye(d_t, dtype=torch.float32)
-                    pinv_w = torch.linalg.solve(gram_w, W_t.T)  # (d, K)
+                    W_c = W_t - W_t.mean(dim=0, keepdim=True)  # J * W_T (zero column-mean)
+                    d_t = W_c.shape[1]
+                    gram_w = W_c.T @ W_c + 1e-4 * torch.eye(d_t, dtype=torch.float32)
+                    pinv_w = torch.linalg.solve(gram_w, W_c.T)  # (d, K)
                     pinv_pack = quantize_fingerprints(pinv_w, mode="int8")
                     src_f = tr_idx_fit.cpu().long() if tr_idx_fit is not None else torch.arange(td_for_art["logits"].shape[0])
-                    pinv_mean_l = td_for_art["logits"][src_f].float().mean(dim=0).half()
+                    lg_fit = td_for_art["logits"][src_f].float()
+                    lg_fit_c = lg_fit - lg_fit.mean(dim=1, keepdim=True)
+                    pinv_mean_l = lg_fit_c.mean(dim=0).half()
                     extra_inv_bytes = compute_pack_bytes(pinv_pack) + compute_pack_bytes(pinv_mean_l)
                     budget_b = max(budget_b - extra_inv_bytes, 1024)
 

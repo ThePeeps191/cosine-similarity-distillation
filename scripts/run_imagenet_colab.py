@@ -91,15 +91,24 @@ from simhash_csd.utils import format_bytes, set_seed
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
-PRIORITY_SUITE_ORDER = ["baseline", "simhash_bussgang", "simhash", "sp_online", "kd_online"]
-EXTENDED_IMAGENET_METHODS = [
-    "dual_2bit_global",
+PRIORITY_SUITE_ORDER = [
+    "baseline_fkd",
     "residual_readout_zkd",
-    "residual_readout_dkd",
-    "residual_unified_zkd",
-    "residual_unified_dkd",
+    "global_readout_zkd",
     "mixed_bit_logits",
+    "residual_unified_zkd",
     "sparse_topk_logits",
+    "zkd_online",
+]
+EXTENDED_IMAGENET_METHODS = [
+    "baseline",
+    "simhash_bussgang",
+    "simhash",
+    "sp_online",
+    "kd_online",
+    "dual_2bit_global",
+    "residual_readout_dkd",
+    "residual_unified_dkd",
 ]
 ALL_IMAGENET_METHODS = PRIORITY_SUITE_ORDER + EXTENDED_IMAGENET_METHODS
 _BIT_SHIFTS = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], dtype=torch.uint8)
@@ -1217,6 +1226,17 @@ def profile_gpu_efficiency(
     y = torch.randint(0, num_classes, (batch_size,), device=device)
     idx = torch.arange(batch_size, device=device)
     packed = torch.randint(0, 256, (max(batch_size, 1024), (r + 7) // 8), dtype=torch.uint8, device=device)
+    packed_2b = torch.randint(0, 256, (max(batch_size, 1024), (r + 3) // 4), dtype=torch.uint8, device=device)
+    sk_rt_prof = {
+        "packed_bits": packed_2b, "r": r, "sigma": 0.15,
+        "lloyd_lut": torch.tensor(LLOYD_2BIT_LEVELS, device=device, dtype=torch.float32),
+        "centroids": torch.randn(num_classes, r, device=device) * 0.1,
+        "pre_pca_basis": None, "fallback_bits": None, "fallback_sigma_g": 0.0,
+        "W_proj": torch.randn(num_classes, r, device=device) * 0.1,
+        "class_logits_res": None, "mean_logits": torch.zeros(1, num_classes, device=device),
+        "residual_mode": "class_residual", "residual_pca_mode": "post_pca", "residual_fallback": "none",
+    }
+    synth_logits = torch.randn(batch_size, num_classes, device=device)
 
     rows: dict[str, Any] = {}
     for method in methods:
@@ -1228,9 +1248,13 @@ def profile_gpu_efficiency(
         student = torchvision.models.resnet18(weights=None, num_classes=num_classes).to(device)
         if device.type == "cuda":
             student = student.to(memory_format=torch.channels_last)
-        bg_proj = BussgangProjector(512, r).to(device) if method == "simhash_bussgang" else None
+        bg_proj = (
+            BussgangProjector(512, r, orth_param="matrix_exp" if method == "residual_unified_zkd" else "soft").to(device)
+            if method in ("simhash_bussgang", "residual_unified_zkd")
+            else None
+        )
         teacher = None
-        if method in ("sp_online", "kd_online"):
+        if method in ("sp_online", "kd_online", "zkd_online"):
             w = torchvision.models.ResNet34_Weights.IMAGENET1K_V1 if pretrained_teacher else None
             teacher = torchvision.models.resnet34(weights=w, num_classes=num_classes).to(device).eval()
             if device.type == "cuda":
@@ -1253,12 +1277,14 @@ def profile_gpu_efficiency(
                         t_logits, t_feat = _extract_penultimate(teacher, x)
             logits_f, feat_f = logits.float(), feat.float()
             ce = F.cross_entropy(logits_f, y)
-            if method == "baseline":
+            if method in ("baseline", "baseline_fkd"):
                 loss = ce
             elif method == "kd_online":
                 t_lf = t_logits.float()
                 kl = F.kl_div(F.log_softmax(logits_f, dim=1), F.softmax(t_lf, dim=1), reduction="batchmean")
                 loss = 0.5 * ce + 0.5 * kl
+            elif method == "zkd_online":
+                loss = ce + 9.0 * zkd_loss_fn(logits_f, t_logits.float(), T=2.0)
             elif method == "sp_online":
                 t_ff = t_feat.float()
                 ema_s.mul_(0.9).add_(feat_f.detach().mean(0, keepdim=True), alpha=0.1)
@@ -1266,6 +1292,18 @@ def profile_gpu_efficiency(
                 s_norm = center_and_normalize(feat_f, ema_s)
                 t_norm = center_and_normalize(t_ff, ema_t)
                 loss = ce + 5.0 * csd_jl_relational_loss(s_norm, t_norm, is_1bit=False, tau=0.15, kl_weight=1.0, mse_weight=1.0)
+            elif method in ("global_readout_zkd", "residual_readout_zkd", "residual_unified_zkd"):
+                t_h, t_z = _unpack_batch_2bit_and_readout(sk_rt_prof, idx, y, device)
+                assert t_z is not None
+                loss = ce + 9.0 * zkd_loss_fn(logits_f, t_z, T=2.0)
+                if method == "residual_unified_zkd":
+                    ema_s.mul_(0.9).add_(feat_f.detach().mean(0, keepdim=True), alpha=0.1)
+                    s_norm = center_and_normalize(feat_f, ema_s)
+                    loss = loss + 2.5 * csd_jl_relational_loss(s_norm, t_h, is_1bit=False, tau=0.15, kl_weight=1.0, mse_weight=1.0)
+                    assert bg_proj is not None
+                    loss = loss + 5.0 * bussgang_1bit_loss(bg_proj, feat_f - ema_s, t_h, mode="orth_cos", orth_weight=0.0)
+            elif method in ("mixed_bit_logits", "sparse_topk_logits"):
+                loss = ce + 9.0 * zkd_loss_fn(logits_f, synth_logits, T=2.0)
             else:
                 ema_s.mul_(0.9).add_(feat_f.detach().mean(0, keepdim=True), alpha=0.1)
                 s_norm = center_and_normalize(feat_f, ema_s)
@@ -1307,7 +1345,9 @@ def profile_gpu_efficiency(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    dual_ms = rows["simhash_bussgang"]["ms_per_step"]
+    ro_ms = rows.get("residual_readout_zkd", rows.get("simhash_bussgang", {})).get("ms_per_step", 0.0)
+    uni_ms = rows.get("residual_unified_zkd", rows.get("simhash_bussgang", {})).get("ms_per_step", 0.0)
+    online_ms = rows.get("zkd_online", rows.get("kd_online", rows.get("sp_online", {}))).get("ms_per_step", 0.0)
     summary = {
         "device": gpu_name,
         "precision": "bf16" if use_bf16 else ("tf32" if allow_tf32 else "fp32_strict"),
@@ -1315,8 +1355,8 @@ def profile_gpu_efficiency(
         "batch_size": batch_size,
         "r": r,
         "note": "Synthetic on-device tensors (GPU compute only; run --stage profile_loader for real JPEG decode throughput).",
-        "speedup_dual_vs_sp_online": round(rows["sp_online"]["ms_per_step"] / max(dual_ms, 1e-9), 3),
-        "speedup_dual_vs_kd_online": round(rows["kd_online"]["ms_per_step"] / max(dual_ms, 1e-9), 3),
+        "speedup_readout_vs_online": round(online_ms / max(ro_ms, 1e-9), 3) if ro_ms > 0 and online_ms > 0 else None,
+        "speedup_unified_vs_online": round(online_ms / max(uni_ms, 1e-9), 3) if uni_ms > 0 and online_ms > 0 else None,
         "methods": rows,
     }
     out_path = os.path.join(work_dir, "imagenet_gpu_efficiency_profile.json")
@@ -1931,6 +1971,12 @@ def extract_imagenet_logit_baseline(
     M = num_crops if is_3d else 1
     total_rows = N * M
 
+    # Slice teacher logits when running reduced-class pilots (label_remap maps orig_cls -> [0..num_classes-1])
+    active_cls_idx: torch.Tensor | None = None
+    if label_remap is not None:
+        inv_map = {new_c: orig_c for orig_c, new_c in label_remap.items()}
+        active_cls_idx = torch.tensor([inv_map[i] for i in range(num_classes)], dtype=torch.long)
+
     if codec == "sparse_topk":
         # True streaming sparse packing (ZERO full N x M x K logit tensor in RAM!)
         k_eff = min(int(top_m), num_classes)
@@ -1944,12 +1990,16 @@ def extract_imagenet_logit_baseline(
                 imgs, _, idx, _ = batch
                 lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
                 lg_b = lg.float().cpu()
+                if active_cls_idx is not None and lg_b.shape[-1] > num_classes:
+                    lg_b = lg_b[:, active_cls_idx]
                 flat_i = idx.long()
             else:
                 views, _, idx = batch
                 B, V, C, H, W = views.shape
                 lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
                 lg = lg.float().reshape(B, V, -1).cpu()
+                if active_cls_idx is not None and lg.shape[-1] > num_classes:
+                    lg = lg[:, :, active_cls_idx]
                 if is_3d:
                     lg_b = lg.reshape(B * V, -1)
                     flat_i = (idx.long().unsqueeze(1) * M + torch.arange(M).unsqueeze(0)).reshape(-1)
@@ -1979,7 +2029,10 @@ def extract_imagenet_logit_baseline(
                 imgs, y_b, idx, _ = batch
                 labels_all[idx] = y_b.long()
                 lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
-                logits_fp16[idx] = lg.half().cpu()
+                lg_c = lg.float().cpu()
+                if active_cls_idx is not None and lg_c.shape[-1] > num_classes:
+                    lg_c = lg_c[:, active_cls_idx]
+                logits_fp16[idx] = lg_c.half()
             else:
                 views, y_b, idx = batch
                 if label_remap is not None:
@@ -1988,11 +2041,13 @@ def extract_imagenet_logit_baseline(
                 B, V, C, H, W = views.shape
                 lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
                 lg = lg.float().reshape(B, V, -1).cpu()
+                if active_cls_idx is not None and lg.shape[-1] > num_classes:
+                    lg = lg[:, :, active_cls_idx]
                 logits_fp16[idx] = (lg if is_3d else lg.mean(dim=1)).half()
         flat_logits = logits_fp16.reshape(-1, num_classes)
         flat_labels = labels_all.unsqueeze(1).expand(N, M).reshape(-1) if is_3d else labels_all
         budget = target_total_bytes if target_total_bytes > 0 else int(flat_logits.shape[0] * 32 + num_classes * (num_classes + 2) + 4096)
-        pack = _pack_mixed_bit_residual_streaming(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes)
+        pack = _pack_mixed_bit_residual_streaming(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes, chunk_n=4096)
         pack["num_crops"] = M
 
     if teacher_model is None:
@@ -2039,7 +2094,7 @@ def _resolve_or_extract_artifact(
     teacher_model: nn.Module | None = None,
 ) -> str | None:
     """Single unified method-to-artifact resolver used by extract, train, both, pilot, and suite."""
-    if method in ("baseline", "sp_online", "kd_online"):
+    if method in ("baseline", "baseline_fkd", "sp_online", "kd_online", "zkd_online"):
         return None
     if method in ("simhash", "simhash_bussgang"):
         return extract_imagenet_sketches(
@@ -2057,13 +2112,25 @@ def _resolve_or_extract_artifact(
             quant_mode="2bit_lloyd", residual_mode="none", residual_fallback="none",
             save_classifier_readout=False, num_classes=num_classes, label_remap=label_remap,
         )
-    if method in ("residual_readout_zkd", "residual_readout_dkd", "residual_unified_zkd", "residual_unified_dkd"):
-        eff_res = residual_mode if residual_mode in ("none", "class_residual") else "class_residual"
+    if method == "global_readout_zkd":
         return extract_imagenet_sketches(
             data_dir, work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed,
             batch_size=batch_size, num_workers=num_workers, seed=seed, subset_indices=subset_indices,
             tag=tag, img_size=img_size, teacher_model=teacher_model,
-            quant_mode="2bit_lloyd", residual_mode=eff_res, residual_pca_mode=residual_pca_mode,
+            quant_mode="2bit_lloyd", residual_mode="none", residual_pca_mode="post_pca",
+            residual_fallback="none", save_classifier_readout=True,
+            num_classes=num_classes, label_remap=label_remap,
+        )
+    if method in ("residual_readout_zkd", "residual_readout_dkd", "residual_unified_zkd", "residual_unified_dkd"):
+        if residual_mode == "none":
+            raise ValueError(
+                f"Method '{method}' requires residual_mode='class_residual' (use 'global_readout_zkd' for global 2-bit)."
+            )
+        return extract_imagenet_sketches(
+            data_dir, work_dir, r=r, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed,
+            batch_size=batch_size, num_workers=num_workers, seed=seed, subset_indices=subset_indices,
+            tag=tag, img_size=img_size, teacher_model=teacher_model,
+            quant_mode="2bit_lloyd", residual_mode="class_residual", residual_pca_mode=residual_pca_mode,
             residual_fallback=residual_fallback, save_classifier_readout=True,
             num_classes=num_classes, label_remap=label_remap,
         )
@@ -2165,6 +2232,7 @@ def train_imagenet_student(
     r, eta_r, payload_bytes = 0, 1.0, 0
     offline_feature_methods = (
         "simhash", "simhash_bussgang", "dual_2bit_global",
+        "global_readout_zkd",
         "residual_readout_zkd", "residual_readout_dkd",
         "residual_unified_zkd", "residual_unified_dkd",
     )
@@ -2208,7 +2276,7 @@ def train_imagenet_student(
             mixed_rt = _prepare_mixed_bit_runtime(sk["pack"], device=device)
         elif method == "sparse_topk_logits":
             sparse_pack = sk["pack"]
-    elif method in ("sp_online", "kd_online"):
+    elif method in ("sp_online", "kd_online", "zkd_online"):
         if teacher_model is not None:
             teacher = teacher_model.to(device).eval()
         else:
@@ -2219,7 +2287,11 @@ def train_imagenet_student(
             p.requires_grad = False
         payload_bytes = int(sum(p.numel() * p.element_size() for p in teacher.parameters()))
 
-    use_fkd_aug = (train_aug == "fkd") or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits", "sparse_topk_logits")) and crop_mode == "fkd_kcrop")
+    use_fkd_aug = (
+        (train_aug == "fkd")
+        or (method == "baseline_fkd" and crop_mode == "fkd_kcrop")
+        or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits", "sparse_topk_logits")) and crop_mode == "fkd_kcrop")
+    )
     if use_fkd_aug:
         train_ds: Dataset = FKDCropTrainImageFolder(
             train_root, num_crops=num_crops, crop_seed=crop_seed, size=img_size,
@@ -2427,8 +2499,11 @@ def train_imagenet_student(
                 logits_f, feat_f = logits.float(), feat.float()
                 ce = F.cross_entropy(logits_f, targets)
 
-                if method == "baseline":
+                if method in ("baseline", "baseline_fkd"):
                     loss = ce
+                elif method == "zkd_online":
+                    t_logits_f = t_logits.float()
+                    loss = ce + (warm * 9.0) * zkd_loss_fn(logits_f, t_logits_f, T=2.0)
                 elif method == "kd_online":
                     t_logits_f = t_logits.float()
                     kl = F.kl_div(
@@ -2472,7 +2547,7 @@ def train_imagenet_student(
                     if bg_proj is not None and lam_bg > 0.0:
                         l_bg = bussgang_1bit_loss(bg_proj, s_norm, t_b, mode="orth_cos", orth_weight=1.0)
                         loss = loss + warm * lam_bg * l_bg
-                elif method in ("dual_2bit_global", "residual_readout_zkd", "residual_readout_dkd", "residual_unified_zkd", "residual_unified_dkd"):
+                elif method in ("dual_2bit_global", "global_readout_zkd", "residual_readout_zkd", "residual_readout_dkd", "residual_unified_zkd", "residual_unified_dkd"):
                     assert sk_runtime is not None
                     t_h, t_z = _unpack_batch_2bit_and_readout(sk_runtime, idx, targets, device, crop_k=crop_k)
                     loss = ce
@@ -2493,7 +2568,7 @@ def train_imagenet_student(
                         if bg_proj is not None and w_bg > 0.0:
                             l_bg = bussgang_1bit_loss(bg_proj, s_bg, t_h, mode="orth_cos", orth_weight=0.0)
                             loss = loss + warm * w_bg * l_bg
-                    if method in ("residual_readout_zkd", "residual_unified_zkd"):
+                    if method in ("global_readout_zkd", "residual_readout_zkd", "residual_unified_zkd"):
                         assert t_z is not None
                         loss = loss + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
                     elif method in ("residual_readout_dkd", "residual_unified_dkd"):
@@ -2820,23 +2895,24 @@ def run_heldout_pilot(
 
         # Phase 2: Codec control (Global vs Post-PCA vs Pre-PCA vs Pre-PCA+min_kl — any can legitimately win!)
         p2_specs = [
-            ("codec_glob_ro", "none", "post_pca", "none"),
-            ("codec_post_ro", "class_residual", "post_pca", "none"),
-            ("codec_pre_ro", "class_residual", "pre_pca", "none"),
-            ("codec_pre_fb_minkl", "class_residual", "pre_pca", "min_kl"),
+            ("codec_glob_ro", "global_readout_zkd", "none", "post_pca", "none"),
+            ("codec_post_ro", "residual_readout_zkd", "class_residual", "post_pca", "none"),
+            ("codec_pre_ro", "residual_readout_zkd", "class_residual", "pre_pca", "none"),
+            ("codec_pre_fb_minkl", "residual_readout_zkd", "class_residual", "pre_pca", "min_kl"),
         ]
-        for k2, rm2, pm2, fb2 in p2_specs:
-            _run_4p(k2, "residual_readout_zkd", best_cm, best_r, res_m=rm2, pca_m=pm2, fb_m=fb2)
+        for k2, meth2, rm2, pm2, fb2 in p2_specs:
+            _run_4p(k2, meth2, best_cm, best_r, res_m=rm2, pca_m=pm2, fb_m=fb2)
             if pilot_incomplete:
                 return _incomplete_return()
-        win_k2, win_res_m, win_pca_m, win_fb = max(p2_specs, key=lambda sp: phase_res[sp[0]]["final_top1"])
+        win_k2, win_ro_meth, win_res_m, win_pca_m, win_fb = max(p2_specs, key=lambda sp: phase_res[sp[0]]["final_top1"])
         win_bytes = int(phase_res[win_k2]["payload_bytes"])
 
         # Phase 3: Consumer control (Readout vs Unified under winning codec)
-        _run_4p("cons_unified", "residual_unified_zkd", best_cm, best_r, res_m=win_res_m, pca_m=win_pca_m, fb_m=win_fb, lam_rel=5.0, lam_bg=10.0)
+        uni_meth = "residual_unified_zkd" if win_res_m == "class_residual" else "dual_2bit_global"
+        _run_4p("cons_unified", uni_meth, best_cm, best_r, res_m=win_res_m, pca_m=win_pca_m, fb_m=win_fb, lam_rel=5.0, lam_bg=10.0)
         if pilot_incomplete:
             return _incomplete_return()
-        win_method = "residual_unified_zkd" if phase_res["cons_unified"]["final_top1"] >= phase_res[win_k2]["final_top1"] else "residual_readout_zkd"
+        win_method = uni_meth if phase_res["cons_unified"]["final_top1"] >= phase_res[win_k2]["final_top1"] else win_ro_meth
 
         # Phase 4: Competitive controls (Mixed-Bit Logits & Sparse Top-k under matched byte cap)
         m_views = num_crops if best_cm == "fkd_kcrop" else 1
@@ -3171,9 +3247,12 @@ def run_priority_suite(
             logit_loss=str(cfg.get("logit_loss", "zkd")),
             eval_val_during_train=bool(cfg.get("eval_val_during_train", True)),
         )
+        run_key = f"{method}_r{int(cfg['r'])}_{str(cfg['crop_mode'])}_m{int(cfg['num_crops'])}_s{seed}"
         results[method] = res
+        keyed_results = dict(prev_suite.get("runs", {})) if (os.path.exists(out_path) and isinstance(locals().get("prev_suite"), dict)) else {}
+        keyed_results[run_key] = res
         with open(out_path, "w") as f:
-            json.dump({"config": cfg, "priority_order": run_order, "methods": results}, f, indent=2)
+            json.dump({"config": cfg, "priority_order": run_order, "methods": results, "runs": keyed_results}, f, indent=2)
         if not res["completed"]:
             break
 
@@ -3207,17 +3286,18 @@ def main() -> None:
     p.add_argument("--work-dir", required=True, help="Writable persistent checkpoint & summary directory (e.g., Drive)")
     p.add_argument("--local-ckpt-dir", default=None, help="Optional fast local SSD dir for per-epoch checkpoints (synced to work-dir periodically)")
     p.add_argument("--drive-sync-every", type=int, default=5, help="Copy local checkpoint to work-dir every N epochs")
-    p.add_argument("--method", default="simhash_bussgang", choices=ALL_IMAGENET_METHODS)
+    p.add_argument("--method", default="residual_readout_zkd", choices=ALL_IMAGENET_METHODS)
     p.add_argument("--suite-methods", nargs="+", default=None, choices=ALL_IMAGENET_METHODS)
-    p.add_argument("--quant-mode", default="1bit", choices=["1bit", "2bit_lloyd"])
-    p.add_argument("--residual-mode", default="none", choices=["none", "class_residual"])
+    p.add_argument("--quant-mode", default="2bit_lloyd", choices=["1bit", "2bit_lloyd"])
+    p.add_argument("--residual-mode", default="class_residual", choices=["none", "class_residual"])
     p.add_argument("--residual-pca-mode", default="pre_pca", choices=["post_pca", "pre_pca"])
-    p.add_argument("--residual-fallback", default="none", choices=["none", "argmax", "norm", "min_kl"])
+    p.add_argument("--residual-fallback", default="min_kl", choices=["none", "argmax", "norm", "min_kl"])
     p.add_argument("--logit-loss", default="zkd", choices=["zkd", "dkd"])
     p.add_argument("--sparse-top-m", type=int, default=0, help="0 = auto-matched to exact locked codec bytes")
     p.add_argument("--target-total-bytes", type=int, default=0)
     p.add_argument("--pilot-mode", default="icml_4phase", choices=["legacy_1bit", "icml_4phase"])
-    p.add_argument("--final-val-only", action="store_true", help="Evaluate official ImageNet val/ only on the final epoch")
+    p.add_argument("--final-val-only", action="store_true", default=True, help="Evaluate official ImageNet val/ only on the final epoch (default True)")
+    p.add_argument("--eval-val-every-epoch", action="store_true", help="Override default final-val-only hygiene and evaluate val/ every epoch")
     p.add_argument("--crop-mode", default="multiview_5avg", choices=["center_1view", "multiview_5avg", "fkd_kcrop"])
     p.add_argument("--train-aug", default="auto", choices=["auto", "standard", "fkd"])
     p.add_argument("--num-crops", type=int, default=4, help="Number of deterministic crops K for fkd_kcrop mode")
@@ -3292,7 +3372,7 @@ def main() -> None:
         lock_exists = os.path.exists(os.path.join(args.work_dir, "locked_imagenet_config.json"))
         override: dict[str, Any] = {
             "kd_alpha": args.kd_alpha, "kd_temp": args.kd_temp, "logit_loss": args.logit_loss,
-            "eval_val_during_train": not args.final_val_only,
+            "eval_val_during_train": bool(args.eval_val_every_epoch),
         }
         if args.sparse_top_m > 0:
             override["sparse_top_m_override"] = args.sparse_top_m
@@ -3361,7 +3441,7 @@ def main() -> None:
             use_bf16=args.bf16, allow_tf32=args.tf32, num_workers=args.num_workers,
             seed=args.seed, max_hours=args.max_hours,
             local_ckpt_dir=args.local_ckpt_dir, drive_sync_every=args.drive_sync_every,
-            logit_loss=args.logit_loss, eval_val_during_train=not args.final_val_only,
+            logit_loss=args.logit_loss, eval_val_during_train=bool(args.eval_val_every_epoch),
         )
 
 

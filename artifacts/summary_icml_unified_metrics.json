@@ -1,0 +1,418 @@
+{
+  "r56_student_predictor_audit": {
+    "codecs": {
+      "centroid_only": {
+        "label": "Centroid-Only",
+        "val_last_s42": 67.0,
+        "zkl_t2": 0.2165,
+        "wc_cos": 0.0006,
+        "nt_wc_cos": 9e-05,
+        "wc_r2": 0.0
+      },
+      "class_mean": {
+        "label": "Class-Mean",
+        "val_last_s42": 67.2,
+        "zkl_t2": 0.21687,
+        "wc_cos": 0.00064,
+        "nt_wc_cos": 0.00017,
+        "wc_r2": 0.0
+      },
+      "shuffled_resid": {
+        "label": "Shuffled-Resid",
+        "val_last_s42": 67.42,
+        "zkl_t2": 0.31005,
+        "wc_cos": 0.0036,
+        "nt_wc_cos": 0.00348,
+        "wc_r2": -0.86251
+      },
+      "flat_sparse_6": {
+        "label": "Flat Sparse-6",
+        "val_last_s42": 68.2,
+        "zkl_t2": 0.59904,
+        "wc_cos": 0.42191,
+        "nt_wc_cos": 0.41616,
+        "wc_r2": -0.18718
+      },
+      "glob_r60": {
+        "label": "Global r60 (G_L)",
+        "val_last_s42": 69.48,
+        "zkl_t2": 0.03922,
+        "wc_cos": 0.87422,
+        "nt_wc_cos": 0.87349,
+        "wc_r2": 0.76047
+      },
+      "res_r60": {
+        "label": "Resid r60 (L)",
+        "val_last_s42": 69.5,
+        "zkl_t2": 0.01778,
+        "wc_cos": 0.94545,
+        "nt_wc_cos": 0.94544,
+        "wc_r2": 0.89174
+      },
+      "mixed_bit": {
+        "label": "Mixed-Bit (M)",
+        "val_last_s42": 69.9,
+        "zkl_t2": 0.0098,
+        "wc_cos": 0.968,
+        "nt_wc_cos": 0.968,
+        "wc_r2": 0.93872
+      },
+      "fp16_oracle": {
+        "label": "FP16 Oracle",
+        "val_last_s42": 70.62,
+        "zkl_t2": 0.0,
+        "wc_cos": 1.0,
+        "nt_wc_cos": 1.0,
+        "wc_r2": 1.0
+      }
+    },
+    "correlations": {
+      "neg_zkl": {
+        "spearman": 0.7619,
+        "pearson": 0.6377
+      },
+      "wc_cos": {
+        "spearman": 1.0,
+        "pearson": 0.9757
+      },
+      "nt_wc_cos": {
+        "spearman": 1.0,
+        "pearson": 0.9759
+      },
+      "wc_r2": {
+        "spearman": 0.8024,
+        "pearson": 0.8579
+      }
+    }
+  },
+  "prepca_decomposition_and_two_basis": {
+    "r32x4_45k": {
+      "d": 256,
+      "K": 100,
+      "tr_sigma_b": 0.8259,
+      "tr_sigma_w": 0.1741,
+      "ranks": [
+        {
+          "r": 8,
+          "omit_centroid_energy": 0.589174,
+          "subspace_reallocation": 0.004482,
+          "theorem_sum": 0.593656,
+          "observed_unquant_diff": 0.59366,
+          "tr_zkl_global": 1.32753,
+          "tr_zkl_post": 1.26571,
+          "tr_zkl_mid": 0.10015,
+          "tr_zkl_pre": 0.09877,
+          "val_zkl_global": 1.33627,
+          "val_zkl_1basis_fb": 0.07804,
+          "val_zkl_2basis_fb": 0.07657,
+          "wc_cos_global": 0.35764,
+          "wc_cos_mid": 0.49961,
+          "wc_cos_pre": 0.49621
+        },
+        {
+          "r": 16,
+          "omit_centroid_energy": 0.450901,
+          "subspace_reallocation": 0.007268,
+          "theorem_sum": 0.458169,
+          "observed_unquant_diff": 0.458173,
+          "tr_zkl_global": 0.91497,
+          "tr_zkl_post": 0.83099,
+          "tr_zkl_mid": 0.08145,
+          "tr_zkl_pre": 0.0775,
+          "val_zkl_global": 0.92118,
+          "val_zkl_1basis_fb": 0.0566,
+          "val_zkl_2basis_fb": 0.05585,
+          "wc_cos_global": 0.48012,
+          "wc_cos_mid": 0.63671,
+          "wc_cos_pre": 0.64767
+        },
+        {
+          "r": 32,
+          "omit_centroid_energy": 0.252178,
+          "subspace_reallocation": 0.006955,
+          "theorem_sum": 0.259133,
+          "observed_unquant_diff": 0.259136,
+          "tr_zkl_global": 0.4305,
+          "tr_zkl_post": 0.33935,
+          "tr_zkl_mid": 0.05275,
+          "tr_zkl_pre": 0.04974,
+          "val_zkl_global": 0.43453,
+          "val_zkl_1basis_fb": 0.03148,
+          "val_zkl_2basis_fb": 0.03085,
+          "wc_cos_global": 0.6155,
+          "wc_cos_mid": 0.79706,
+          "wc_cos_pre": 0.80315
+        },
+        {
+          "r": 64,
+          "omit_centroid_energy": 0.047074,
+          "subspace_reallocation": 0.003003,
+          "theorem_sum": 0.050077,
+          "observed_unquant_diff": 0.05008,
+          "tr_zkl_global": 0.08204,
+          "tr_zkl_post": 0.03471,
+          "tr_zkl_mid": 0.02562,
+          "tr_zkl_pre": 0.0249,
+          "val_zkl_global": 0.08166,
+          "val_zkl_1basis_fb": 0.01151,
+          "val_zkl_2basis_fb": 0.01147,
+          "wc_cos_global": 0.72471,
+          "wc_cos_mid": 0.91348,
+          "wc_cos_pre": 0.91473
+        },
+        {
+          "r": 124,
+          "omit_centroid_energy": 0.000109,
+          "subspace_reallocation": 0.000454,
+          "theorem_sum": 0.000563,
+          "observed_unquant_diff": 0.000565,
+          "tr_zkl_global": 0.02827,
+          "tr_zkl_post": 0.01915,
+          "tr_zkl_mid": 0.01919,
+          "tr_zkl_pre": 0.01927,
+          "val_zkl_global": 0.02836,
+          "val_zkl_1basis_fb": 0.00678,
+          "val_zkl_2basis_fb": 0.00679,
+          "wc_cos_global": 0.81031,
+          "wc_cos_mid": 0.94936,
+          "wc_cos_pre": 0.9492
+        }
+      ]
+    },
+    "r56_45k": {
+      "d": 64,
+      "K": 100,
+      "tr_sigma_b": 0.62939,
+      "tr_sigma_w": 0.3706,
+      "ranks": [
+        {
+          "r": 8,
+          "omit_centroid_energy": 0.35337,
+          "subspace_reallocation": 0.008881,
+          "theorem_sum": 0.362251,
+          "observed_unquant_diff": 0.362253,
+          "tr_zkl_global": 0.44072,
+          "tr_zkl_post": 0.40608,
+          "tr_zkl_mid": 0.13209,
+          "tr_zkl_pre": 0.13344,
+          "val_zkl_global": 0.44157,
+          "val_zkl_1basis_fb": 0.12767,
+          "val_zkl_2basis_fb": 0.12671,
+          "wc_cos_global": 0.48556,
+          "wc_cos_mid": 0.55841,
+          "wc_cos_pre": 0.55562
+        },
+        {
+          "r": 16,
+          "omit_centroid_energy": 0.21935,
+          "subspace_reallocation": 0.011304,
+          "theorem_sum": 0.230655,
+          "observed_unquant_diff": 0.230656,
+          "tr_zkl_global": 0.25692,
+          "tr_zkl_post": 0.21611,
+          "tr_zkl_mid": 0.08741,
+          "tr_zkl_pre": 0.08831,
+          "val_zkl_global": 0.2573,
+          "val_zkl_1basis_fb": 0.08356,
+          "val_zkl_2basis_fb": 0.08277,
+          "wc_cos_global": 0.63663,
+          "wc_cos_mid": 0.71771,
+          "wc_cos_pre": 0.71633
+        },
+        {
+          "r": 32,
+          "omit_centroid_energy": 0.066841,
+          "subspace_reallocation": 0.006185,
+          "theorem_sum": 0.073026,
+          "observed_unquant_diff": 0.073027,
+          "tr_zkl_global": 0.09472,
+          "tr_zkl_post": 0.05824,
+          "tr_zkl_mid": 0.03859,
+          "tr_zkl_pre": 0.03929,
+          "val_zkl_global": 0.09453,
+          "val_zkl_1basis_fb": 0.03613,
+          "val_zkl_2basis_fb": 0.03604,
+          "wc_cos_global": 0.79181,
+          "wc_cos_mid": 0.87725,
+          "wc_cos_pre": 0.87568
+        },
+        {
+          "r": 60,
+          "omit_centroid_energy": 0.000408,
+          "subspace_reallocation": 0.000127,
+          "theorem_sum": 0.000536,
+          "observed_unquant_diff": 0.000536,
+          "tr_zkl_global": 0.03922,
+          "tr_zkl_post": 0.01778,
+          "tr_zkl_mid": 0.01786,
+          "tr_zkl_pre": 0.0179,
+          "val_zkl_global": 0.03921,
+          "val_zkl_1basis_fb": 0.01575,
+          "val_zkl_2basis_fb": 0.0157,
+          "wc_cos_global": 0.87422,
+          "wc_cos_mid": 0.94545,
+          "wc_cos_pre": 0.9454
+        }
+      ]
+    }
+  },
+  "causal_2d_phase_diagram": {
+    "alphas": [
+      0.25,
+      0.5,
+      0.75,
+      1.0,
+      1.5,
+      2.0
+    ],
+    "pis": [
+      0.0,
+      0.01,
+      0.02,
+      0.05,
+      0.1,
+      0.25
+    ],
+    "grid": [
+      {
+        "alpha": 0.25,
+        "rho": 0.7641,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.8365,
+          "0.01": 0.8401,
+          "0.02": 0.8443,
+          "0.05": 0.8572,
+          "0.1": 0.8725,
+          "0.25": 0.9102
+        }
+      },
+      {
+        "alpha": 0.5,
+        "rho": 0.4474,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.7507,
+          "0.01": 0.7919,
+          "0.02": 0.8299,
+          "0.05": 0.9075,
+          "0.1": 0.9712,
+          "0.25": 0.9805
+        }
+      },
+      {
+        "alpha": 0.75,
+        "rho": 0.2646,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.7697,
+          "0.01": 0.9596,
+          "0.02": 1.1245,
+          "0.05": 1.4221,
+          "0.1": 1.5566,
+          "0.25": 1.2643
+        }
+      },
+      {
+        "alpha": 1.0,
+        "rho": 0.1683,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.6724,
+          "0.01": 1.0923,
+          "0.02": 1.4387,
+          "0.05": 2.1043,
+          "0.1": 2.3681,
+          "0.25": 1.6013
+        }
+      },
+      {
+        "alpha": 1.5,
+        "rho": 0.0825,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.3267,
+          "0.01": 1.113,
+          "0.02": 1.7587,
+          "0.05": 3.052,
+          "0.1": 3.6324,
+          "0.25": 2.1002
+        }
+      },
+      {
+        "alpha": 2.0,
+        "rho": 0.0482,
+        "kl_ratio_res_over_glob": {
+          "0.0": 0.1529,
+          "0.01": 1.1235,
+          "0.02": 1.9653,
+          "0.05": 3.646,
+          "0.1": 4.3983,
+          "0.25": 2.3852
+        }
+      }
+    ]
+  },
+  "bge_kmeans_prepca": {
+    "global_2bit_r128": {
+      "bytes_per_sent": 32.0,
+      "eta": 0.81347,
+      "mean_cos": 0.84576,
+      "mse": 0.2841
+    },
+    "k64_total32_r116": {
+      "K_c": 64,
+      "r": 116,
+      "bytes_per_sent": 31.063,
+      "rho": 0.72471,
+      "eta_u": 0.72508,
+      "mean_cos": 0.85666,
+      "cos_delta": 0.0109,
+      "mse": 0.26483,
+      "mse_gain": 1.0728
+    },
+    "k64_row32_r124": {
+      "K_c": 64,
+      "r": 124,
+      "bytes_per_sent": 33.063,
+      "rho": 0.72471,
+      "eta_u": 0.74242,
+      "mean_cos": 0.86337,
+      "cos_delta": 0.01761,
+      "mse": 0.25345,
+      "mse_gain": 1.1209
+    },
+    "k256_total32_r100": {
+      "K_c": 256,
+      "r": 100,
+      "bytes_per_sent": 31.253,
+      "rho": 0.63094,
+      "eta_u": 0.66567,
+      "mean_cos": 0.85656,
+      "cos_delta": 0.0108,
+      "mse": 0.2645,
+      "mse_gain": 1.0741
+    },
+    "k256_row32_r124": {
+      "K_c": 256,
+      "r": 124,
+      "bytes_per_sent": 37.253,
+      "rho": 0.63094,
+      "eta_u": 0.72344,
+      "mean_cos": 0.8753,
+      "cos_delta": 0.02954,
+      "mse": 0.23262,
+      "mse_gain": 1.2213
+    }
+  },
+  "longitudinal_23ckpt_comparison": {
+    "n_checkpoints": 23,
+    "naive_1_over_rho_median_pct": 1.95,
+    "naive_1_over_rho_mean_pct": 3.1,
+    "naive_1_over_rho_max_pct": 16.03,
+    "beta_pred_median_pct": 0.6,
+    "beta_pred_mean_pct": 0.87,
+    "beta_pred_max_pct": 3.6,
+    "beta_wins_count": 17
+  },
+  "bit_doubling_constants": {
+    "q_1_to_2": 0.4712,
+    "q_2_to_4": 0.1665,
+    "q_4_to_8": 0.0134
+  }
+}

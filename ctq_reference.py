@@ -261,7 +261,7 @@ def extract_class_residual_sketches(
                 lg_g = vg @ w_hat.T + ml
 
             def _z(v: torch.Tensor) -> torch.Tensor:
-                return (v - v.mean(dim=-1, keepdim=True)) / v.std(dim=-1, keepdim=True).clamp(min=1e-7)
+                return (v - v.mean(dim=-1, keepdim=True)) / (v.std(dim=-1, keepdim=True) + 1e-7)
 
             pt = F.softmax(_z(t_logits_cpu) / 2.0, dim=-1)
             kl_g = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(_z(lg_g) / 2.0, dim=-1))).sum(dim=-1)
@@ -418,7 +418,7 @@ def zkd_readout_loss(student_logits: torch.Tensor, target_logits: torch.Tensor, 
     """Scale-invariant Z-score standardized KL distillation loss for Tier II readout logits."""
     def _z(x: torch.Tensor) -> torch.Tensor:
         x = x.float()
-        return (x - x.mean(dim=-1, keepdim=True)) / x.std(dim=-1, keepdim=True).clamp(min=1e-7)
+        return (x - x.mean(dim=-1, keepdim=True)) / (x.std(dim=-1, keepdim=True) + 1e-7)
 
     p_t = F.softmax(_z(target_logits) / temperature, dim=-1)
     log_p_s = F.log_softmax(_z(student_logits) / temperature, dim=-1)

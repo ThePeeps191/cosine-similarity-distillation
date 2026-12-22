@@ -408,8 +408,11 @@ def run_fallback_and_nullspace_stage(cfg: Config, seeds: list[int] = [42], only:
     }
     if os.path.exists(out_path):
         old = json.load(open(out_path))
-        if old.get("codec_version") == CODEC_VERSION and old.get("teacher_sha1") == t_sha:
+        if old.get("teacher_sha1") == t_sha:
+            # Preserve previously verified entries across codec-version bumps (never silently erase!)
             summary["candidates"].update(old.get("candidates", {}))
+            if old.get("codec_version") != CODEC_VERSION:
+                summary["prior_codec_version"] = old.get("codec_version")
 
     for tag, kw in cands:
         kw_for_hash = {k: ("pert10_s777" if k == "cond_labels_override" else v) for k, v in kw.items()}
@@ -505,8 +508,10 @@ def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [
     }
     if os.path.exists(out_path):
         old = json.load(open(out_path))
-        if old.get("teacher_sha1") == t_sha and old.get("codec_version") == CODEC_VERSION:
+        if old.get("teacher_sha1") == t_sha:
             summary["methods"].update(old.get("methods", {}))
+            if old.get("codec_version") != CODEC_VERSION:
+                summary["prior_codec_version"] = old.get("codec_version")
 
     for tag, spec in arms:
         chash = _cfg_hash({"teacher_sha1": t_sha, "codec": CODEC_VERSION, "epochs": epochs, "spec": spec})
@@ -714,15 +719,21 @@ def _get_cifar_confirm_registry(teacher_arch: str, student_arch: str) -> tuple[d
         ("glob_r16_ro", {**base, **orth, "r": 16, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
     ]
     if is_r56:
-        arms.append((
-            "u_from_m",
-            dict(
-                method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual",
-                lam_rel=2.5, tau_rel=0.15, lam_bussgang=5.0, bussgang_mode="orth_cos",
-                bussgang_orth_param="matrix_exp", bussgang_orth_weight=0.0, proj_weight_decay=0.0,
-                student_bg_norm="center_raw", mixed_rebuild_features=True, **off_kw,
+        arms.extend([
+            (
+                "u_from_m",
+                dict(
+                    method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual",
+                    lam_rel=2.5, tau_rel=0.15, lam_bussgang=5.0, bussgang_mode="orth_cos",
+                    bussgang_orth_param="matrix_exp", bussgang_orth_weight=0.0, proj_weight_decay=0.0,
+                    student_bg_norm="center_raw", mixed_rebuild_features=True, **off_kw,
+                ),
             ),
-        ))
+            # P5 instance-identity confirmatory controls (50k FINAL teacher, 3 seeds)
+            ("ctrl_centroid", {**res_g10, **pred_ro, "residual_control": "centroid_only"}),
+            ("ctrl_shuf_resid", {**res_g10, **pred_ro, "residual_control": "shuffle_residual"}),
+            ("ctrl_cent_feat_u", {**res_g10, **pred_uni, "residual_control": "centroid_feat_only"}),
+        ])
     return sched_kw, arms, f"artifacts/summary_icml_{teacher_arch}_{student_arch}_confirm.json"
 
 
@@ -753,8 +764,10 @@ def run_cifar_confirm_stage(
     }
     if os.path.exists(out_path):
         old = json.load(open(out_path))
-        if old.get("teacher_sha1") == t_sha and old.get("codec_version") == CODEC_VERSION:
+        if old.get("teacher_sha1") == t_sha:
             summary["methods"].update(old.get("methods", {}))
+            if old.get("codec_version") != CODEC_VERSION:
+                summary["prior_codec_version"] = old.get("codec_version")
 
     for tag, kw in arms:
         full_tag = f"conf_{teacher_arch}_{tag}"

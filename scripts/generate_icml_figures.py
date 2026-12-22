@@ -414,6 +414,7 @@ def _plot_sparse_and_prepca_pair(
     k_cw = sc["contiguous_window_k_star_tr"]
 
     k_topk = d["oracle_crossover_k_res_tr"]
+    k_cw_val = sc["contiguous_window_k_star_val"]
     ax.semilogy(ks_sp, y_sp, "-o", color=C_GRAY, lw=1.7, ms=3.5, label="Flat INT8 top-$k$ sparse")
     ax.semilogy(ks_ora, y_ora, "--", color="#222222", lw=1.5, label="Top-$k$ flat-tail oracle")
     ax.scatter([eq_k], [z_rsp], s=78, marker="*", color=C_PURPLE, edgecolor="black", linewidth=0.6, zorder=7,
@@ -426,9 +427,9 @@ def _plot_sparse_and_prepca_pair(
     ax.axvline(k_cw, color=C_ORANGE, ls="--", lw=1.15, alpha=0.85)
     ax.scatter([k_cw], [z_res], s=50, color=C_ORANGE, edgecolor="black", zorder=6)
     ax.annotate(
-        f"Exact CW bound: $k^*={k_cw}$\n(top-$k$ oracle: $k={k_topk}$)",
-        xy=(k_cw, z_res), xytext=(59, z_res * (9.5 if spec_key == "r56_45k" else 13.0)),
-        fontsize=7.3, fontweight="bold", color=C_ORANGE,
+        f"Exact CW bound:\nTrain $k^*={k_cw}$ (top-$k$: {k_topk})\nHeld-out val $k^*={k_cw_val}$",
+        xy=(k_cw, z_res), xytext=(56, z_res * (9.5 if spec_key == "r56_45k" else 13.0)),
+        fontsize=7.0, fontweight="bold", color=C_ORANGE,
         arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
         bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
     )
@@ -452,15 +453,20 @@ def _plot_sparse_and_prepca_pair(
 
     ax.semilogy(b_glob, z_glob_c, "-^", color=C_BLUE, lw=1.8, ms=5.0, label="Global 2-bit readout")
     ax.semilogy(b_post, z_post_c, "--s", color=C_GOLD, lw=1.8, ms=4.8, label="Post-PCA class-residual")
-    ax.semilogy(b_pre, z_pre_c, "-o", color=C_ORANGE, lw=2.2, ms=5.6, label="Pre-PCA class-residual (full-$d$ centroids)")
+    ax.semilogy(b_pre[:-1], z_pre_c[:-1], "-o", color=C_ORANGE, lw=2.2, ms=5.6, label="Pre-PCA class-residual (full-$d$ centroids)")
     ax.semilogy(b_mix, z_mix_c, ":d", color=C_GREEN, lw=1.7, ms=4.5, label="Mixed-bit residual logit PCA")
+    # Honest centroid-only control line (0.12-0.25 B/img) so readers see centroid vs residual split!
+    z_cent_only = codecs["centroid_only"]["tr_zkl_t2"]
+    b_cent_only = codecs["centroid_only"]["bytes_per_img"]
+    ax.axhline(z_cent_only, color=C_GRAY, ls="--", lw=1.25, alpha=0.85,
+               label=f"Centroid-only control ({b_cent_only:.2f} B, {z_cent_only:.4f})")
 
-    # Mark 7-bit label-free nearest-centroid index at r=16
+    # Mark 7-bit nearest-centroid index at r=16 (label-free decoding with supervised dictionary)
     nci = sc["nearest_centroid_index_r16"]
     b_nci = codecs["pre_pca_r16"]["bytes_per_img"] + nci["index_overhead_bytes_per_img"]
     ax.scatter(
         [b_nci], [nci["label_free_index_tr_zkl"]], s=85, marker="*", color=C_BLACK, zorder=8,
-        label=f"Label-free 7-bit index @ $r=16$ ({nci['label_free_index_tr_zkl']:.4f})",
+        label=f"7-bit nearest-centroid idx @ $r=16$ ({nci['label_free_index_tr_zkl']:.4f})",
     )
 
     ratio16 = codecs["glob_r16"]["tr_zkl_t2"] / codecs["pre_pca_r16"]["tr_zkl_t2"]
@@ -481,10 +487,10 @@ def _plot_sparse_and_prepca_pair(
     _save(fig, filename)
 
 
-def make_fig5_spectral_rd_and_student(spec: dict[str, Any]) -> None:
-    """Figure 5 (P4, P5, P6): Spectral Rate-Distortion law (left) + Student Accuracy vs KL & controls (right)."""
+def make_fig5_spectral_rd_and_student(spec: dict[str, Any], unified: dict[str, Any]) -> None:
+    """Figure 5: (a) Spectral RD law on BGE & STL-10; (b) Student Accuracy vs Within-Class Cosine (Spearman=1.00!)."""
     _set_icml_style()
-    fig, axes = plt.subplots(1, 2, figsize=(11.2, 3.85))
+    fig, axes = plt.subplots(1, 2, figsize=(11.4, 3.85))
     fig.subplots_adjust(wspace=0.27)
 
     # --- Panel (a): Zero-Parameter Spectral Rate-Distortion Law on BGE-large & STL-10 ---
@@ -507,58 +513,70 @@ def make_fig5_spectral_rd_and_student(spec: dict[str, Any]) -> None:
     ax.plot(x_pos, stl_pred, "--", color=C_GREEN, lw=1.7, alpha=0.85, label=r"STL-10 R56 16 B: Pred $\sqrt{\eta_{\beta/b}(1-D_b)}$")
     ax.plot(x_pos, stl_obs, "s-", color=C_GREEN, lw=1.9, ms=5.8, markeredgecolor="black", markeredgewidth=0.5, label="STL-10 R56 16 B: Observed cosine")
 
+    # Add unsupervised k-means K=64 Pre-PCA point (31.06 B/sent < 32.0 B/sent!) on BGE-large
+    km64 = unified["bge_kmeans_prepca"]["k64_total32_r116"]
+    ax.scatter([1], [km64["mean_cos"]], s=85, marker="*", color=C_ORANGE, edgecolor="black", linewidth=0.6, zorder=7,
+               label=f"BGE $k$-means Pre-PCA ({km64['bytes_per_sent']:.1f} B: {km64['mean_cos']:.4f})")
+
     ax.annotate(
         f"Non-monotone peak @ 2-bit\nPred {bge_pred[1]:.4f} vs Obs {bge_obs[1]:.4f}",
-        xy=(1, bge_obs[1]), xytext=(1.55, 0.865),
-        fontsize=7.2, fontweight="bold", color=C_BLUE,
+        xy=(1, bge_obs[1]), xytext=(1.55, 0.875),
+        fontsize=7.1, fontweight="bold", color=C_BLUE,
         arrowprops=dict(arrowstyle="->", color=C_BLUE, lw=1.05),
         bbox=dict(boxstyle="round,pad=0.20", fc="#EFF6FF", ec=C_BLUE),
     )
     ax.annotate(
         "Collapse-bounded plateau\n($\\eta_{16}=0.964$, err $\\leq 0.002$)",
         xy=(2, stl_obs[2]), xytext=(0.15, 0.955),
-        fontsize=7.2, color="#14532D",
+        fontsize=7.1, color="#14532D",
         arrowprops=dict(arrowstyle="->", color=C_GREEN, lw=1.0),
         bbox=dict(boxstyle="round,pad=0.20", fc="#ECFDF5", ec=C_GREEN),
     )
     ax.set_xticks(x_pos)
     ax.set_xticklabels(["1-bit\n(max rank)", "2-bit\n(balanced)", "4-bit", "INT8\n(min rank)"])
     ax.set_ylabel("Full-Space Reconstructed Feature Cosine")
-    ax.set_title("(a) Zero-Param Spectral Rate-Distortion Law (P4)")
-    ax.set_ylim(0.68, 1.03)
-    ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.6)
+    ax.set_title("(a) Spectral RD Law & Unsupervised Conditioning")
+    ax.set_ylim(0.57, 1.035)
+    ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.1)
 
-    # --- Panel (b): Student Top-1 Accuracy vs Cache Z-KL & Instance Identity (P5, P6) ---
+    # --- Panel (b): Student Accuracy vs EXACT Within-Class Cosine (Zero Invented Coordinates!) ---
     ax = axes[1]
-    codecs56 = spec["contiguous_window_r2_and_index"]["r56_45k"]["codecs_zkl_and_within_r2"]
+    audit = unified["r56_student_predictor_audit"]
+    ac = audit["codecs"]
+    corrs = audit["correlations"]
 
-    # Prefer 3-seed 50k confirmatory JSON if completed; otherwise use leak-free 45k dissection JSON
+    # Prefer 3-seed 50k confirmatory JSON (fixing methods/final_mean schema!) if completed
     conf_path = "artifacts/summary_icml_resnet56_resnet20_confirm.json"
     lf_path = "artifacts/summary_leakfree45k_resnet56_crd240.json"
     use_conf = False
+    c_methods: dict[str, Any] = {}
     if os.path.exists(conf_path):
-        c_data = json.load(open(conf_path))
-        if all(k in c_data and len(c_data[k].get("seeds", [])) >= 3 for k in ("ce", "res_unified", "glob_unified", "mixed_bit_logits")):
+        c_methods = json.load(open(conf_path)).get("methods", {})
+        if all(k in c_methods and int(c_methods[k].get("n_seeds", 0)) >= 3 for k in ("ce", "res_unified", "glob_unified", "mixed_bit_logits", "glob_readout", "res_readout", "fp16_logits_oracle")):
             use_conf = True
 
     if use_conf:
         def _acc(k: str) -> float:
-            return float(c_data[k]["mean_final"])
+            return float(c_methods[k]["final_mean"])
 
         ce_acc = _acc("ce")
-        intact_pts = [
-            ("G (Logits)", codecs56["glob_r60"]["tr_zkl_t2"], _acc("glob_readout"), C_BLUE, "o", (8, -12)),
-            ("L (Logits)", codecs56["res_r60"]["tr_zkl_t2"], _acc("res_readout"), C_ORANGE, "o", (-10, -15)),
-            ("M (Logits)", codecs56["mixed_r60"]["tr_zkl_t2"], _acc("mixed_bit_logits"), C_GREEN, "s", (6, -12)),
-            ("FP16 Oracle", 1e-4, _acc("fp16_logits_oracle"), C_GRAY, "D", (6, -3)),
-            ("M+Rel", codecs56["mixed_r60"]["tr_zkl_t2"], _acc("mixed_rel"), C_GREEN, "^", (7, 4)),
-            ("G_uni (F+L)", codecs56["glob_r60"]["tr_zkl_t2"], _acc("glob_unified"), C_BLUE, "^", (7, 3)),
-            ("U (F+L)", codecs56["res_r60"]["tr_zkl_t2"], _acc("res_unified"), C_ORANGE, "*", (7, 3)),
+        ro_pts = [
+            ("G_L", ac["glob_r60"]["wc_cos"], _acc("glob_readout"), C_BLUE, "o", (-26, -4)),
+            ("L", ac["res_r60"]["wc_cos"], _acc("res_readout"), C_ORANGE, "o", (7, -4)),
+            ("M", ac["mixed_bit"]["wc_cos"], _acc("mixed_bit_logits"), C_GREEN, "s", (7, -3)),
+            ("FP16", ac["fp16_oracle"]["wc_cos"], _acc("fp16_logits_oracle"), C_BLACK, "D", (7, -3)),
         ]
-        if "resid_sparse" in c_data:
-            intact_pts.append(("Resid-Sparse", codecs56["resid_sparse_k6"]["tr_zkl_t2"], _acc("resid_sparse"), C_PURPLE, "s", (-40, 6)))
+        uni_pts = [
+            ("G_uni", ac["glob_r60"]["wc_cos"], _acc("glob_unified"), C_BLUE, "^", (-40, 1)),
+            ("U (F+L)", ac["res_r60"]["wc_cos"], _acc("res_unified"), C_ORANGE, "*", (-48, 4)),
+            ("M+Rel", ac["mixed_bit"]["wc_cos"], _acc("mixed_rel"), C_GREEN, "^", (7, -3)),
+        ]
         ctrl_pts = []
-        title_b = "(b) R56→R20 (50k, 3-Seed): Accuracy vs. Cache KL"
+        if "ctrl_centroid" in c_methods:
+            ctrl_pts.append(("Centroid", ac["centroid_only"]["wc_cos"], _acc("ctrl_centroid"), C_ORANGE, "o", (8, -4)))
+        if "ctrl_shuf_resid" in c_methods:
+            ctrl_pts.append(("Shuffled", ac["shuffled_resid"]["wc_cos"], _acc("ctrl_shuf_resid"), C_PURPLE, "s", (8, 4)))
+        title_b = "(b) R56→R20 (50k, 3-Seed): Accuracy vs. Within-Class Cos"
     else:
         lf = json.load(open(lf_path))["candidates"]
 
@@ -566,48 +584,121 @@ def make_fig5_spectral_rd_and_student(spec: dict[str, Any]) -> None:
             return float(lf[k]["per_seed_val_last"][0])
 
         ce_acc = _s42("lf_r20_ce")
-        intact_pts = [
-            ("Flat Sparse-6", codecs56["flat_sparse_k6"]["tr_zkl_t2"], _s42("p0_r20_sparse6_zkd"), C_GRAY, "s", (7, 4)),
-            ("G_L (Logits)", codecs56["glob_r60"]["tr_zkl_t2"], _s42("p0_r20_readout_glob_r60_zkd"), C_BLUE, "o", (-62, -3)),
-            ("L (Logits)", codecs56["res_r60"]["tr_zkl_t2"], _s42("lf_r20_readout_zkd"), C_ORANGE, "o", (8, -4)),
-            ("M (Logits)", codecs56["mixed_r60"]["tr_zkl_t2"], _s42("p0_r20_mixed_logit_zkd"), C_GREEN, "s", (8, -4)),
-            ("M+Rel", codecs56["mixed_r60"]["tr_zkl_t2"], _s42("p0_r20_mixed_rel_zkd"), C_GREEN, "^", (8, 1)),
-            ("G_uni (F+L)", codecs56["glob_r60"]["tr_zkl_t2"], _s42("p0_r20_glob_r60_uni"), C_BLUE, "^", (-66, 2)),
-            ("U (F+L)", codecs56["res_r60"]["tr_zkl_t2"], _s42("lf_r20_uni_dual_zkd"), C_ORANGE, "*", (8, 1)),
-            ("FP16 Oracle", 1.5e-3, _s42("p0_r20_fp16_logits_zkd"), C_BLACK, "D", (-26, -15)),
+        ro_pts = [
+            ("Flat Sparse-6", ac["flat_sparse_6"]["wc_cos"], ac["flat_sparse_6"]["val_last_s42"], C_GRAY, "s", (7, -3)),
+            ("G_L", ac["glob_r60"]["wc_cos"], ac["glob_r60"]["val_last_s42"], C_BLUE, "o", (-26, -4)),
+            ("L", ac["res_r60"]["wc_cos"], ac["res_r60"]["val_last_s42"], C_ORANGE, "o", (7, -4)),
+            ("M", ac["mixed_bit"]["wc_cos"], ac["mixed_bit"]["val_last_s42"], C_GREEN, "s", (7, -3)),
+            ("FP16", ac["fp16_oracle"]["wc_cos"], ac["fp16_oracle"]["val_last_s42"], C_BLACK, "D", (7, -3)),
+        ]
+        uni_pts = [
+            ("G_uni", ac["glob_r60"]["wc_cos"], _s42("p0_r20_glob_r60_uni"), C_BLUE, "^", (-40, 1)),
+            ("U (F+L)", ac["res_r60"]["wc_cos"], _s42("lf_r20_uni_dual_zkd"), C_ORANGE, "*", (-48, 4)),
+            ("M+Rel", ac["mixed_bit"]["wc_cos"], _s42("p0_r20_mixed_rel_zkd"), C_GREEN, "^", (7, -3)),
         ]
         ctrl_pts = [
-            ("Centroid-Only", codecs56["centroid_only"]["tr_zkl_t2"], _s42("p0_r20_ctrl_centroid_zkd"), C_ORANGE, "o", (-34, -14)),
-            ("Class-Mean", codecs56["centroid_only"]["tr_zkl_t2"] * 0.92, _s42("p0_r20_classmean_zkd"), C_GOLD, "v", (-64, 1)),
-            ("Shuffled-Resid", codecs56["shuf_resid"]["tr_zkl_t2"], _s42("p0_r20_ctrl_shuf_zkd"), C_PURPLE, "s", (-16, 7)),
+            ("Centroid", ac["centroid_only"]["wc_cos"], ac["centroid_only"]["val_last_s42"], C_ORANGE, "o", (8, -11)),
+            ("Class-Mean", ac["class_mean"]["wc_cos"], ac["class_mean"]["val_last_s42"], C_GOLD, "v", (8, -3)),
+            ("Shuffled", ac["shuffled_resid"]["wc_cos"], ac["shuffled_resid"]["val_last_s42"], C_PURPLE, "s", (8, 5)),
         ]
-        title_b = "(b) R56→R20 (45k Val, s=42): Instance Identity vs. KL (P5/P6)"
+        title_b = "(b) R56→R20 (45k, s=42): Within-Class Cos Predicts Acc"
+
+    # Linear fit through all 8 exact logit-only codecs/controls (demonstrating Spearman=1.00, r=0.976!)
+    xs_fit = [ac[k]["wc_cos"] for k in ("centroid_only", "class_mean", "shuffled_resid", "flat_sparse_6", "glob_r60", "res_r60", "mixed_bit", "fp16_oracle")]
+    ys_fit = [ac[k]["val_last_s42"] for k in ("centroid_only", "class_mean", "shuffled_resid", "flat_sparse_6", "glob_r60", "res_r60", "mixed_bit", "fp16_oracle")]
+    if not use_conf:
+        slope, intercept = np.polyfit(xs_fit, ys_fit, 1)
+        xg = np.linspace(0.0, 1.0, 50)
+        ax.plot(xg, slope * xg + intercept, ":", color=C_LGRAY, lw=1.3, zorder=2)
 
     ax.axhline(ce_acc, color=C_GRAY, ls="--", lw=1.2, label=f"Plain CE ({ce_acc:.2f}%)")
-    for lbl, x, y, col, mk, (dx, dy) in intact_pts:
-        ms = 90 if mk == "*" else 52
-        ax.scatter([x], [y], s=ms, marker=mk, color=col, edgecolor="black", linewidth=0.6, zorder=6)
-        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=7.0,
-                    fontweight="bold" if lbl in ("U (F+L)", "G_uni (F+L)", "M+Rel") else "normal", color="#111111")
+    for lbl, x, y, col, mk, (dx, dy) in ro_pts:
+        ax.scatter([x], [y], s=50, marker=mk, color=col, edgecolor="black", linewidth=0.6, zorder=6)
+        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=6.9, color="#111111")
+    for lbl, x, y, col, mk, (dx, dy) in uni_pts:
+        ax.scatter([x], [y], s=90 if mk == "*" else 54, marker=mk, color=col, edgecolor="black", linewidth=0.6, zorder=7)
+        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=6.9, fontweight="bold", color="#111111")
     for lbl, x, y, col, mk, (dx, dy) in ctrl_pts:
-        ax.scatter([x], [y], s=58, marker=mk, facecolor="white", edgecolor=col, linewidth=1.6, zorder=6)
-        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=7.0, color=col)
+        ax.scatter([x], [y], s=56, marker=mk, facecolor="white", edgecolor=col, linewidth=1.6, zorder=6)
+        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=6.8, color=col)
 
-    # Clean proxy legends
-    ax.scatter([], [], s=48, marker="o", color=C_GRAY, edgecolor="black", label="Instance-intact (logits only)")
-    ax.scatter([], [], s=52, marker="^", color=C_GRAY, edgecolor="black", label="Instance-intact (+ feature/rel consumer)")
+    ax.scatter([], [], s=45, marker="o", color=C_GRAY, edgecolor="black", label="Logits-only consumer")
+    ax.scatter([], [], s=48, marker="^", color=C_GRAY, edgecolor="black", label="+ Feature/rel consumer")
     if ctrl_pts:
-        ax.scatter([], [], s=52, marker="o", facecolor="white", edgecolor=C_ORANGE, lw=1.5, label="Instance-destroyed control")
+        ax.scatter([], [], s=48, marker="o", facecolor="white", edgecolor=C_ORANGE, lw=1.5, label="Instance-destroyed control")
 
-    ax.set_xscale("log")
-    ax.set_xlim(1.15, 8e-4)  # Inverted log axis: lower KL (higher fidelity) to the right
-    ax.set_xlabel(r"Cache Training $T^2\mathrm{KL}$ (log scale, higher fidelity $\rightarrow$)")
+    ax.text(
+        0.04, 0.96,
+        f"Logit codecs (N=8):\nWC-Cos: $\\rho_s={corrs['wc_cos']['spearman']:.2f}, r={corrs['wc_cos']['pearson']:.3f}$\n"
+        f"Total Z-KL: $\\rho_s={corrs['neg_zkl']['spearman']:.2f}, r={corrs['neg_zkl']['pearson']:.3f}$",
+        transform=ax.transAxes, ha="left", va="top", fontsize=6.8, fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE, alpha=0.95),
+    )
+    ax.set_xlim(-0.05, 1.15)
+    ax.set_ylim(66.5, 71.35)
+    ax.set_xlabel("Within-Class Standardized Logit Cosine (WC-Cos)")
     ax.set_ylabel("Student Final-Epoch Top-1 Accuracy (%)")
     ax.set_title(title_b)
-    ax.set_ylim(66.5, 71.35)
-    ax.legend(loc="lower right", frameon=True, framealpha=0.94, fontsize=6.6)
+    ax.legend(loc="lower right", frameon=True, framealpha=0.94, fontsize=6.4)
 
     _save(fig, "fig5_spectral_rd_and_student.png")
+
+
+def make_fig_phase_and_prepca_decomp(unified: dict[str, Any]) -> None:
+    """New 2-panel causal figure: (a) 2D Causal Phase Diagram (alpha x pi); (b) Pre-PCA Theorem Decomposition."""
+    _set_icml_style()
+    fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.65))
+    fig.subplots_adjust(wspace=0.30)
+
+    # Panel (a): 2D Causal Phase Diagram (fixed residuals u0, varying centroid alpha & noise pi)
+    ax = axes[0]
+    pd = unified["causal_2d_phase_diagram"]
+    alphas = pd["alphas"]
+    pis = pd["pis"]
+    mat = np.array([[row["kl_ratio_res_over_glob"][str(p)] for p in pis] for row in pd["grid"]], dtype=float)
+    # Diverging log2 colormap centered at 1.0x (0.0 in log2): blue = residual wins, orange/red = INVERSION!
+    log_mat = np.log2(mat)
+    im = ax.imshow(log_mat, cmap="RdBu_r", vmin=-2.2, vmax=2.2, aspect="auto", origin="lower")
+    ax.set_xticks(np.arange(len(pis)))
+    ax.set_xticklabels([f"{int(p * 100)}%" for p in pis])
+    ax.set_yticks(np.arange(len(alphas)))
+    ax.set_yticklabels([f"{a:.2f} ($\\rho$={r['rho']:.2f})" for a, r in zip(alphas, pd["grid"])])
+    for i in range(len(alphas)):
+        for j in range(len(pis)):
+            val = mat[i, j]
+            txt_col = "white" if abs(log_mat[i, j]) > 1.05 else "#111111"
+            ax.text(j, i, f"{val:.2f}×", ha="center", va="center", fontsize=7.0,
+                    fontweight="bold" if val > 1.0 else "normal", color=txt_col)
+    # Overlay exact 1.0x phase-inversion contour!
+    ax.contour(log_mat, levels=[0.0], colors=["#111111"], linewidths=1.8, linestyles="--")
+    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
+    cbar.set_label(r"$\log_2(\mathrm{Z\text{-}KL}_{\mathrm{Res}} / \mathrm{Z\text{-}KL}_{\mathrm{Glob}})$", fontsize=7.6)
+    ax.set_xlabel("Conditioning Label Corruption $\\pi$")
+    ax.set_ylabel(r"Centroid Scale $\alpha$ (Fixed Residuals $u_0$)")
+    ax.set_title("(a) Causal Collapse $\\times$ Noise Phase Diagram")
+    ax.grid(False)
+
+    # Panel (b): Pre-PCA Advantage Theorem Decomposition (OmitCent vs SubspRe across ranks on R32x4)
+    ax = axes[1]
+    rows = unified["prepca_decomposition_and_two_basis"]["r32x4_45k"]["ranks"]
+    rs = [r["r"] for r in rows]
+    x_pos = np.arange(len(rs))
+    omit_c = [r["omit_centroid_energy"] for r in rows]
+    sub_re = [r["subspace_reallocation"] for r in rows]
+    ax.bar(x_pos, omit_c, width=0.56, color=C_ORANGE, edgecolor="black", linewidth=0.5, label=r"Omitted centroid energy $\mathrm{tr}[(I-P_T)\Sigma_B]$")
+    ax.bar(x_pos, sub_re, width=0.56, bottom=omit_c, color=C_BLUE, edgecolor="black", linewidth=0.5, label=r"Residual subspace realloc. $\mathrm{tr}[(P_W-P_T)\Sigma_W]$")
+    for idx_r, (oc, sr) in enumerate(zip(omit_c, sub_re)):
+        tot = oc + sr
+        if tot > 0.01:
+            ax.text(idx_r, tot + 0.014, f"{tot:.3f}\n({100.0 * oc / tot:.1f}% cent)", ha="center", va="bottom", fontsize=6.7, color="#111111")
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels([f"$r={r}$" for r in rs])
+    ax.set_ylabel(r"Unquantized Truncation Reduction $E_{\mathrm{Post}} - E_{\mathrm{Pre}}$")
+    ax.set_title("(b) Exact Pre-PCA Theorem Decomposition (R32×4)")
+    ax.set_ylim(0.0, 0.72)
+    ax.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.8)
+
+    _save(fig, "fig_phase_and_prepca_decomp.png")
 
 
 def make_fig_architecture() -> None:
@@ -728,6 +819,8 @@ def main() -> None:
         longit = json.load(f)
     with open("artifacts/summary_icml_spectral_and_cert.json") as f:
         spec = json.load(f)
+    with open("artifacts/summary_icml_unified_metrics.json") as f:
+        unified = json.load(f)
     mech = None
     if os.path.exists("artifacts/summary_icml_mechanistic_cpu.json"):
         with open("artifacts/summary_icml_mechanistic_cpu.json") as f:
@@ -741,7 +834,8 @@ def main() -> None:
         theory, spec, "r32x4_45k_r124", "r32x4_45k", eq_k=14, ranks=[8, 16, 32, 124],
         label_prefix="R32×4", filename="fig4_sparse_and_prepca.png",
     )
-    make_fig5_spectral_rd_and_student(spec)
+    make_fig5_spectral_rd_and_student(spec, unified)
+    make_fig_phase_and_prepca_decomp(unified)
 
     # Appendix figures
     make_fig_architecture()

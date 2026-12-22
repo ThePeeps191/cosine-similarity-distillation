@@ -49,10 +49,12 @@ from simhash_csd.core import (
     bussgang_1bit_loss,
     center_and_normalize,
     csd_jl_relational_loss,
+    dequantize_fingerprints,
     make_pca_rand_orth_matrix,
+    quantize_fingerprints,
 )
 from simhash_csd.trainer import prepare_teacher_cache, train_student
-from simhash_csd.utils import empty_cache, set_seed, sync_device
+from simhash_csd.utils import empty_cache, format_bytes, set_seed, sync_device
 from scripts.run_nlp_bge_bench import STUDENT_ID, TEACHER_ID, _cls_pool, _mean_pool, eval_stsb, prepare_nlp_cache
 from scripts.run_nlp_val_and_oracles import (
     _compute_stsb_nonoverlap_indices,
@@ -74,7 +76,7 @@ def run_bge_noise_vs_trunc_stage(seeds: list[int] = [42, 123, 456], epochs: int 
     cfg.results_dir = "results"
     device = cfg.device
 
-    cache = prepare_nlp_cache(cfg, n_samples=50000)
+    cache = prepare_nlp_cache(cfg, n_train=50000)
     dev_data = load_stsb_dev()
     decontam_idx = _compute_stsb_nonoverlap_indices(cache)
     s1_dec = _slice_tokenized(cache["stsb_s1"], decontam_idx)
@@ -332,6 +334,199 @@ def run_bge_noise_vs_trunc_stage(seeds: list[int] = [42, 123, 456], epochs: int 
     print(f"\nSaved -> {out_path}", flush=True)
 
 
+def run_bge_exact_cos_and_kmeans_stage(seeds: list[int] = [42, 123, 456], epochs: int = 5) -> None:
+    """Shared-256d exact-cosine-matched noise-vs-truncation probe + unsupervised k-means Pre-PCA BGE."""
+    from sklearn.cluster import MiniBatchKMeans
+
+    cfg = Config()
+    cfg.use_amp = True
+    cfg.amp_dtype = torch.bfloat16
+    cfg.results_dir = "results"
+    device = cfg.device
+
+    cache = prepare_nlp_cache(cfg, n_train=50000)
+    dev_data = load_stsb_dev()
+    decontam_idx = _compute_stsb_nonoverlap_indices(cache)
+    s1_dec = _slice_tokenized(cache["stsb_s1"], decontam_idx)
+    s2_dec = _slice_tokenized(cache["stsb_s2"], decontam_idx)
+    sc_dec = cache["stsb_gold"][decontam_idx]
+
+    feats_raw = cache["teacher_feats_fp16"].float()
+    N, d = feats_raw.shape
+    c_all = center_and_normalize(feats_raw)
+
+    # Exact PCA basis up to r=256 (shared 256-d target coordinate system for identical student projector!)
+    cov = (c_all.T @ c_all) / float(N)
+    evals, evecs = torch.linalg.eigh(cov.double())
+    order = torch.argsort(evals, descending=True)
+    evals = evals[order].clamp(min=0.0)
+    V_all = evecs[:, order].float()
+    cum_eta = (torch.cumsum(evals, dim=0) / evals.sum().clamp(min=1e-12)).numpy()
+
+    # 1. Actual 2-bit r=128 projected back into the shared 256-d PCA basis
+    R_128, _ = make_pca_rand_orth_matrix(c_all, 128, seed=42)
+    pk_2b = quantize_fingerprints(c_all @ R_128, mode="2bit_lloyd")
+    x_2b = dequantize_fingerprints(pk_2b) @ R_128.T
+    target_cos = float(F.cosine_similarity(c_all, x_2b, dim=1).mean().item())
+    V_256 = V_all[:, :256]
+    z_2b_256 = x_2b @ V_256  # (N, 256)
+
+    # 2. Pure PCA truncation matched to EXACT target_cos (zero-filled to 256-d!)
+    r_trunc = int(np.argmin(np.abs(np.sqrt(cum_eta) - target_cos)) + 1)
+    z_trunc_256 = torch.zeros(N, 256)
+    z_trunc_256[:, :r_trunc] = c_all @ V_all[:, :r_trunc]
+    cos_trunc = float(F.cosine_similarity(c_all, z_trunc_256 @ V_256.T, dim=1).mean().item())
+
+    # 3. Fixed isotropic noise in 256-d matched to EXACT cos_trunc (solves cosine-loss confound!)
+    z_256 = c_all @ V_256
+    eta_256 = float(cum_eta[255])
+    # Exact analytical noise variance for expected cosine == cos_trunc:
+    # cos(c, z + eps) ~ sqrt(eta_256^2 / (eta_256 + delta_var)) = cos_trunc
+    # => delta_var = eta_256^2 / cos_trunc^2 - eta_256
+    delta_var_cos = max((eta_256 * eta_256) / (cos_trunc * cos_trunc) - eta_256, 1e-6)
+    noise_std_cos = math.sqrt(delta_var_cos / 256.0)
+    g_chk = torch.Generator(device="cpu").manual_seed(0)
+    z_noise_chk = z_256 + torch.randn(z_256.shape, generator=g_chk) * noise_std_cos
+    cos_noise = float(F.cosine_similarity(c_all, z_noise_chk @ V_256.T, dim=1).mean().item())
+
+    # 4. Unsupervised k-means (K_c=64) Pre-PCA 2-bit r=116 (exact 31.06 B/sent < 32.0 B/sent!)
+    km = MiniBatchKMeans(n_clusters=64, random_state=42, batch_size=2048, n_init=3, max_iter=100)
+    cid = torch.from_numpy(km.fit_predict(c_all.numpy())).long()
+    cent_hat = dequantize_fingerprints(quantize_fingerprints(torch.from_numpy(km.cluster_centers_).float(), mode="int8"))
+    u_km = c_all - cent_hat[cid]
+    R_km, _ = make_pca_rand_orth_matrix(u_km, 116, seed=42)
+    x_km = cent_hat[cid] + dequantize_fingerprints(quantize_fingerprints(u_km @ R_km, mode="2bit_lloyd")) @ R_km.T
+    cos_km = float(F.cosine_similarity(c_all, x_km, dim=1).mean().item())
+    z_km_256 = x_km @ V_256
+
+    print(
+        f"[BGE Exact-Cos & KMeans] 2bit_r128 cos={target_cos:.4f} | trunc(r={r_trunc}) cos={cos_trunc:.4f} | "
+        f"fixed_noise_cos(std={noise_std_cos:.5f}) cos={cos_noise:.4f} | kmeans_k64_r116(31.06B) cos={cos_km:.4f}",
+        flush=True,
+    )
+
+    tr_ids = cache["train_input_ids"]
+    tr_mask = cache["train_attention_mask"]
+    n_train = len(tr_ids)
+    batch_size = 128
+
+    cond_targets = {
+        "actual_2bit_r128": z_2b_256,
+        "trunc_cos_match": z_trunc_256,
+        "kmeans_k64_prepca": z_km_256,
+    }
+
+    out_path = "artifacts/summary_icml_bge_exact_cos_and_kmeans.json"
+    out_summary: dict[str, Any] = {
+        "calibration": {
+            "shared_dim": 256, "r_trunc": r_trunc,
+            "actual_2bit_r128_cos": round(target_cos, 5),
+            "trunc_cos_match_cos": round(cos_trunc, 5),
+            "fixed_noise_cos_match_cos": round(cos_noise, 5),
+            "kmeans_k64_r116_cos": round(cos_km, 5),
+            "kmeans_k64_total_bytes_per_sent": round(116 / 4.0 + 0.75 + 64 * (d + 2) / float(N), 3),
+        },
+        "seeds": seeds,
+        "results": {},
+    }
+
+    for cond in ("actual_2bit_r128", "trunc_cos_match", "fixed_noise_cos_match", "kmeans_k64_prepca"):
+        runs = []
+        for seed in seeds:
+            out_j = os.path.join(cfg.results_dir, f"bt_bge_v2_{cond}_s{seed}_e{epochs}.json")
+            if os.path.exists(out_j):
+                runs.append(json.load(open(out_j)))
+                continue
+            set_seed(seed)
+            student = AutoModel.from_pretrained(STUDENT_ID).to(device)
+            s_dim = student.config.hidden_size
+            if cond == "fixed_noise_cos_match":
+                g_fix = torch.Generator(device="cpu").manual_seed(seed + 2000)
+                tgt_dev = (z_256 + torch.randn(z_256.shape, generator=g_fix) * noise_std_cos).to(device)
+            else:
+                tgt_dev = cond_targets[cond].to(device)
+            bg_proj = BussgangProjector(s_dim, 256, orth_param="matrix_exp").to(device)
+            opt = torch.optim.AdamW(
+                [{"params": list(student.parameters()), "weight_decay": 0.01},
+                 {"params": list(bg_proj.parameters()), "weight_decay": 0.0}],
+                lr=3e-4,
+            )
+            steps_per_ep = n_train // batch_size
+            sched = get_cosine_schedule_with_warmup(opt, int(0.1 * steps_per_ep * epochs), steps_per_ep * epochs)
+            best_dev_sp, best_state, ep_times = -1.0, None, []
+            ema_s = torch.zeros(1, s_dim, device=device)
+            ema_init = False
+            for ep in range(1, epochs + 1):
+                sync_device(device)
+                t0 = time.time()
+                student.train(); bg_proj.train()
+                perm = torch.randperm(n_train, generator=torch.Generator(device="cpu").manual_seed(seed * 1000 + ep))
+                for i in range(0, n_train, batch_size):
+                    bidx = perm[i : i + batch_size]
+                    ids_b, msk_b = tr_ids[bidx].to(device), tr_mask[bidx].to(device)
+                    opt.zero_grad(set_to_none=True)
+                    with torch.autocast(device.type, dtype=cfg.amp_dtype, enabled=True):
+                        s_emb = _mean_pool(student(input_ids=ids_b, attention_mask=msk_b).last_hidden_state.float(), msk_b)
+                    with torch.no_grad():
+                        bm_s = s_emb.mean(0, keepdim=True)
+                        if not ema_init:
+                            ema_s.copy_(bm_s); ema_init = True
+                        else:
+                            ema_s.mul_(0.9).add_(bm_s, alpha=0.1)
+                    s_norm = center_and_normalize(s_emb, ema_s)
+                    tb = tgt_dev[bidx.to(device)]
+                    loss = csd_jl_relational_loss(s_norm, tb, is_1bit=False, tau=0.07) + 2.0 * bussgang_1bit_loss(
+                        bg_proj, s_norm, tb, mode="orth_cos", orth_weight=0.0
+                    )
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(list(student.parameters()) + list(bg_proj.parameters()), 1.0)
+                    opt.step(); sched.step()
+                sync_device(device)
+                ep_times.append(time.time() - t0)
+                dev_sp, _ = eval_stsb(student, dev_data["s1"], dev_data["s2"], dev_data["gold"], device, cfg.use_amp, cfg.amp_dtype, pool="mean")
+                if dev_sp > best_dev_sp:
+                    best_dev_sp = dev_sp
+                    best_state = {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}
+            assert best_state is not None
+            student.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+            te_sp, te_pr = eval_stsb(student, cache["stsb_s1"], cache["stsb_s2"], cache["stsb_gold"], device, cfg.use_amp, cfg.amp_dtype, pool="mean")
+            dec_sp, dec_pr = eval_stsb(student, s1_dec, s2_dec, sc_dec, device, cfg.use_amp, cfg.amp_dtype, pool="mean")
+            rec = {
+                "cond": cond, "seed": seed, "dev_spearman": round(best_dev_sp, 4),
+                "test_spearman": round(te_sp, 4), "test_pearson": round(te_pr, 4),
+                "decontam_spearman": round(dec_sp, 4), "decontam_pearson": round(dec_pr, 4),
+                "sec_per_epoch": round(float(np.mean(ep_times)), 2),
+            }
+            with open(out_j, "w") as f:
+                json.dump(rec, f, indent=2)
+            print(f"[BGE v2] {cond:<22s} s{seed} | Dev={best_dev_sp:.2f} | Test Sp={te_sp:.2f} Pr={te_pr:.2f} | DecSp={dec_sp:.2f}", flush=True)
+            del student, bg_proj, tgt_dev; empty_cache(device)
+            runs.append(rec)
+        sp = [r["test_spearman"] for r in runs]
+        pr = [r["test_pearson"] for r in runs]
+        dc = [r["decontam_spearman"] for r in runs]
+        out_summary["results"][cond] = {
+            "n_seeds": len(runs),
+            "test_spearman_mean": round(float(np.mean(sp)), 2),
+            "test_spearman_std": round(float(np.std(sp, ddof=1)), 2) if len(sp) > 1 else 0.0,
+            "test_pearson_mean": round(float(np.mean(pr)), 2),
+            "decontam_spearman_mean": round(float(np.mean(dc)), 2),
+            "per_seed_test_spearman": [round(x, 2) for x in sp],
+            "per_seed_decontam_spearman": [round(x, 2) for x in dc],
+        }
+        with open(out_path, "w") as f:
+            json.dump(out_summary, f, indent=2)
+    print(f"\nSaved -> {out_path}", flush=True)
+
+
+def _file_sha1_prefix(path: str, n: int = 10) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:n]
+
+
 def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list[str] | None = None) -> None:
     """Leak-free 45k CIFAR-100 causal breakthrough probes (strict zero test peeking!)."""
     cfg = Config()
@@ -377,11 +572,29 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         out_path = "artifacts/summary_icml_r56_breakthroughs_45k.json"
     else:
         res_base = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
+        # Build 7-bit nearest-centroid conditioning indices strictly from 45k training split centroids
+        from scripts.verify_icml_theory import stratified_split_indices
+        f_l3 = td["l3"].float()
+        y_all = td["labels"].long()
+        tr_45k, _ = stratified_split_indices(y_all, 100, 0.1, 0)  # val_split_seed=0 matches train_student!
+        mu_g = f_l3[tr_45k].mean(0, keepdim=True)
+        x_l3 = f_l3 - mu_g
+        cent_tr = torch.zeros(100, x_l3.shape[1])
+        for c in range(100):
+            cent_tr[c] = x_l3[tr_45k[y_all[tr_45k] == c]].mean(0)
+        # Nearest centroid index per row (label-free at decode time; +0.875 B/img = +43,750 B for 50k rows)
+        idx7_labels = torch.cdist(x_l3, cent_tr).argmin(dim=1).long()
+        idx7_extra_bytes = (len(y_all) * 7 + 7) // 8
+
         cands = [
-            # 20.9x Z-KL Pre-PCA showdown at r=16 (4.2 B/img, exact analogue of ImageNet-1K r < min(d, K-1)!)
+            # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
+            ("bt_r8x4_ce", dict(method="baseline")),
+            ("bt_r8x4_class_mean", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro}),
             ("bt_r8x4_glob_r16_ro", {**base, **orth, "r": 16, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **zkd_ro}),
             ("bt_r8x4_post_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "post_pca", **zkd_ro}),
+            ("bt_r8x4_mid_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "mid_pca", **zkd_ro}),
             ("bt_r8x4_pre_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", **zkd_ro}),
+            ("bt_r8x4_pre_pca_r16_idx7", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "cond_labels_override": idx7_labels, **zkd_ro}),
             ("bt_r8x4_mixed_r16", dict(method="offline_mixed_logit", r=16, quant="2bit_lloyd", residual_mode="class_residual", target_total_bytes=212000, lam_rel=0.0, **off_zkd)),
         ]
         out_path = "artifacts/summary_icml_r32x4_lowrate_45k.json"
@@ -393,23 +606,39 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             raise ValueError(f"Unknown --only tags: {bad}; valid: {sorted(valid)}")
         cands = [(t, kw) for t, kw in cands if t in set(only)]
 
+    t_sha = _file_sha1_prefix(t_ckpt, 10)
     summary: dict[str, Any] = {
         "stage": stage, "teacher_arch": teacher_arch, "student_arch": student_arch,
-        "teacher_ckpt": t_ckpt, "candidates": {},
+        "teacher_ckpt": t_ckpt, "teacher_sha1": t_sha, "candidates": {},
     }
     if os.path.exists(out_path):
-        summary["candidates"].update(json.load(open(out_path)).get("candidates", {}))
+        old_s = json.load(open(out_path))
+        if old_s.get("teacher_sha1", t_sha) == t_sha:
+            summary["candidates"].update(old_s.get("candidates", {}))
 
     for tag, kw in cands:
-        chash = _cfg_hash({"teacher_ckpt": t_ckpt, "sched": sched_kw, "kw": kw})
-        runs = []
+        kw_hashable = {k: ("idx7_tr45k" if k == "cond_labels_override" else v) for k, v in kw.items()}
+        chash = _cfg_hash({"teacher_sha1": t_sha, "sched": sched_kw, "kw": kw_hashable})
+        # Preserve already completed seeds in summary when adding more seeds later!
+        prev_entry = summary["candidates"].get(tag, {})
+        seed_map: dict[str, float] = {}
+        sec_map: dict[str, float] = {}
+        if prev_entry.get("cfg_hash") == chash and isinstance(prev_entry.get("seed_map"), dict):
+            seed_map.update({str(k): float(v) for k, v in prev_entry["seed_map"].items()})
+            sec_map.update({str(k): float(v) for k, v in prev_entry.get("sec_map", {}).items()})
+        sbytes = int(prev_entry.get("storage_bytes", 0))
+        sstr = str(prev_entry.get("storage_str", "0 B"))
+
         for s in seeds:
             hp = os.path.join(cfg.results_dir, f"{tag}_{student_arch}_s{s}_e240_history.json")
             if os.path.exists(hp):
                 h = json.load(open(hp))
                 if h.get("val_only") and h.get("best_test_acc") is None and h.get("bt_cfg_hash") == chash:
                     print(f"[SKIP] {tag} s{s} | Val Last={h['last_val_acc']:.2f}%", flush=True)
-                    runs.append(h)
+                    seed_map[str(s)] = float(h["last_val_acc"])
+                    sec_map[str(s)] = float(h["sec_per_epoch"])
+                    sbytes = int(h["storage_bytes"]) + (idx7_extra_bytes if tag.endswith("_idx7") else 0)
+                    sstr = format_bytes(sbytes)
                     continue
             h = train_student(
                 config=cfg, student_arch=student_arch, teacher_arch=teacher_arch, teacher_ckpt=t_ckpt,
@@ -419,16 +648,25 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             h["bt_cfg_hash"] = chash
             with open(hp, "w") as f:
                 json.dump(h, f, indent=2)
-            runs.append(h)
-        lasts = [float(r["last_val_acc"]) for r in runs]
+            seed_map[str(s)] = float(h["last_val_acc"])
+            sec_map[str(s)] = float(h["sec_per_epoch"])
+            sbytes = int(h["storage_bytes"]) + (idx7_extra_bytes if tag.endswith("_idx7") else 0)
+            sstr = format_bytes(sbytes)
+
+        ordered_keys = sorted(seed_map.keys(), key=lambda x: int(x))
+        lasts = [seed_map[k] for k in ordered_keys]
+        secs = [sec_map.get(k, 0.0) for k in ordered_keys]
         summary["candidates"][tag] = {
-            "cfg_hash": chash, "n_seeds": len(runs),
+            "cfg_hash": chash, "n_seeds": len(lasts),
+            "seeds": [int(k) for k in ordered_keys],
+            "seed_map": {k: round(seed_map[k], 2) for k in ordered_keys},
+            "sec_map": {k: round(sec_map.get(k, 0.0), 2) for k in ordered_keys},
             "val_last_mean": round(float(np.mean(lasts)), 2),
             "val_last_std": round(float(np.std(lasts, ddof=1)), 2) if len(lasts) > 1 else 0.0,
             "per_seed_val_last": [round(x, 2) for x in lasts],
-            "storage_bytes": int(runs[0]["storage_bytes"]),
-            "storage_str": runs[0]["storage_str"],
-            "sec_per_epoch": round(float(np.mean([r["sec_per_epoch"] for r in runs])), 2),
+            "storage_bytes": sbytes,
+            "storage_str": sstr,
+            "sec_per_epoch": round(float(np.mean(secs)), 2),
         }
         with open(out_path, "w") as f:
             json.dump(summary, f, indent=2)
@@ -436,12 +674,21 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", required=True, choices=["bge_noise_vs_trunc", "r56_breakthroughs", "r32x4_lowrate_prepca"])
+    p.add_argument(
+        "--stage", required=True,
+        choices=["bge_noise_vs_trunc", "bge_exact_cos_and_kmeans", "r56_breakthroughs", "r32x4_lowrate_prepca", "all"],
+    )
     p.add_argument("--seeds", type=int, nargs="+", default=[42])
     p.add_argument("--only", nargs="+", default=None)
     args = p.parse_args()
-    if args.stage == "bge_noise_vs_trunc":
+    if args.stage == "all":
+        run_bge_exact_cos_and_kmeans_stage(seeds=args.seeds if len(args.seeds) > 1 else [42, 123, 456])
+        run_cifar_breakthrough_stage("r32x4_lowrate_prepca", seeds=args.seeds, only=args.only)
+        run_cifar_breakthrough_stage("r56_breakthroughs", seeds=args.seeds, only=args.only)
+    elif args.stage == "bge_noise_vs_trunc":
         run_bge_noise_vs_trunc_stage(seeds=args.seeds)
+    elif args.stage == "bge_exact_cos_and_kmeans":
+        run_bge_exact_cos_and_kmeans_stage(seeds=args.seeds)
     else:
         run_cifar_breakthrough_stage(args.stage, seeds=args.seeds, only=args.only)
 

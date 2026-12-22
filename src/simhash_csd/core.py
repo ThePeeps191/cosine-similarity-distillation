@@ -1152,7 +1152,7 @@ def build_csd_artifacts(
         norm_l3_pack = quantize_norms_uint8(raw_norms_l3, fit_indices=fit_idx)
 
     # Projection matrices: seed-generated orthogonal JL (4B), PCA+RandOrth (0B), or PCA+ITQ (0B)
-    if residual_pca_mode not in ("post_pca", "pre_pca"):
+    if residual_pca_mode not in ("post_pca", "pre_pca", "mid_pca"):
         raise ValueError(f"Unknown residual_pca_mode: {residual_pca_mode}")
     r2_eff = min(r if r_l2 is None else int(r_l2), f_l2.shape[1])
     energy_l3 = min(1.0, float(r) / float(f_l3.shape[1]))
@@ -1166,9 +1166,10 @@ def build_csd_artifacts(
     residual_gamma_val: torch.Tensor | None = None
     fallback_pack: dict[str, Any] | None = None
 
-    if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
-        # Pre-PCA full-d class centroids + residual-subspace PCA+RandOrth:
-        # avoids wasting PCA rank on between-class centroids when r < min(d, K-1).
+    if residual_mode == "class_residual" and residual_pca_mode in ("pre_pca", "mid_pca"):
+        # Full-d INT8 class centroids subtracted before coding:
+        #   - "pre_pca": residual basis R_u fit on within-class residuals u_fit (optimal)
+        #   - "mid_pca": intermediate control with full-d centroids + total-feature PCA basis R_T
         m_c_full = torch.zeros(num_classes, c_l3.shape[1], dtype=torch.float32)
         for c in range(num_classes):
             mask_src = src_labels_fit == c
@@ -1177,12 +1178,12 @@ def build_csd_artifacts(
         class_centroids_l3_pack = quantize_fingerprints(m_c_full, mode="int8")
         m_c_hat_full = dequantize_fingerprints(class_centroids_l3_pack)
         u_full = c_l3 - m_c_hat_full[labels]
-        u_fit = u_full[src_idx_fit]
+        pca_fit_src = c_l3_fit if residual_pca_mode == "mid_pca" else u_full[src_idx_fit]
         if use_pca_rand_orth or whiten_beta > 0.0:
-            R3, energy_l3 = make_pca_rand_orth_matrix(u_fit, r, seed=seed, whiten_beta=whiten_beta)
+            R3, energy_l3 = make_pca_rand_orth_matrix(pca_fit_src, r, seed=seed, whiten_beta=whiten_beta)
             R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r2_eff, seed=seed + 1, whiten_beta=whiten_beta)
         elif use_itq:
-            R3 = make_itq_matrix(u_fit, r, seed=seed)
+            R3 = make_itq_matrix(pca_fit_src, r, seed=seed)
             R2 = make_itq_matrix(c_l2_fit, r2_eff, seed=seed + 1)
         else:
             R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
@@ -1207,7 +1208,7 @@ def build_csd_artifacts(
     R3_pinv_T = R3 if (whiten_beta == 0.0 and R3.shape[1] <= f_l3.shape[1]) else torch.linalg.pinv(R3).T
 
     if residual_mode == "class_residual":
-        is_pre_pca = (residual_pca_mode == "pre_pca")
+        is_pre_pca = residual_pca_mode in ("pre_pca", "mid_pca")
         if not is_pre_pca:
             # Post-PCA: factor out class centroids in projected space (strictly fit on src_idx_fit)
             m_c = torch.zeros(num_classes, phi_l3.shape[1], dtype=torch.float32)
@@ -1327,7 +1328,7 @@ def build_csd_artifacts(
             "W_proj": quantize_fingerprints(W_T_proj, mode="int8"),
             "mean_logits": mean_logits_fit,
         }
-        if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
+        if residual_mode == "class_residual" and residual_pca_mode in ("pre_pca", "mid_pca"):
             assert m_c_hat_full is not None
             cls_logits_res = (rms_l3_val * (m_c_hat_full @ W_T.T)).float()  # (K, K)
             readout_pack["class_logits_res"] = quantize_fingerprints(cls_logits_res, mode="int8")
