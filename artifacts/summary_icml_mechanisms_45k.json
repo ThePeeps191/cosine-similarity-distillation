@@ -20,6 +20,17 @@
       ],
       "storage_str": "1.50 MB",
       "sec_per_epoch": 19.41
+    },
+    "mech_r8x4_pert10_fb_minkl": {
+      "cfg_hash": "e6179114af80",
+      "n_seeds": 1,
+      "val_last_mean": 75.04,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        75.04
+      ],
+      "storage_str": "1.51 MB",
+      "sec_per_epoch": 19.45
     }
   }
 }
