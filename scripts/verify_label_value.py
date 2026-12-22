@@ -1,18 +1,28 @@
-"""How many bits is the label worth, for a scalar and for a vector quantizer?
+"""How many bits is the label worth to a scalar code and to a vector quantizer?
 
-For each quantizer we trace full-space distortion against bits per row with and without class
-conditioning, and read the label's value as the horizontal gap between the two curves. An ideal
-coder gains at most log2(K) bits from the label (Gray 1973). Fixed-rate scalar coding has no such cap.
+For a code family with an operating point at every integer bit budget, the label's value at a
+conditioned point (b bits, distortion D) is the smallest budget at which the class-blind code reaches
+distortion D, minus b. No interpolation is involved. Families:
+  * rvq      residual VQ with k-word stages; the last stage may use fewer words;
+  * alloc    PCA coordinates with greedy integer bit allocation, Lloyd-Max quantizers of 1 to 6 bits;
+  * uniform  the paper's code: top-r PCA, random rotation, 2 bits per coordinate.
+An ideal coder gains at most log2(K) bits (Gray 1973). ``spectral_bound`` is a proven lower bound for
+``uniform``: a class-blind rank-q code cannot reach D unless its q leading components hold 1 - D of
+the energy, so the value is at least 2 (q - r).
 
-    .venv/bin/python scripts/verify_label_value.py                  # two cached teachers
-    .venv/bin/python scripts/verify_label_value.py --transition     # codebook size against class count
-    .venv/bin/python scripts/verify_label_value.py --external REPO  # 15 public networks
+    .venv/bin/python scripts/verify_label_value.py CACHE            # r32x4_45k or r56_45k
+    .venv/bin/python scripts/verify_label_value.py --merge
+    .venv/bin/python scripts/verify_label_value.py --transition CACHE | merge
+    .venv/bin/python scripts/verify_label_value.py --external REPO [--shard i/n]
     .venv/bin/python scripts/verify_label_value.py --summarize-external
 
-Criteria for the public networks, fixed after the two cached teachers and before any public network:
-  * V1: the label is worth less than log2(100) = 6.64 bits to the residual vector quantizer at every
-        measured point of every network;
-  * V2: it is worth more than 6.64 bits to the scalar quantizer at every measured point.
+Criteria for the 15 public networks. They replace an earlier version (V1, V2) that relied on
+interpolating between 8-bit stages; two networks had been seen under that version. Fixed before any
+network was measured at one-bit resolution, with conditioned points at 8, 12, ..., 32 bits:
+  * W1: the value for residual VQ (k = 256) is at most log2(k) = 8 bits at every point, and its median
+        over all points is below log2(100) = 6.64;
+  * W2: the value for the bit-allocated scalar code exceeds 8 bits at every point;
+  * W3: the spectral bound never exceeds the measured value of the uniform code.
 """
 from __future__ import annotations
 
@@ -33,7 +43,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from scripts.verify_icml_theory import stratified_split_indices  # noqa: E402
-from simhash_csd.core import LLOYD_2BIT_LEVELS, LLOYD_2BIT_THRESH, logit_standardize  # noqa: E402
+from simhash_csd.core import LLOYD_2BIT_LEVELS, LLOYD_2BIT_THRESH, _gaussian_lloyd_max_codebook, logit_standardize  # noqa: E402
 
 OUT = "artifacts/summary_icml_label_value.json"
 K = 100
@@ -100,13 +110,56 @@ def target_metrics(true: torch.Tensor, dec: torch.Tensor, y: torch.Tensor) -> di
             "wc_cos": round(float(F.cosine_similarity(z - mz[y], h - mh[y], dim=1, eps=1e-8).mean()), 4)}
 
 
-def bits_at(curve: list[tuple[float, float]], d: float) -> float | None:
-    """Bits needed for distortion ``d`` by interpolating bits against log distortion."""
-    b, e = np.array([p[0] for p in curve]), np.log([p[1] for p in curve])
-    if not e.min() <= math.log(d) <= e.max():
-        return None
-    o = np.argsort(e)
-    return float(np.interp(math.log(d), e[o], b[o]))
+def rvq_curve(x: torch.Tensor, max_bits: int, gen: torch.Generator, k: int = 256, x_eval: torch.Tensor | None = None) -> list[tuple[int, float]]:
+    """(bits, squared error) at every integer budget: full k-word stages plus one smaller final stage."""
+    b = int(math.log2(k))
+    rf, re = x.clone(), (x if x_eval is None else x_eval).clone()
+    pts: list[tuple[int, float]] = []
+    done = 0
+    while done < max_bits:
+        q = re
+        for j in range(1, b + 1):
+            if done + j > max_bits:
+                break
+            c = kmeans(rf, 2**j, gen, iters=12)
+            q = re - c[torch.cdist(re, c).argmin(1)]
+            pts.append((done + j, float(q.pow(2).sum())))
+        if done + b <= max_bits:
+            rf = rf - c[torch.cdist(rf, c).argmin(1)]
+            re = q
+        done += b
+    return pts
+
+
+def alloc_curve(x: torch.Tensor, max_bits: int) -> list[tuple[int, float]]:
+    """Greedy bit allocation over PCA coordinates (largest predicted Gaussian gain first), measured error."""
+    books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
+    dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
+    lam, V = torch.linalg.eigh(x.double().T @ x.double() / len(x))
+    lam = lam.clamp(min=1e-15).numpy()
+    z = x @ V.float()
+    bits = np.zeros(len(lam), dtype=int)
+    err = z.pow(2).sum(0).double().numpy()
+    pts = []
+    for t in range(1, max_bits + 1):
+        gain = np.array([v * (dist[b] - dist[b + 1]) if b < 6 else -1.0 for v, b in zip(lam, bits)])
+        j = int(gain.argmax())
+        bits[j] += 1
+        lv, th, _ = books[int(bits[j])]
+        s = math.sqrt(lam[j])
+        idx = torch.bucketize(z[:, j] / s, torch.tensor(th, dtype=torch.float32))
+        err[j] = float((z[:, j] - s * torch.tensor(lv, dtype=torch.float32)[idx]).pow(2).sum())
+        pts.append((t, float(err.sum())))
+    return pts
+
+
+def label_value(blind: list[tuple[int, float]], cond: list[tuple[int, float]], at: list[int]) -> list[dict[str, Any]]:
+    out = []
+    for b, e in cond:
+        if b in at:
+            ok = [g for g, eg in blind if eg <= e]
+            out.append({"class_bits": b, "blind_bits": min(ok) if ok else None, "value": min(ok) - b if ok else None})
+    return out
 
 
 def audit_cache(path: str) -> dict[str, Any]:
@@ -126,33 +179,29 @@ def audit(f: torch.Tensor, L: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     else:
         dropped = 0.0
     lb = L.mean(0)
-    ridge = 1e-6 * float(x.double().pow(2).sum()) / x.shape[1] * torch.eye(x.shape[1], dtype=torch.float64)
-    head = torch.linalg.solve(x.double().T @ x.double() + ridge, x.double().T @ (L - lb).double()).float()
-    M = class_means(x, y)
-    u, energy, d = x - M[y], float(x.pow(2).sum()), x.shape[1]
-    # d is 64 or 256; stop below full rank so that the curves stay in the truncation regime
-    ranks = [2, 4, 8, 12, 16, 24, 32, 48, 60] + ([80, 96, 124] if d > 64 else [])
-    out: dict[str, Any] = {"n_rows": len(y), "d": d, "energy_dropped_by_pca256": round(dropped, 6), "curves": {}}
-    for q in ("scalar", "residual_vq"):
-        for cond in (False, True):
-            src, base = (u, M[y]) if cond else (x, torch.zeros(1))
-            gen = torch.Generator().manual_seed(0)
-            if q == "scalar":
-                recs = [(2.0 * r, scalar_2bit(src, [src], r, gen)[0]) for r in ranks]
-            else:
-                recs = [(8.0 * (i + 1), h) for i, h in enumerate(residual_vq(src, [src], 8, gen, dim=d)[0])]
-            out["curves"][f"{q}_{'class' if cond else 'global'}"] = [
-                {"bits": b, "mse": round(float((x - base - h).pow(2).sum()) / energy, 6), **target_metrics(L, (base + h) @ head + lb, y)}
-                for b, h in recs]
-    out["label_value_bits"] = {}
-    for q in ("scalar", "residual_vq"):
-        g = [(p["bits"], p["mse"]) for p in out["curves"][f"{q}_global"]]
-        vals = []
-        for p in out["curves"][f"{q}_class"]:
-            b = bits_at(g, p["mse"])
-            if b is not None:
-                vals.append({"mse": p["mse"], "class_bits": p["bits"], "global_bits": round(b, 2), "value": round(b - p["bits"], 2)})
-        out["label_value_bits"][q] = vals
+    u, energy, d = x - class_means(x, y)[y], float(x.pow(2).sum()), x.shape[1]
+    lam = torch.linalg.eigvalsh(x.double().T @ x.double()).flip(0)
+    eta = lam.cumsum(0) / lam.sum()
+    grid = list(range(8, 33, 4))
+    out: dict[str, Any] = {"n_rows": len(y), "d": d, "energy_dropped_by_pca256": round(dropped, 6), "rho_full": round(float(u.pow(2).sum()) / energy, 5)}
+    curves = {
+        "rvq_blind": rvq_curve(x, 48, torch.Generator().manual_seed(0)), "rvq_class": rvq_curve(u, 32, torch.Generator().manual_seed(0)),
+        "alloc_blind": alloc_curve(x, min(6 * d, 600)), "alloc_class": alloc_curve(u, 32),
+    }
+    out["value"] = {q: label_value(curves[f"{q}_blind"], curves[f"{q}_class"], grid) for q in ("rvq", "alloc")}
+    gen = torch.Generator().manual_seed(0)
+    step = 1 if d <= 64 else 4
+    blind = [(2 * r, float((x - scalar_2bit(x, [x], r, gen)[0]).pow(2).sum())) for r in range(2, d + 1, step)]
+    uni = []
+    for r in (2, 4, 8, 16):
+        e = float((u - scalar_2bit(u, [u], r, gen)[0]).pow(2).sum())
+        q = int((eta >= 1 - e / energy).nonzero()[0]) + 1
+        ok = [b for b, eb in blind if eb <= e]
+        uni.append({"class_bits": 2 * r, "nmse": round(e / energy, 5), "value": min(ok) - 2 * r if ok else None, "spectral_bound": 2 * (q - r),
+                    "blind_best_nmse": round(min(eb for _, eb in blind) / energy, 5)})
+    out["value"]["uniform"] = uni
+    out["curves"] = {k: [[b, round(e / energy, 6)] for b, e in v if b <= 64 or b % 8 == 0] for k, v in curves.items()}
+    out["curves"]["uniform_blind"] = [[b, round(e / energy, 6)] for b, e in blind]
     return out
 
 
@@ -164,8 +213,8 @@ def transition(path: str) -> dict[str, Any]:
     perm = tr[torch.randperm(len(tr), generator=torch.Generator().manual_seed(1))]
     fit, ev = perm[:30000], perm[30000:]
     rows = []
-    settings = [(K, k, st, 0) for k, st in ((32, 12), (64, 8), (128, 6), (256, 5), (512, 5), (1024, 4))]
-    settings += [(kc, 32, 7, s) for kc in (10, 25, 50) for s in range(3)]
+    settings = [(K, k, st, 0) for k, st in ((32, 10), (64, 6), (128, 5), (256, 5), (512, 4), (1024, 4))]
+    settings += [(kc, 32, 6, s) for kc in (10, 25, 50) for s in range(3)]
     for kc, k, stages, seed in settings:
         cls = torch.randperm(K, generator=torch.Generator().manual_seed(100 + seed))[:kc] if kc < K else torch.arange(K)
         remap = torch.full((K,), -1).scatter_(0, cls, torch.arange(kc))
@@ -173,15 +222,14 @@ def transition(path: str) -> dict[str, Any]:
         ya, yb = remap[y[a]], remap[y[b]]
         xa, xb = f[a] - f[a].mean(0), f[b] - f[a].mean(0)
         m = torch.stack([xa[ya == c].mean(0) for c in range(kc)])
-        e = float(xb.pow(2).sum())
-        curve = {}
-        for cond in (False, True):
-            sa, sb = (xa - m[ya], xb - m[yb]) if cond else (xa, xb)
-            rec = residual_vq(sa, [sb], stages, torch.Generator().manual_seed(seed), k=k, dim=f.shape[1])[0]
-            curve[cond] = [(math.log2(k) * (i + 1), float((sb - h).pow(2).sum()) / e) for i, h in enumerate(rec)]
-        vals = [round(g - bits, 2) for bits, d in curve[True] if (g := bits_at(curve[False], d)) is not None]
-        rows.append({"K": kc, "k": k, "class_subset_seed": seed, "log2_K": round(math.log2(kc), 3), "values_by_stage": vals,
-                     "median_value": round(float(np.median(vals)), 2) if vals else None})
+        b = int(math.log2(k))
+        g = [torch.Generator().manual_seed(seed) for _ in range(2)]
+        cond = rvq_curve(xa - m[ya], 3 * b, g[1], k=k, x_eval=xb - m[yb])
+        blind = rvq_curve(xa, stages * b, g[0], k=k, x_eval=xb)
+        vals = [v["value"] for v in label_value(blind, cond, list(range(b, 3 * b + 1)))]
+        got = [v for v in vals if v is not None]
+        rows.append({"K": kc, "k": k, "class_subset_seed": seed, "log2_K": round(math.log2(kc), 3), "values": vals,
+                     "median_value": float(np.median(got)) if len(got) == len(vals) else None})
     return {"n_fit": len(fit), "n_eval": len(ev), "settings": rows}
 
 
@@ -239,14 +287,15 @@ def cluster_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, n_clusters:
     return lb.half().float() + cl[a] + rec @ head, size
 
 
-def external(repo: str) -> None:
+def external(repo: str, shard: str) -> None:
     from scripts.verify_external_teachers import _features, _part_path
 
     sys.path.insert(0, repo)
     with open("artifacts/summary_icml_external_teachers.json") as fh:
         nets = json.load(fh)["networks"]
-    for name, meta in nets.items():
-        out = _part_path(name).replace("external_", "labelvalue_")
+    i, n = map(int, shard.split("/"))
+    for name, meta in list(nets.items())[i::n]:
+        out = _part_path(name).replace("external_", "labelvalue1b_")
         if os.path.exists(out):
             continue
         mod = importlib.import_module(f"pytorch_cifar_models.{meta['family']}")
@@ -258,7 +307,7 @@ def external(repo: str) -> None:
             res = audit(f, head(f), y)
         with open(out, "w") as fh:
             json.dump(res, fh)
-        print(name, {q: (min(v["value"] for v in vs), max(v["value"] for v in vs)) for q, vs in res["label_value_bits"].items() if vs}, flush=True)
+        print(name, {q: [v["value"] for v in vs] for q, vs in res["value"].items()}, [v["spectral_bound"] for v in res["value"]["uniform"]], flush=True)
         del f, net
         gc.collect()
 
@@ -268,13 +317,18 @@ def summarize_external() -> None:
         names = list(json.load(fh)["networks"])
     nets = {}
     for n in names:
-        with open(f"results/labelvalue_{n}.json") as fh:
+        with open(f"results/labelvalue1b_{n}.json") as fh:
             nets[n] = json.load(fh)
-    val = {q: [v["value"] for r in nets.values() for v in r["label_value_bits"][q]] for q in ("scalar", "residual_vq")}
+    val = {q: [v["value"] for r in nets.values() for v in r["value"][q]] for q in ("rvq", "alloc")}
+    uni = [v for r in nets.values() for v in r["value"]["uniform"]]
+    big = [math.inf if v is None else v for v in val["alloc"]]
     out = {
         "log2_K": round(math.log2(K), 3), "n_networks": len(nets),
-        **{q: {"n_points": len(v), "min": min(v), "median": round(float(np.median(v)), 2), "max": max(v)} for q, v in val.items()},
-        "V1_vq_below_log2K": max(val["residual_vq"]) < math.log2(K), "V2_scalar_above_log2K": min(val["scalar"]) > math.log2(K),
+        "rvq": {"n": len(val["rvq"]), "min": min(val["rvq"]), "median": float(np.median(val["rvq"])), "max": max(val["rvq"])},
+        "alloc": {"n": len(big), "min": min(big), "median": float(np.median(big)), "n_not_reached": sum(v is None for v in val["alloc"])},
+        "spectral_bound": {"min": min(v["spectral_bound"] for v in uni), "median": float(np.median([v["spectral_bound"] for v in uni])), "max": max(v["spectral_bound"] for v in uni)},
+        "W1": max(val["rvq"]) <= 8 and float(np.median(val["rvq"])) < math.log2(K), "W2": min(big) > 8,
+        "W3": all(v["value"] is None or v["spectral_bound"] <= v["value"] for v in uni),
         "networks": nets,
     }
     with open(OUT.replace(".json", "_external.json"), "w") as fh:
@@ -283,40 +337,45 @@ def summarize_external() -> None:
 
 
 def main() -> None:
-    out: dict[str, Any] = {"log2_K": round(math.log2(K), 3), "caches": {k: audit_cache(p) for k, p in CACHES.items()}}
-    with open(OUT, "w") as f:
-        json.dump(out, f, indent=1)
-    for k, c in out["caches"].items():
-        for q, v in c["label_value_bits"].items():
-            print(k, q, [(r["class_bits"], r["value"]) for r in v])
-        for q, pts in c["curves"].items():
-            print("  ", q, [(p["bits"], p["mse"], p["zkl_t2"], p["wc_cos"]) for p in pts if p["bits"] in (8, 16, 24, 32, 64)])
-
-
-if __name__ == "__main__":
-    os.chdir(ROOT)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--external", metavar="REPO")
-    ap.add_argument("--summarize-external", action="store_true")
+    ap.add_argument("cache", nargs="?", choices=list(CACHES))
+    ap.add_argument("--merge", action="store_true")
     ap.add_argument("--transition", choices=[*CACHES, "merge"])
+    ap.add_argument("--external", metavar="REPO")
+    ap.add_argument("--shard", default="0/1")
+    ap.add_argument("--summarize-external", action="store_true")
     a = ap.parse_args()
-    torch.set_num_threads(3)
-    if a.transition == "merge":
-        merged = {}
+
+    def merge(stem: str, out: str, extra: dict[str, Any]) -> None:
+        merged = dict(extra)
         for t in CACHES:
-            with open(f"results/labeltransition_{t}.json") as fh:
+            with open(f"results/{stem}_{t}.json") as fh:
                 merged[t] = json.load(fh)
-        with open(OUT.replace(".json", "_transition.json"), "w") as fh:
+        with open(out, "w") as fh:
             json.dump(merged, fh, indent=1)
+
+    if a.merge:
+        merge("labelvalue1b", OUT, {"log2_K": round(math.log2(K), 3)})
+    elif a.transition == "merge":
+        merge("labeltransition", OUT.replace(".json", "_transition.json"), {})
     elif a.transition:
         res = transition(CACHES[a.transition])
         with open(f"results/labeltransition_{a.transition}.json", "w") as fh:
             json.dump(res, fh)
         for r in res["settings"]:
-            print(a.transition, r["K"], r["k"], r["median_value"], r["values_by_stage"], flush=True)
+            print(a.transition, r["K"], r["k"], r["median_value"], r["values"], flush=True)
     elif a.external:
-        external(a.external)
+        external(a.external, a.shard)
     elif a.summarize_external:
         summarize_external()
-    else:
-        main()
+    elif a.cache:
+        res = audit_cache(CACHES[a.cache])
+        with open(f"results/labelvalue1b_{a.cache}.json", "w") as fh:
+            json.dump(res, fh)
+        print(a.cache, json.dumps(res["value"]))
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    torch.set_num_threads(3)
+    main()
