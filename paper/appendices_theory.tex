@@ -105,6 +105,40 @@ Because $\|Oa_i\|_2 = n_i$ is invariant under $O \in \mathcal{O}(r)$, $s$ is det
 \paragraph{Qualifications.}
 In Proposition~\ref{prop:cond_dist}, naive $1/\rho_r$ overestimates $G_{\mathrm{proj}}$ iff $(\rho_r + \varepsilon_\mu) D_R > \rho_r D_G$, which for $\varepsilon_\mu \sim 10^{-5}$ is effectively $D_R > D_G$ (this occurs when residual norms are more heavy-tailed than global norms; early in training the reverse can hold, e.g., R56 epoch~5 has $D_R = 0.1367 < D_G = 0.1413$). The Haar expectation is exact for inputs fixed independently of $O$. INT8 centroids are quantized after rotation, so $v_i(O)$ depends weakly on $O$, and the reported predictions take the measured $\varepsilon_\mu \sim 10^{-5}$ as input. The formula predicts a ratio of expected errors, which we compare with errors averaged over five rotations. Finally, the core codec fits PCA on up to $15{,}000$ rows while the offline predictor uses all training rows. Empirically, $\mathcal{D}_r(H)/\mathcal{D}_r(U)$ predicts observed gains within $0.13\%$--$0.44\%$ across all six primary teacher caches ($1.37\%$ at $r=64$ on R32$\times$4), and with $0.60\%$ median ($0.87\%$ mean, $3.60\%$ max at STL-10 epoch~50) relative error across all $23$ longitudinal training checkpoints.
 
+\subsection{Public Networks}
+\begin{table}[h]
+\centering
+\caption{\textbf{Gain of class conditioning on 15 public CIFAR-100 networks (50k training rows).} Weights from \citet{chen2020cifarmodels}. For each rank: the estimate $1/\rho_r$, the prediction $\hat G$ of Proposition~\ref{prop:spherical_pred}, and the measured gain $G$. ResNet features have 64 dimensions, so rank 124 does not apply.}
+\label{tab:external}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+ & & & \multicolumn{3}{c}{$r=16$} & \multicolumn{3}{c}{$r=60$} & \multicolumn{3}{c}{$r=124$} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(l){10-12}
+Network & $d$ & Top-1 & $1/\rho_r$ & $\hat G$ & $G$ & $1/\rho_r$ & $\hat G$ & $G$ & $1/\rho_r$ & $\hat G$ & $G$ \\
+\midrule
+ResNet-20 & 64 & 68.8 & 2.86 & 2.77 & 2.78 & 2.18 & 2.16 & 2.15 &  &  &  \\
+ResNet-32 & 64 & 70.2 & 3.09 & 2.87 & 2.88 & 2.39 & 2.28 & 2.29 &  &  &  \\
+ResNet-44 & 64 & 71.6 & 3.35 & 3.07 & 3.06 & 2.60 & 2.45 & 2.44 &  &  &  \\
+ResNet-56 & 64 & 72.6 & 3.60 & 3.23 & 3.20 & 2.82 & 2.60 & 2.59 &  &  &  \\
+VGG-11 & 512 & 70.8 & 10.23 & 7.25 & 7.18 & 8.93 & 6.32 & 6.35 & 8.78 & 6.29 & 6.24 \\
+VGG-13 & 512 & 74.6 & 11.64 & 7.72 & 7.73 & 10.20 & 6.78 & 6.78 & 10.06 & 6.77 & 6.71 \\
+VGG-16 & 512 & 74.0 & 45.52 & 24.37 & 24.47 & 33.34 & 18.16 & 18.02 & 32.78 & 18.04 & 17.96 \\
+VGG-19 & 512 & 73.9 & 53.51 & 28.08 & 28.08 & 46.14 & 25.21 & 25.39 & 44.42 & 24.53 & 24.49 \\
+MobileNetV2 $0.5\times$ & 1280 & 71.2 & 3.09 & 2.86 & 2.82 & 2.30 & 2.19 & 2.19 & 2.25 & 2.15 & 2.15 \\
+MobileNetV2 $1.0\times$ & 1280 & 74.3 & 3.73 & 3.37 & 3.35 & 2.96 & 2.78 & 2.75 & 2.90 & 2.73 & 2.72 \\
+ShuffleNetV2 $0.5\times$ & 1024 & 67.8 & 2.60 & 2.44 & 2.45 & 1.91 & 1.84 & 1.84 & 1.78 & 1.72 & 1.72 \\
+ShuffleNetV2 $1.0\times$ & 1024 & 72.6 & 3.71 & 3.36 & 3.39 & 2.84 & 2.64 & 2.65 & 2.65 & 2.48 & 2.48 \\
+ShuffleNetV2 $2.0\times$ & 2048 & 75.5 & 6.22 & 5.17 & 5.21 & 4.98 & 4.30 & 4.35 & 4.67 & 4.07 & 4.07 \\
+RepVGG-A0 & 1280 & 75.3 & 6.63 & 5.69 & 5.63 & 5.54 & 4.88 & 4.88 & 5.29 & 4.69 & 4.70 \\
+RepVGG-A2 & 1408 & 77.5 & 13.52 & 10.94 & 11.13 & 12.39 & 10.22 & 10.20 & 11.86 & 9.85 & 9.83 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The criteria fixed in advance were a median error below $1\%$, a smaller error than $1/\rho_r$ in at least two thirds of settings, and agreement of Theorem~\ref{thm:prepca} with direct measurement to $10^{-4}$. All three hold.
+
 % ============================================================================
 \section{Affine Readout Spectrum, Standardized KL Bounds, and 1-Bit Routing}
 \label{app:readout_kl}

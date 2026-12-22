@@ -120,6 +120,15 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         strict_only=True,
     )
 
+    # 2e'. External networks
+    ext = _load_json("artifacts/summary_icml_external_teachers.json")
+    pe, ne = ext["predictor_err_pct"], ext["naive_err_pct"]
+    check(
+        all(f"{v}\\%" in tex_main for v in (f"{pe['median']:.2f}", f"{pe['max']:.2f}", f"{ne['median']:.1f}", f"{ne['max']:.1f}"))
+        and ext["predictor_wins"] == ext["n_settings"] == 41 and "$41$" in tex_main,
+        f"External networks: predictor {pe['median']}/{pe['max']}%, naive {ne['median']}/{ne['max']}% match TeX",
+    )
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:

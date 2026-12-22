@@ -23,6 +23,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.patches as patches
 from matplotlib.lines import Line2D
+from matplotlib.ticker import FixedFormatter, FixedLocator, NullLocator
 from matplotlib.patches import FancyBboxPatch
 import matplotlib.pyplot as plt
 import numpy as np
@@ -125,16 +126,21 @@ def fig2_predictor(longit: dict[str, Any], theory: dict[str, Any], ext: dict[str
     ax.legend(loc="upper left")
 
     ax = axes[1]
-    ax.plot([1, 9], [1, 9], color=C_LGRAY, lw=0.8)
+    ax.plot([1, 40], [1, 40], color=C_LGRAY, lw=0.8)
     for key, _, col, mk in meta:
         ax.scatter([r["pred_gain_proj"] for r in longit[key]], [r["obs_gain_proj"] for r in longit[key]], s=15, marker=mk, color=col, edgecolor="white", linewidth=0.4, zorder=4)
     hi = 5.8
     if ext:
         rows = [e for n in ext["networks"].values() for e in n["ranks"].values()]
         ax.scatter([e["pred_gain_proj"] for e in rows], [e["obs_gain_proj"] for e in rows], s=15, marker="D", color=C_PURPLE, edgecolor="white", linewidth=0.4, zorder=3)
-        ax.text(0.97, 0.05, f"$\\diamond$ {ext['n_networks']} public networks", transform=ax.transAxes, ha="right", fontsize=6.6)
-        hi = max(hi, 1.05 * max(e["obs_gain_proj"] for e in rows))
-    ax.set(xlabel=r"predicted gain $\hat G$", ylabel="measured 2-bit gain", xlim=(1, hi), ylim=(1, hi))
+        ax.text(0.97, 0.05, f"diamonds: {ext['n_networks']} public networks", transform=ax.transAxes, ha="right", fontsize=6.6)
+        hi = max(hi, 1.25 * max(e["obs_gain_proj"] for e in rows))
+        ax.set(xscale="log", yscale="log")
+        for axis in (ax.xaxis, ax.yaxis):
+            axis.set_major_locator(FixedLocator([1, 2, 5, 10, 20]))
+            axis.set_major_formatter(FixedFormatter(["1", "2", "5", "10", "20"]))
+            axis.set_minor_locator(NullLocator())
+    ax.set(xlabel=r"predicted gain $\hat G$", ylabel="measured 2-bit gain", xlim=(1.3 if ext else 1, hi), ylim=(1.3 if ext else 1, hi))
     ax.set_title("(b) Gain against the predictor")
 
     ax = axes[2]
