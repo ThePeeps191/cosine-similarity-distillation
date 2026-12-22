@@ -40,30 +40,31 @@
       "acc": {
         "bt_r20_glob_r16_ro": 66.48,
         "bt_r20_post_pca_r16_ro": 66.28,
-        "bt_r20_pre_pca_r16_ro": 68.76
+        "bt_r20_pre_pca_r16_ro": 68.76,
+        "bt_r20_resid_sparse_k6": 68.76
       },
       "class_mean_acc": 67.2,
       "reference_acc": 69.5,
       "metrics": {
         "neg_zkl_t2": {
-          "spearman": 0.5,
-          "pearson": 0.9518,
-          "transfer_mae_pp": 1.425
+          "spearman": 0.7379,
+          "pearson": 0.9465,
+          "transfer_mae_pp": 1.098
         },
         "wc_cos": {
-          "spearman": -0.5,
-          "pearson": 0.3737,
-          "transfer_mae_pp": 1.961
+          "spearman": -0.6325,
+          "pearson": -0.3232,
+          "transfer_mae_pp": 1.471
         },
         "nt_wc_cos": {
-          "spearman": -0.5,
-          "pearson": 0.3807,
-          "transfer_mae_pp": 1.965
+          "spearman": -0.6325,
+          "pearson": -0.3228,
+          "transfer_mae_pp": 1.474
         },
         "wc_r2": {
-          "spearman": 0.5,
-          "pearson": 0.4672,
-          "transfer_mae_pp": 1.714
+          "spearman": 0.2108,
+          "pearson": 0.0205,
+          "transfer_mae_pp": 1.312
         }
       }
     }
