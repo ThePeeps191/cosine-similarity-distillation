@@ -1,0 +1,38 @@
+{
+  "locked_at": "2026-12-22T16:48:13-06:00",
+  "design": {
+    "pairs": [
+      "r32x4_r8x4",
+      "r56_r20"
+    ],
+    "seeds": [
+      456,
+      789,
+      1000
+    ],
+    "arms": [
+      "ce",
+      "class_mean",
+      "glob_r16_ro",
+      "alloc32_global",
+      "mid_pca_r16_ro",
+      "pre_pca_r16_ro",
+      "rvq4_global",
+      "rvq4_class"
+    ],
+    "teacher": "45k-row teachers (seed 42)",
+    "training_rows": "45k",
+    "primary_metric": "Final-epoch accuracy on the official CIFAR-100 test set (10k images), evaluated once per run after all 48 runs are finished, from saved final checkpoints.",
+    "secondary_metric": "Final-epoch accuracy on the 5k held-out rows.",
+    "reporting": "All arms and seeds are reported. Differences are means over seeds with the per-seed values and a t interval over seeds. If the matrix has to stop early, only complete seeds are analysed and this is stated."
+  },
+  "why_new_seeds": "Seeds 42 and 123 were used while the paper was being developed.",
+  "status": "No run with these seeds exists for these arms. rvq4_class and alloc32_global have never been trained with any seed.",
+  "hypotheses": {
+    "F1": "On both pairs each table that keeps the class means (mid, pre, rvq4_global, rvq4_class) has a higher mean than each class-blind scalar table (glob, alloc32).",
+    "F2": "Pre-PCA minus Global is at least 2.0 pp on R32x4->R8x4 and at least 1.0 pp on R56->R20.",
+    "F3": "Once a codebook can name the class the label adds little: |rvq4_class - rvq4_global| < 1.0 pp on both pairs.",
+    "F4": "Pre-PCA has a higher mean than class means on both pairs.",
+    "F5": "Neither class-blind table has a mean more than 0.5 pp above no teacher on either pair."
+  }
+}

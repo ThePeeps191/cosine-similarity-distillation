@@ -286,10 +286,70 @@ def cluster_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, n_clusters:
     c = kmeans(x[fit_idx], n_clusters, gen)
     a = torch.cdist(x, c).argmin(1)
     u = x - c[a]
-    rec = scalar_2bit(u[fit_idx], [u], r, gen)[0]
+    rot = pca(u[fit_idx], r) @ torch.linalg.qr(torch.randn(r, r, generator=gen))[0]
+    s = (u[fit_idx] @ rot).pow(2).mean().sqrt()
+    z = u @ rot / s
+    coef = s * z.sign() * torch.where(z.abs() < LLOYD_2BIT_THRESH, float(LLOYD_2BIT_LEVELS[2]), float(LLOYD_2BIT_LEVELS[3]))
     cl = dequantize_fingerprints(quantize_fingerprints(c @ head, mode="int8"))
     size = len(x) * (1 + r // 4) + n_clusters * (K + 2) + K * (r + 2) + 2 * K + 4
-    return lb.half().float() + cl[a] + rec @ head, size
+    w = dequantize_fingerprints(quantize_fingerprints(rot.T @ head, mode="int8"))  # projected head, INT8 as charged
+    return lb.half().float() + cl[a] + coef @ w, size
+
+
+def allocated_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, bits: int = 32) -> tuple[torch.Tensor, int]:
+    """Class-blind scalar code with greedy bit allocation over principal components, decoded to logits."""
+    from simhash_csd.core import dequantize_fingerprints, quantize_fingerprints
+
+    f, L = td["l3"].float(), td["logits"].float()
+    x, lb = f - f[fit_idx].mean(0), L[fit_idx].mean(0)
+    xf = x[fit_idx].double()
+    ridge = 1e-6 * float(xf.pow(2).sum()) / x.shape[1] * torch.eye(x.shape[1], dtype=torch.float64)
+    head = torch.linalg.solve(xf.T @ xf + ridge, xf.T @ (L[fit_idx] - lb).double()).float()
+    books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
+    dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
+    lam, V = torch.linalg.eigh(xf.T @ xf / len(xf))
+    lam = lam.clamp(min=1e-15).numpy()
+    alloc = np.zeros(len(lam), dtype=int)
+    for _ in range(bits):
+        alloc[int(np.argmax([v * (dist[b] - dist[b + 1]) if b < 6 else -1.0 for v, b in zip(lam, alloc)]))] += 1
+    used = np.flatnonzero(alloc)
+    z = x @ V[:, used.tolist()].float()
+    q = torch.empty_like(z)
+    for i, j in enumerate(used):
+        lv, th, _ = books[int(alloc[j])]
+        s = math.sqrt(lam[j])
+        q[:, i] = s * torch.tensor(lv, dtype=torch.float32)[torch.bucketize(z[:, i] / s, torch.tensor(th, dtype=torch.float32))]
+    w = dequantize_fingerprints(quantize_fingerprints(V[:, used.tolist()].float().T @ head, mode="int8"))
+    size = (len(x) * bits + 7) // 8 + len(used) * (K + 2 + 2 + 1) + 2 * K
+    return lb.half().float() + q @ w, size
+
+
+def total_bytes() -> None:
+    """Predictive distortion against the size of the whole table (Figure 3)."""
+    from scripts.predict_student_ranking import _readout
+
+    out: dict[str, Any] = {}
+    for name, path in CACHES.items():
+        td = torch.load(path, map_location="cpu", weights_only=False)
+        y = td["labels"].long()
+        tr, _ = stratified_split_indices(y, K, 0.1, 0)
+        rows: dict[str, tuple[torch.Tensor, int]] = {}
+        for st in (1, 2, 3, 4, 6):
+            for cond in (False, True):
+                rows[f"rvq{st}_{'class' if cond else 'global'}"] = residual_vq_logits(td, tr, cond, stages=st)
+        for r in (8, 16, 24, 32):
+            rows[f"scalar{r}_global"] = _readout(td, tr, r, "none")
+            rows[f"scalar{r}_prepca"] = _readout(td, tr, r, "class_residual", "pre_pca")
+        for b in (16, 32, 48, 64):
+            rows[f"alloc{b}_global"] = allocated_scalar_logits(td, tr, b)
+        rows["kmeans256_r12"] = cluster_scalar_logits(td, tr)
+        cm = _readout(td, tr, 16, "class_residual", "pre_pca", control="centroid_only")[0]
+        rows["class_mean"] = (cm, K * (K + 2) + 2 * K)  # INT8 class logits and FP16 mean logits are all a decoder needs
+        out[name] = {k: {"bytes": b, **target_metrics(td["logits"].float()[tr], d[tr], y[tr])} for k, (d, b) in rows.items()}
+        for k, v in out[name].items():
+            print(name, k, v)
+    with open("artifacts/summary_icml_total_bytes.json", "w") as fh:
+        json.dump(out, fh, indent=1)
 
 
 def external(repo: str, shard: str) -> None:
@@ -349,6 +409,7 @@ def main() -> None:
     ap.add_argument("--external", metavar="REPO")
     ap.add_argument("--shard", default="0/1")
     ap.add_argument("--summarize-external", action="store_true")
+    ap.add_argument("--total-bytes", action="store_true")
     a = ap.parse_args()
 
     def merge(stem: str, out: str, extra: dict[str, Any]) -> None:
@@ -359,7 +420,9 @@ def main() -> None:
         with open(out, "w") as fh:
             json.dump(merged, fh, indent=1)
 
-    if a.merge:
+    if a.total_bytes:
+        total_bytes()
+    elif a.merge:
         merge("labelvalue1b", OUT, {"log2_K": round(math.log2(K), 3)})
     elif a.transition == "merge":
         merge("labeltransition", OUT.replace(".json", "_transition.json"), {})

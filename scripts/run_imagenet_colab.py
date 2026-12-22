@@ -1522,7 +1522,8 @@ def compute_ctq_imagenet_diagnostics(
 
     # IN4: Contiguous-Window Flat-Tail Lower Bound on a subsample of rows (fast & exact)
     n_sp = min(2048, N)
-    p_sp = p_tr[:n_sp].numpy().astype(np.float64)
+    sp_rows = torch.randperm(N, generator=torch.Generator().manual_seed(seed))[:n_sp]  # rows arrive sorted by class
+    p_sp = p_tr[sp_rows].numpy().astype(np.float64)
     target_kl = in1_in2_in6[f"r{r_ref}"]["zkl_pre_pca"]
     k_grid = sorted({k for k in (4, 8, 10, 16, 32, 64, 128, 256, 512) if 1 <= k < K})
     sparse_curve = {f"k{k}": round(_exact_sparse_flat_tail_kl_batch(p_sp, k), 5) for k in k_grid}
@@ -3926,11 +3927,14 @@ def run_priority_suite(
 
     out_path = os.path.join(work_dir, "summary_imagenet_suite.json")
     results: dict[str, Any] = {}
+    keyed_results: dict[str, Any] = {}
     if os.path.exists(out_path):
         try:
             prev_suite = json.load(open(out_path))
             if isinstance(prev_suite.get("methods"), dict):
                 results.update(prev_suite["methods"])
+            if isinstance(prev_suite.get("runs"), dict):
+                keyed_results.update(prev_suite["runs"])
         except Exception as exc:
             print(f"[Suite WARN] Could not merge existing {out_path}: {exc}", flush=True)
 
@@ -4012,7 +4016,6 @@ def run_priority_suite(
         )
         run_key = f"{method}_r{int(cfg['r'])}_{str(cfg['crop_mode'])}_m{int(cfg['num_crops'])}_s{seed}"
         results[method] = res
-        keyed_results = dict(prev_suite.get("runs", {})) if (os.path.exists(out_path) and isinstance(locals().get("prev_suite"), dict)) else {}
         keyed_results[run_key] = res
         with open(out_path, "w") as f:
             json.dump({"config": cfg, "priority_order": run_order, "methods": results, "runs": keyed_results}, f, indent=2)

@@ -597,13 +597,14 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
     def add_vector_targets(prefix: str, data: dict[str, Any], fit_idx: torch.Tensor) -> None:
         """Vector-quantized and cluster-conditioned logit targets, built only for requested arms."""
-        from scripts.verify_label_value import cluster_scalar_logits, residual_vq_logits
+        from scripts.verify_label_value import allocated_scalar_logits, cluster_scalar_logits, residual_vq_logits
 
         makers = {
             "rvq4_global": lambda: residual_vq_logits(data, fit_idx, False),
             "rvq4_class": lambda: residual_vq_logits(data, fit_idx, True),
             "rvq2_global": lambda: residual_vq_logits(data, fit_idx, False, stages=2),
             "kmeans256_r12": lambda: cluster_scalar_logits(data, fit_idx),
+            "alloc32_global": lambda: allocated_scalar_logits(data, fit_idx, 32),
         }
         for name, make in makers.items():
             tag = f"{prefix}_{name}"
@@ -642,6 +643,10 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r20_rvq4_class", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r20_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r20_ce", dict(method="baseline")),
+            ("bt_r20_class_mean", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro}),
+            ("bt_r20_mid_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "mid_pca", **zkd_ro}),
             # Post hoc (added after the R8x4 class-mean result): is the null R20 class-mean result specific to w=9?
             ("bt_r20_class_mean_w3", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro_w3}),
             # 1. "One Message, Decoded Twice" (U_from_M) + non-contradictory centroid_feat_only + Resid-Sparse
@@ -688,6 +693,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r8x4_rvq4_class", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r8x4_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
@@ -751,8 +757,10 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             h = train_student(
                 config=cfg, student_arch=student_arch, teacher_arch=teacher_arch, teacher_ckpt=t_ckpt,
                 teacher_data=td_override.get(tag, td), seed=s, sketch_seed=0, val_fraction=0.1, val_split_seed=0,
-                tag=tag, save_ckpt=False, save_eval_preds=True, **sched_kw, **kw,
+                tag=tag, save_ckpt=False, save_last_ckpt=True, save_eval_preds=True, **sched_kw, **kw,
             )
+            if tag in td_override:
+                h["target_logits_sha1"] = hashlib.sha1(td_override[tag]["logits"].float().numpy().tobytes()).hexdigest()
             h["bt_cfg_hash"] = chash
             with open(hp, "w") as f:
                 json.dump(h, f, indent=2)
