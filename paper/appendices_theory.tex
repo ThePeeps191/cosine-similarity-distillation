@@ -72,7 +72,7 @@ For $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} gives $\math
 \end{equation}
 Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H(Y) \le \log_2 K$.
 
-(2) Take optimal codebooks and assignments for $X - \mathbb{E}[X\mid Y]$ with $s$ stages. Add a codebook whose first $K \le k$ words are the class means, and let its index be $Y$. This is a feasible $(s+1)$-stage code for $X$ with distortion $E_s^Y$, so $E_{s+1} \le E_s^Y$.
+(2) Let $\mu_1,\dots,\mu_K$ be the class means and $m = \lceil (K-1)/(k-1) \rceil$. Partition classes $1,\dots,K-1$ into $m$ groups of at most $k-1$. Codebook $j$ contains the zero vector and the differences $\mu_c - \mu_K$ for the classes $c$ in group $j$. Add $\mu_K$ to every word of the first codebook. A row of class $c < K$ selects its difference in its own group's codebook and the word for zero in the others, and a row of class $K$ selects the word for zero everywhere. The $m$ codewords then sum to the class mean exactly. Append optimal codebooks and assignments for $X - \mathbb{E}[X\mid Y]$ with $s$ stages. The result is a feasible $(s+m)$-stage code for $X$ with distortion $E_s^Y$, so $E_{s+m} \le E_s^Y$.
 
 (3) A code that reconstructs in a $q$-dimensional subspace has distortion at least $1 - \eta_q$, by Eckart--Young, whatever its quantizer. Reaching $D$ without the label therefore needs $q \ge q(D)$ and at least $\beta\, q(D)$ bits. With the label it used $\beta r$.
 \end{proof}

@@ -152,13 +152,17 @@ def fig_value(val: dict[str, Any], trans: dict[str, Any], ext: dict[str, Any] | 
     for name, mk in (("r32x4_45k", "o"), ("r56_45k", "^")):
         for r in trans[name]["settings"]:
             col = C_ORANGE if r["K"] == 100 else C_PURPLE
+            ax.plot([r["k"] / r["K"]], [r["cap"] / r["log2_K"]], "_", ms=9, color=C_BLACK, mew=1.1, zorder=2)
+            if r["median_value"] is None:
+                continue
             ax.plot([r["k"] / r["K"]], [r["median_value"] / r["log2_K"]], mk, ms=4, color=col, alpha=0.85, mew=0)
     ax.axhline(1, color=C_BLACK, ls=":", lw=1.0)
     ax.axvline(1, color=C_LGRAY, ls="--", lw=0.8)
-    ax.set(xscale="log", xlabel=r"codewords per class, $k/K$", ylabel=r"value / $\log_2 K$", ylim=(0, 4.8))
-    ax.set_xticks([0.3, 1, 3, 10], ["0.3", "1", "3", "10"])
+    ax.set(xscale="log", xlabel=r"codewords per class, $k/K$", ylabel=r"value / $\log_2 K$", ylim=(0, 4.8), xlim=(0.13, 13))
+    ax.set_xticks([0.2, 1, 3, 10], ["0.2", "1", "3", "10"])
     ax.minorticks_off()
-    ax.legend(handles=[Line2D([], [], marker="s", ls="", color=C_ORANGE, label="$K=100$, vary $k$"), Line2D([], [], marker="s", ls="", color=C_PURPLE, label="$k=32$, vary $K$")],
+    ax.legend(handles=[Line2D([], [], marker="s", ls="", color=C_ORANGE, label="$K=100$, vary $k$"), Line2D([], [], marker="s", ls="", color=C_PURPLE, label="$k=32$, vary $K$"),
+                       Line2D([], [], marker="_", ls="", ms=8, color=C_BLACK, label="Theorem 1, part 2")],
               loc="upper right", fontsize=6.2, handletextpad=0.1)
     ax.set_title("(c) Codebook against class count")
     _save(fig, "fig_value")

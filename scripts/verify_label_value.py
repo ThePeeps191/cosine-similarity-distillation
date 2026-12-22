@@ -205,6 +205,11 @@ def audit(f: torch.Tensor, L: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     return out
 
 
+def additive_cap(k: int, kc: int) -> int:
+    """Upper bound on the label's value to an optimized additive code with k-word codebooks (Theorem 1, part 2)."""
+    return int(round(math.log2(k))) * math.ceil((kc - 1) / (k - 1))
+
+
 def transition(path: str) -> dict[str, Any]:
     """Label value against codebook size k and class count Kc. Fitted on 30k rows, measured on the other 15k."""
     td = torch.load(path, map_location="cpu", weights_only=False)
@@ -213,7 +218,7 @@ def transition(path: str) -> dict[str, Any]:
     perm = tr[torch.randperm(len(tr), generator=torch.Generator().manual_seed(1))]
     fit, ev = perm[:30000], perm[30000:]
     rows = []
-    settings = [(K, k, st, 0) for k, st in ((32, 10), (64, 6), (128, 5), (256, 5), (512, 4), (1024, 4))]
+    settings = [(K, k, st, 0) for k, st in ((16, 13), (32, 10), (64, 6), (128, 5), (256, 5), (512, 4), (1024, 4))]
     settings += [(kc, 32, 6, s) for kc in (10, 25, 50) for s in range(3)]
     for kc, k, stages, seed in settings:
         cls = torch.randperm(K, generator=torch.Generator().manual_seed(100 + seed))[:kc] if kc < K else torch.arange(K)
@@ -228,7 +233,7 @@ def transition(path: str) -> dict[str, Any]:
         blind = rvq_curve(xa, stages * b, g[0], k=k, x_eval=xb)
         vals = [v["value"] for v in label_value(blind, cond, list(range(b, 3 * b + 1)))]
         got = [v for v in vals if v is not None]
-        rows.append({"K": kc, "k": k, "class_subset_seed": seed, "log2_K": round(math.log2(kc), 3), "values": vals,
+        rows.append({"K": kc, "k": k, "class_subset_seed": seed, "log2_K": round(math.log2(kc), 3), "cap": additive_cap(k, kc), "values": vals,
                      "median_value": float(np.median(got)) if len(got) == len(vals) else None})
     return {"n_fit": len(fit), "n_eval": len(ev), "settings": rows}
 
@@ -363,7 +368,7 @@ def main() -> None:
         with open(f"results/labeltransition_{a.transition}.json", "w") as fh:
             json.dump(res, fh)
         for r in res["settings"]:
-            print(a.transition, r["K"], r["k"], r["median_value"], r["values"], flush=True)
+            print(a.transition, r["K"], r["k"], "cap", r["cap"], "median", r["median_value"], r["values"], flush=True)
     elif a.external:
         external(a.external, a.shard)
     elif a.summarize_external:

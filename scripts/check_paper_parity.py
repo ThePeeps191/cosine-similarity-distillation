@@ -149,6 +149,15 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         b = min(v["spectral_bound"] for v in lv[c]["value"]["uniform"])
         check(f"${b}$" in tex_main, f"Spectral bound {b} for {c} in TeX")
 
+    # 2g-transition. Bound and measured medians by codebook size
+    tr = {c: {r["k"]: r for r in v["settings"] if r["K"] == 100} for c, v in _load_json("artifacts/summary_icml_label_value_transition.json").items()}
+    caps = [tr["r56_45k"][k]["cap"] for k in (128, 64, 32, 16)]
+    check(caps == [7, 12, 20, 28] and "$7$, $12$, $20$ and $28$ bits" in tex_main, f"Counting bound {caps} in TeX")
+    m56 = [int(tr["r56_45k"][k]["median_value"]) for k in (128, 64, 32, 16)]
+    check("${}$, ${}$, ${}$ and ${}$".format(*m56) in tex_main, f"R56 median label values {m56} in TeX")
+    m32 = [tr["r32x4_45k"][k]["median_value"] for k in (128, 64, 32, 16)]
+    check(m32[3] is None and "${}$, ${}$ and ${}$".format(*map(int, m32[:3])) in tex_main, f"R32x4 median label values {m32} in TeX")
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:

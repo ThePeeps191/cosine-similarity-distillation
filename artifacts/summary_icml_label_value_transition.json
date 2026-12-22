@@ -5,9 +5,29 @@
   "settings": [
    {
     "K": 100,
+    "k": 16,
+    "class_subset_seed": 0,
+    "log2_K": 6.644,
+    "cap": 28,
+    "values": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "median_value": null
+   },
+   {
+    "K": 100,
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 20,
     "values": [
      29,
      29,
@@ -28,6 +48,7 @@
     "k": 64,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 12,
     "values": [
      15,
      14,
@@ -50,6 +71,7 @@
     "k": 128,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 7,
     "values": [
      7,
      6,
@@ -74,6 +96,7 @@
     "k": 256,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 8,
     "values": [
      6,
      6,
@@ -100,6 +123,7 @@
     "k": 512,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 9,
     "values": [
      5,
      5,
@@ -128,6 +152,7 @@
     "k": 1024,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 10,
     "values": [
      4,
      4,
@@ -158,6 +183,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      2,
@@ -178,6 +204,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      3,
@@ -198,6 +225,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      3,
@@ -218,6 +246,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      5,
      5,
@@ -238,6 +267,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      5,
      5,
@@ -258,6 +288,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      6,
      6,
@@ -278,6 +309,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      12,
      11,
@@ -298,6 +330,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      12,
      12,
@@ -318,6 +351,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      13,
      13,
@@ -341,9 +375,29 @@
   "settings": [
    {
     "K": 100,
+    "k": 16,
+    "class_subset_seed": 0,
+    "log2_K": 6.644,
+    "cap": 28,
+    "values": [
+     26,
+     26,
+     26,
+     26,
+     27,
+     27,
+     27,
+     27,
+     28
+    ],
+    "median_value": 27.0
+   },
+   {
+    "K": 100,
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 20,
     "values": [
      20,
      20,
@@ -364,6 +418,7 @@
     "k": 64,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 12,
     "values": [
      13,
      13,
@@ -386,6 +441,7 @@
     "k": 128,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 7,
     "values": [
      7,
      7,
@@ -410,6 +466,7 @@
     "k": 256,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 8,
     "values": [
      6,
      6,
@@ -436,6 +493,7 @@
     "k": 512,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 9,
     "values": [
      5,
      5,
@@ -464,6 +522,7 @@
     "k": 1024,
     "class_subset_seed": 0,
     "log2_K": 6.644,
+    "cap": 10,
     "values": [
      5,
      4,
@@ -494,6 +553,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      3,
@@ -514,6 +574,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      2,
@@ -534,6 +595,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 3.322,
+    "cap": 5,
     "values": [
      3,
      3,
@@ -554,6 +616,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      5,
      5,
@@ -574,6 +637,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      5,
      4,
@@ -594,6 +658,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 4.644,
+    "cap": 5,
     "values": [
      5,
      4,
@@ -614,6 +679,7 @@
     "k": 32,
     "class_subset_seed": 0,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      11,
      11,
@@ -634,6 +700,7 @@
     "k": 32,
     "class_subset_seed": 1,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      11,
      11,
@@ -654,6 +721,7 @@
     "k": 32,
     "class_subset_seed": 2,
     "log2_K": 5.644,
+    "cap": 10,
     "values": [
      11,
      11,
