@@ -1,0 +1,42 @@
+{
+  "locked_at": "2026-12-22T12:28:45-06:00",
+  "status": "Locked before any residual-VQ student was trained. Seed 42.",
+  "arms": {
+    "bt_r8x4_rvq4_global": {
+      "bytes": 304648,
+      "zkl_t2": 0.0374,
+      "B": 0.99,
+      "wc_cos": 0.7333
+    },
+    "bt_r8x4_rvq4_class": {
+      "bytes": 314848,
+      "zkl_t2": 0.02802,
+      "B": 0.9989,
+      "wc_cos": 0.7626
+    },
+    "bt_r20_rvq4_global": {
+      "bytes": 304648,
+      "zkl_t2": 0.06309,
+      "B": 0.9949,
+      "wc_cos": 0.7824
+    },
+    "bt_r20_rvq4_class": {
+      "bytes": 314848,
+      "zkl_t2": 0.05457,
+      "B": 0.9956,
+      "wc_cos": 0.8122
+    }
+  },
+  "known_seed42": {
+    "bt_r8x4_pre_pca_r16_ro": 75.82,
+    "bt_r8x4_glob_r16_ro": 70.7,
+    "bt_r20_pre_pca_r16_ro": 68.76,
+    "bt_r20_glob_r16_ro": 66.48
+  },
+  "hypotheses": {
+    "RV1": "Label-free residual VQ beats the label-free scalar code of the same row bytes by at least 3.0 pp on R32x4->R8x4 and 1.0 pp on R56->R20: the failure at low rate belongs to scalar coding, not to the missing label.",
+    "RV2": "Label-free residual VQ is within 1.1 pp of scalar Pre-PCA on both pairs.",
+    "RV3": "Label-conditioned residual VQ is at least as good as scalar Pre-PCA minus 0.3 pp on both pairs."
+  },
+  "no_prediction": "We make no claim about the sign of class-conditioned minus label-free residual VQ; the fidelity gap is small next to the resolution of one seed."
+}
