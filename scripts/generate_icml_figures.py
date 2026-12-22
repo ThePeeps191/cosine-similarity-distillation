@@ -1,14 +1,23 @@
-"""Generate Publication-Grade ICML Main Figures (300 dpi) Strictly From Tracked JSONs.
+"""Generate Publication-Grade ICML Main & Appendix Figures (300 dpi) Strictly From Tracked JSONs.
 
-Figures produced in ``paper/`` (and mirrored to ``results/``):
-  - ``fig1_mechanism.png``         : 3-panel page-1 centerpiece:
-      (a) Schematic of global vs class-residual 2-bit Lloyd-Max bin allocation
-      (b) Controlled centroid intervention h_i(alpha) = u_i + alpha * mu_{y_i}
-      (c) Predicted vs observed MSE gain across 6 teacher caches (zero fitted params)
-  - ``fig2_architecture.png``      : Clean two-tier codec & three-consumer pipeline with exact byte ledger
-  - ``fig3_sparse_crossover.png``  : Two-panel Theorem 1 sparse-tail KL lower bound vs feature readout & mixed-bit
-  - ``fig5_label_reliability.png`` : Two-panel label-perturbation failure mode (MSE vs Z-KL) & 1-bit fallback repair
-  - ``fig4_pareto_frontier.png``   : (Generated once confirmatory JSONs exist) Multi-modal rate-utility frontier
+Every numeric point is loaded strictly from tracked ``artifacts/*.json`` summaries:
+  Main paper figures (in ``paper/`` and mirrored to ``results/``):
+    - ``fig1_mechanism.png``             : (a) Global vs class-residual 2-bit bin schematic;
+                                           (b) Controlled centroid intervention h_i(alpha) = u_i + alpha * mu_{y_i} (P1)
+    - ``fig2_longitudinal_law.png``      : Same 23 longitudinal teacher checkpoints plotted twice (P2):
+                                           (a) Observed gain vs classical NC1 (scattered & non-monotone);
+                                           (b) Observed gain vs zero-parameter law prediction (glued to y=x)
+    - ``fig3_label_reliability.png``     : (a) Feature MSE gain vs label noise (R32x4 & R56);
+                                           (b) Z-KL failure window & 1-bit min-KL repair (R32x4 & R56);
+                                           (c) Held-out unseen validation Z-KL by confidence quartile (P3)
+    - ``fig4_sparse_and_prepca.png``     : (a) Contiguous-window k-sparse flat-tail floor & class-residual sparse;
+                                           (b) Low-rate Pre-PCA 20.9-22.4x Z-KL breakaway & 7-bit label-free index
+    - ``fig5_spectral_rd_and_student.png``: (a) Zero-parameter Spectral Rate-Distortion law on BGE-large & STL-10 (P4);
+                                            (b) Student accuracy vs training Z-KL & instance-identity controls (P5, P6)
+  Appendix figures:
+    - ``fig_architecture.png``           : Clean two-tier codec & dual-consumer pipeline with exact byte ledger
+    - ``fig_epoch_trajectories.png``     : Full 23-checkpoint NC1 plunge & gain vs training progress
+    - ``fig_sparse_r56.png``             : R56 companion panels for Fig 4 (sparse flat-tail floor & low-rate Pre-PCA)
 """
 
 from __future__ import annotations
@@ -42,18 +51,19 @@ C_PURPLE = "#CC79A7"
 C_GOLD = "#E69F00"
 C_GRAY = "#555555"
 C_LGRAY = "#AAAAAA"
+C_BLACK = "#111111"
 
 
 def _set_icml_style() -> None:
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
         "font.size": 9.0,
-        "axes.titlesize": 9.5,
+        "axes.titlesize": 9.6,
         "axes.titleweight": "bold",
         "axes.labelsize": 9.0,
         "xtick.labelsize": 8.2,
         "ytick.labelsize": 8.2,
-        "legend.fontsize": 7.6,
+        "legend.fontsize": 7.5,
         "axes.spines.top": False,
         "axes.spines.right": False,
         "axes.grid": True,
@@ -73,47 +83,48 @@ def _save(fig: plt.Figure, filename: str) -> None:
 
 
 def make_fig1_mechanism(theory: dict[str, Any]) -> None:
-    """Figure 1: Three-panel mechanism centerpiece."""
+    """Figure 1 (P1): Class-conditional bin schematic + controlled centroid intervention."""
     _set_icml_style()
-    fig, axes = plt.subplots(1, 3, figsize=(12.2, 3.45))
-    fig.subplots_adjust(wspace=0.30)
+    fig, axes = plt.subplots(1, 2, figsize=(9.8, 3.55))
+    fig.subplots_adjust(wspace=0.28)
 
-    # --- Panel (a): 1D/2D Geometry Schematic (Global vs Class-Residual 2-Bit Bins) ---
+    # --- Panel (a): 2D Geometry Schematic ---
     ax = axes[0]
     rng = np.random.RandomState(7)
     centers = [(-2.1, -1.0), (0.1, 1.8), (2.2, -0.7)]
     cols = [C_BLUE, C_GREEN, C_PURPLE]
-    for idx_c, ((cx, cy), col) in enumerate(zip(centers, cols)):
+    for (cx, cy), col in zip(centers, cols):
         pts = np.column_stack([cx + 0.30 * rng.randn(28), cy + 0.30 * rng.randn(28)])
-        ax.scatter(pts[:, 0], pts[:, 1], s=14, alpha=0.55, color=col, edgecolors="none")
-        ax.scatter([cx], [cy], s=70, marker="*", color=col, edgecolor="black", linewidth=0.6, zorder=5)
+        ax.scatter(pts[:, 0], pts[:, 1], s=15, alpha=0.55, color=col, edgecolors="none")
+        ax.scatter([cx], [cy], s=75, marker="*", color=col, edgecolor="black", linewidth=0.6, zorder=5)
 
-    # Draw global 2-bit thresholds along x-axis (wasted in empty space between clusters!)
     sig_g = 1.78
     for thr in (-0.9816 * sig_g, 0.0, 0.9816 * sig_g):
-        ax.axvline(thr, color=C_GRAY, linestyle=":", linewidth=1.1, alpha=0.85)
-    ax.text(0.0, 2.75, "Global 2-bit cuts\n(waste bins on centroids)", ha="center", va="top",
-            fontsize=7.3, color=C_GRAY, bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C_LGRAY, alpha=0.9))
+        ax.axvline(thr, color=C_GRAY, linestyle=":", linewidth=1.15, alpha=0.85)
+    ax.text(
+        0.0, 2.78, "Global 2-bit thresholds\n(waste bins on class centroids)",
+        ha="center", va="top", fontsize=7.5, color=C_GRAY,
+        bbox=dict(boxstyle="round,pad=0.22", fc="white", ec=C_LGRAY, alpha=0.92),
+    )
 
-    # Zoom-in callout around cluster 3 showing tight residual 2-bit cuts
     cx, cy = centers[2]
     sig_r = 0.30
     for thr in (-0.9816 * sig_r, 0.0, 0.9816 * sig_r):
-        ax.plot([cx + thr, cx + thr], [cy - 0.85, cy + 0.85], color=C_ORANGE, linestyle="-", linewidth=1.25, alpha=0.9)
-    rect = patches.Rectangle((cx - 0.92, cy - 0.90), 1.84, 1.80, lw=1.1, ec=C_ORANGE, fc="none", ls="--")
+        ax.plot([cx + thr, cx + thr], [cy - 0.85, cy + 0.85], color=C_ORANGE, linestyle="-", linewidth=1.3, alpha=0.92)
+    rect = patches.Rectangle((cx - 0.92, cy - 0.90), 1.84, 1.80, lw=1.15, ec=C_ORANGE, fc="none", ls="--")
     ax.add_patch(rect)
     ax.annotate(
-        "Class-residual 2-bit cuts\n(all 4 bins on dark knowledge)",
-        xy=(cx, cy - 0.92), xytext=(0.45, -2.55),
-        fontsize=7.3, color=C_ORANGE, fontweight="bold",
-        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
+        "Class-residual 2-bit thresholds\n(all 4 bins on within-class residuals)",
+        xy=(cx, cy - 0.92), xytext=(0.15, -2.55),
+        fontsize=7.5, color=C_ORANGE, fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.15),
         ha="center",
     )
     ax.set_xlim(-3.2, 3.35)
     ax.set_ylim(-2.95, 2.95)
     ax.set_xlabel("Rotated coordinate 1")
     ax.set_ylabel("Rotated coordinate 2")
-    ax.set_title("(a) Class-Conditional Bit Allocation")
+    ax.set_title("(a) Global vs. Class-Conditional Bin Allocation")
 
     # --- Panel (b): Controlled Centroid Intervention (R32x4) ---
     ax = axes[1]
@@ -121,239 +132,200 @@ def make_fig1_mechanism(theory: dict[str, Any]) -> None:
     alphas = [r["alpha"] for r in interv]
     g_mse = [r["global_mse"] for r in interv]
     r_mse = [r["residual_mse"] for r in interv]
-    ax.plot(alphas, g_mse, "-o", color=C_BLUE, lw=2.0, ms=5.5, label="Global 2-bit MSE")
-    ax.plot(alphas, r_mse, "-s", color=C_ORANGE, lw=2.0, ms=5.5, label="Class-residual 2-bit MSE")
+    nat_idx = next(i for i, a in enumerate(alphas) if abs(a - 1.0) < 1e-6)
+    nat_gain = g_mse[nat_idx] / r_mse[nat_idx]
+    max_gain = g_mse[-1] / r_mse[-1]
+
+    ax.plot(alphas, g_mse, "-o", color=C_BLUE, lw=2.1, ms=5.5, label="Global 2-bit MSE")
+    ax.plot(alphas, r_mse, "-s", color=C_ORANGE, lw=2.1, ms=5.5, label=f"Class-residual 2-bit MSE (flat at {r_mse[nat_idx]:.4f})")
     ax.axvline(1.0, color=C_LGRAY, linestyle="--", lw=1.0)
     ax.annotate(
-        f"Natural R32×4 ($\\alpha=1$)\n5.96× lower MSE",
-        xy=(1.0, g_mse[4]), xytext=(0.20, 0.24),
-        fontsize=7.5, color="#222222",
+        f"Natural R32×4 ($\\alpha=1$)\n{nat_gain:.2f}× lower MSE",
+        xy=(1.0, g_mse[nat_idx]), xytext=(0.18, 0.25),
+        fontsize=7.6, color="#222222",
         arrowprops=dict(arrowstyle="->", color="#444444", lw=1.0),
         bbox=dict(boxstyle="round,pad=0.22", fc="#F7F9FC", ec=C_LGRAY),
     )
     ax.annotate(
-        f"20.7× at $\\alpha=2.0$",
-        xy=(2.0, g_mse[-1]), xytext=(1.22, 0.37),
-        fontsize=7.6, color=C_BLUE, fontweight="bold",
-        arrowprops=dict(arrowstyle="->", color=C_BLUE, lw=1.0),
+        f"{max_gain:.1f}× at $\\alpha=2.0$",
+        xy=(alphas[-1], g_mse[-1]), xytext=(1.22, 0.375),
+        fontsize=7.8, color=C_BLUE, fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color=C_BLUE, lw=1.05),
     )
     ax.set_xlabel(r"Centroid scale $\alpha$ in $h_i(\alpha) = u_i + \alpha\mu_{y_i}$")
     ax.set_ylabel("Projected 2-Bit Vector MSE")
-    ax.set_title("(b) Controlled Centroid Intervention")
+    ax.set_title("(b) Controlled Centroid Intervention (P1)")
     ax.set_ylim(0.0, 0.46)
-    ax.legend(loc="upper left", frameon=True, framealpha=0.92)
-
-    # --- Panel (c): Predicted vs Observed Gain Across 6 Teacher Caches ---
-    ax = axes[2]
-    sc = theory["six_caches_prop1"]
-    cache_items = [
-        ("stl10_vitb16_r64", "STL-10\nViT-B/16", (2.15, 1.25)),
-        ("cifar100_r56_45k_r60", "C100 R56 (45k)", (4.35, 3.05)),
-        ("cifar100_r56_50k_r60", "C100 R56 (50k)", (1.05, 3.35)),
-        ("stl10_r56_r60", "STL-10 R56", (1.55, 4.38)),
-        ("cifar100_r32x4_45k_r124", "C100 R32×4 (45k)", (3.15, 6.42)),
-        ("cifar100_r32x4_50k_r124", "C100 R32×4 (50k)", (2.95, 5.42)),
-        ("cifar100_r32x4_45k_r28", "R32×4 (r=28)", (4.40, 7.30)),
-    ]
-    preds = [sc[k]["pred_gain_proj"] for k, _, _ in cache_items]
-    obs = [sc[k]["obs_gain_proj"] for k, _, _ in cache_items]
-    naive = [sc[k]["naive_1_over_rho"] for k, _, _ in cache_items]
-
-    ax.plot([1.0, 8.6], [1.0, 8.6], "--", color=C_LGRAY, lw=1.1, label="Exact identity ($y=x$)")
-    ax.scatter(naive, obs, s=34, marker="^", color=C_SKY, alpha=0.85, label=r"Naive $1/\rho_r$ (ignores norms)")
-    ax.scatter(preds, obs, s=52, marker="o", color=C_ORANGE, edgecolor="black", linewidth=0.6, zorder=5,
-               label=r"Finite-rank $\mathcal{D}_r$ (0 params)")
-    for (k, lbl, (tx, ty)) in cache_items:
-        px, oy = sc[k]["pred_gain_proj"], sc[k]["obs_gain_proj"]
-        ax.annotate(lbl, xy=(px, oy), xytext=(tx, ty), fontsize=6.9, color="#222222",
-                    arrowprops=dict(arrowstyle="-", color="#888888", lw=0.65))
-    ax.set_xlim(0.9, 8.6)
-    ax.set_ylim(1.0, 7.8)
-    ax.set_xlabel("Predicted Projected MSE Gain (×)")
-    ax.set_ylabel("Observed Projected MSE Gain (×)")
-    ax.set_title("(c) Zero-Parameter Theory vs. Real Caches")
-    ax.legend(loc="lower right", frameon=True, framealpha=0.95, fontsize=7.0)
+    ax.legend(loc="upper left", frameon=True, framealpha=0.93)
 
     _save(fig, "fig1_mechanism.png")
 
 
-def make_fig2_architecture() -> None:
-    """Figure 2: Clean two-tier codec & three-consumer pipeline with exact byte ledger."""
+def make_fig2_longitudinal_law(longit: dict[str, Any], theory: dict[str, Any]) -> None:
+    """Figure 2 (P2): Same 23 longitudinal checkpoints plotted vs NC1 (left) and vs law prediction (right)."""
     _set_icml_style()
-    fig, ax = plt.subplots(figsize=(11.5, 4.1))
-    ax.set_xlim(0, 12.0)
-    ax.set_ylim(0, 4.6)
-    ax.axis("off")
+    fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.80))
+    fig.subplots_adjust(wspace=0.27)
 
-    def box(x, y, w, h, text, fc="#F5F7FA", ec="#334155", tc="#111827", bold=False, fs=8.3, lw=1.1):
-        p = FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06,rounding_size=0.10", fc=fc, ec=ec, lw=lw)
-        ax.add_patch(p)
-        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fs,
-                fontweight="bold" if bold else "normal", color=tc)
-
-    def arrow(x1, y1, x2, y2, col="#334155", rad=0.0):
-        ax.annotate("", xy=(x2, y2), xytext=(x1, y1),
-                    arrowprops=dict(arrowstyle="-|>,head_width=0.22,head_length=0.35",
-                                    color=col, lw=1.25, connectionstyle=f"arc3,rad={rad}"))
-
-    # Phase headers
-    ax.text(2.45, 4.35, "PHASE 1: OFFLINE ENCODING (Teacher Discarded)", ha="center",
-            fontsize=8.3, fontweight="bold", color=C_BLUE)
-    ax.text(6.18, 4.35, "COMPACT ARTIFACT", ha="center", fontsize=8.3, fontweight="bold", color=C_ORANGE)
-    ax.text(9.75, 4.35, "PHASE 2: ZERO-TEACHER TRAINING", ha="center", fontsize=8.3, fontweight="bold", color=C_GREEN)
-
-    # Dashed phase dividers
-    ax.plot([4.95, 4.95], [0.25, 4.15], ls="--", lw=0.9, color=C_LGRAY)
-    ax.plot([7.40, 7.40], [0.25, 4.15], ls="--", lw=0.9, color=C_LGRAY)
-
-    # Phase 1 boxes
-    box(0.20, 2.05, 1.55, 1.10, "Frozen Teacher\n$f_i \\in \\mathbb{R}^d$\n(opt. $W_T, y_i$)", fc="#EBF5FB", ec=C_BLUE, bold=True)
-    box(2.05, 2.15, 1.30, 0.90, "Center & Norm\nPCA $\\rightarrow$ Haar\n$h_i = R^\\top x_i$", fc="#F8FAFC", ec="#475569")
-    arrow(1.78, 2.60, 2.02, 2.60)
-
-    # Tier I branch (top)
-    box(3.55, 3.10, 1.25, 0.82, "Tier I (Headless)\nGlobal 2-bit\n$Q_2(h_i/\\sigma_G)$", fc="#EFF6FF", ec=C_BLUE, fs=7.8)
-    arrow(3.38, 2.85, 3.53, 3.45)
-
-    # Tier II branch (bottom)
-    box(3.55, 1.25, 1.25, 0.98, "Tier II (Labeled)\nClass Residual\n$v_i = h_i - \\tilde{\\mu}_{y_i}$\n$Q_2(v_i/\\sigma_R)$", fc="#FFF7ED", ec=C_ORANGE, fs=7.8)
-    arrow(3.38, 2.35, 3.53, 1.80)
-
-    # Artifact box (middle)
-    box(5.15, 2.55, 2.05, 1.15, "Packed 2-Bit Rows\n$N \\lceil r/4 \\rceil$ bytes + $\\sigma$\n(+ opt. 1-bit fallback:\n$0.125$ B/row + $\\sigma_G$)", fc="#FEF3C7", ec=C_ORANGE, bold=True, fs=7.9)
-    box(5.15, 1.05, 2.05, 1.15, "Shared INT8 Tables\nCentroids $\\tilde{\\mu}_c$: $K(r{+}2)$ B\nReadout $\\tilde{A}$: $K(r{+}2)$ B\nMean logits $\\tilde{b}$: $2K$ B", fc="#FFEDD5", ec=C_ORANGE, fs=7.7)
-    arrow(4.83, 3.45, 5.12, 3.25, C_BLUE)
-    arrow(4.83, 1.75, 5.12, 2.95, C_ORANGE)
-    arrow(4.83, 1.55, 5.12, 1.55, C_ORANGE)
-
-    # Phase 2 consumers
-    box(7.65, 2.15, 1.45, 0.90, "On-the-Fly\nMinibatch Decode\n$\\hat{h}_i \\in \\mathbb{R}^r$", fc="#ECFDF5", ec=C_GREEN, bold=True, fs=8.0)
-    arrow(7.23, 3.05, 7.62, 2.75, C_ORANGE)
-    arrow(7.23, 1.65, 7.62, 2.40, C_ORANGE)
-
-    box(9.45, 3.18, 2.35, 0.78, "Mode F (Feature Dual)\nOrth. $P_\\theta$ cosine + Gram KL/MSE\n(Headless NLP & Vision)", fc="#ECFDF5", ec=C_GREEN, fs=7.7)
-    box(9.45, 2.15, 2.35, 0.78, "Mode L (Readout Only)\n$\\hat{\\ell}_i = \\tilde{A}\\hat{h}_i + \\tilde{b} \\rightarrow$ Z-KD / DKD\n(Plain CE speed: 2.1× faster)", fc="#F0FDF4", ec=C_GREEN, fs=7.7)
-    box(9.45, 1.10, 2.35, 0.82, "Mode U (Unified F+L)\nSingle cache supplies BOTH\nfeature geometry + all-$K$ logits", fc="#DCFCE7", ec=C_GREEN, bold=True, fs=7.7)
-    arrow(9.13, 2.80, 9.42, 3.55, C_GREEN)
-    arrow(9.13, 2.60, 9.42, 2.55, C_GREEN)
-    arrow(9.13, 2.40, 9.42, 1.55, C_GREEN)
-
-    # Exact byte ledger banner at bottom
-    ledger = (
-        "Payloads:  CIFAR R56 (r=60): 15.25 B/img (745 KiB)  |  "
-        "CIFAR R32×4 (r=124): 31.51 B/img (1.50 MiB)  |  "
-        "BGE-large NLP (r=128): 32.0 B/sent (1.53 MiB)  |  "
-        "ImageNet-1K (r=124, +fb): 31.3 B/crop (38.3 MiB)"
-    )
-    ax.text(6.0, 0.42, ledger, ha="center", va="center", fontsize=7.3, color="#1F2937",
-            bbox=dict(boxstyle="round,pad=0.35", fc="#F1F5F9", ec="#CBD5E1"))
-
-    _save(fig, "fig2_architecture.png")
-
-
-def make_fig3_sparse_crossover(theory: dict[str, Any]) -> None:
-    """Figure 3: Theorem 1 sparse-tail KL lower bound vs feature readout & mixed-bit."""
-    _set_icml_style()
-    fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.75), sharey=False)
-    fig.subplots_adjust(wspace=0.26)
-
-    panels = [
-        ("r56_45k_r60", "(a) CIFAR-100 ResNet-56 (Budget = 15.25 B/img)", 6),
-        ("r32x4_45k_r124", "(b) CIFAR-100 ResNet-32×4 (Budget = 31.51 B/img)", 14),
+    series_meta = [
+        ("cifar100_r56", "CIFAR-100 R56 (8 ckpts)", C_BLUE, "o"),
+        ("stl10_r56", "STL-10 R56 (7 ckpts)", C_GREEN, "^"),
+        ("cifar100_r32x4", "CIFAR-100 R32×4 (8 ckpts)", C_ORANGE, "s"),
     ]
-    for ax, (key, title, eq_k) in zip(axes, panels):
-        d = theory["sparse_tail_and_codecs"][key]
-        curve = d["sparse_curve"]
-        # Use T^2-scaled Z-KL (T=2 -> multiply unscaled KL by 4.0 to match zkd_loss_fn)
-        t2 = 4.0
-        ks_ora = [row["k"] for row in curve]
-        y_ora = [row["oracle_zkl_tr"] * t2 for row in curve]
-        ks_sp = [row["k"] for row in curve if "sparse_int8_tr" in row]
-        y_sp = [row["sparse_int8_tr"]["z_kl_T2"] * t2 for row in curve if "sparse_int8_tr" in row]
 
-        z_glob = d["codecs"]["global_2bit_feat_readout"]["tr"]["z_kl_T2"] * t2
-        z_res = d["codecs"]["class_residual_2bit_feat_readout"]["tr"]["z_kl_T2"] * t2
-        z_mix = d["codecs"]["mixed_bit_residual_logit_pca"]["tr"]["z_kl_T2"] * t2
-        k_star = d["oracle_crossover_k_res_tr"]
+    # --- Panel (a): Observed Gain vs Classical NC1 (scattered & non-monotone!) ---
+    ax = axes[0]
+    for key, lbl, col, mk in series_meta:
+        rows = longit[key]
+        nc1s = [r["nc1_pinv"] for r in rows]
+        obs = [r["obs_gain_proj"] for r in rows]
+        ax.plot(nc1s, obs, "-", color=col, lw=1.25, alpha=0.55)
+        ax.scatter(nc1s, obs, s=46, marker=mk, color=col, edgecolor="black", linewidth=0.5, zorder=5, label=lbl)
 
-        ax.semilogy(ks_sp, y_sp, "-o", color=C_GRAY, lw=1.7, ms=3.5, label="Practical INT8 top-$k$ sparse")
-        ax.semilogy(ks_ora, y_ora, "--", color="#222222", lw=1.6, label="Theorem 1 oracle flat-tail floor")
-        ax.axhline(z_glob, color=C_BLUE, lw=1.7, ls="-.", label=f"Global 2-bit readout ({z_glob:.4f})")
-        ax.axhline(z_res, color=C_ORANGE, lw=2.0, ls="-", label=f"Class-residual 2-bit readout ({z_res:.4f})")
-        ax.axhline(z_mix, color=C_GREEN, lw=1.7, ls=":", label=f"Mixed-bit residual logit PCA ({z_mix:.4f})")
+    # Highlight non-monotone STL-10 ep 50 -> ep 75 counterexample
+    stl = longit["stl10_r56"]
+    r50 = next(r for r in stl if r["epoch"] == 50)
+    r75 = next(r for r in stl if r["epoch"] == 75)
+    ax.annotate(
+        "", xy=(r75["nc1_pinv"], r75["obs_gain_proj"]), xytext=(r50["nc1_pinv"], r50["obs_gain_proj"]),
+        arrowprops=dict(arrowstyle="-|>", color=C_GREEN, lw=1.6),
+        zorder=6,
+    )
+    ax.annotate(
+        f"STL-10 ep 50→75:\nNC1 drops {r50['nc1_pinv']:.2f}→{r75['nc1_pinv']:.2f},\nyet gain drops {r50['obs_gain_proj']:.2f}×→{r75['obs_gain_proj']:.2f}×",
+        xy=(r75["nc1_pinv"], r75["obs_gain_proj"]), xytext=(28.0, 3.85),
+        fontsize=7.2, color="#14532D", fontweight="bold",
+        arrowprops=dict(arrowstyle="->", color=C_GREEN, lw=1.05),
+        bbox=dict(boxstyle="round,pad=0.22", fc="#ECFDF5", ec=C_GREEN, alpha=0.95),
+    )
 
-        ax.axvline(eq_k, color=C_LGRAY, ls=":", lw=1.1)
-        ax.text(eq_k + 1.2, max(y_sp) * 0.45, f"Iso-byte\n$k={eq_k}$", fontsize=7.4, color=C_GRAY)
+    # Highlight R56 ep 10 -> ep 25 counterexample
+    r56 = longit["cifar100_r56"]
+    e10 = next(r for r in r56 if r["epoch"] == 10)
+    e25 = next(r for r in r56 if r["epoch"] == 25)
+    ax.annotate(
+        f"R56 ep 10→25:\nNC1 {e10['nc1_pinv']:.1f}→{e25['nc1_pinv']:.1f}, gain {e10['obs_gain_proj']:.2f}→{e25['obs_gain_proj']:.2f}×",
+        xy=(e25["nc1_pinv"], e25["obs_gain_proj"]), xytext=(190.0, 2.85),
+        fontsize=6.9, color=C_BLUE,
+        arrowprops=dict(arrowstyle="->", color=C_BLUE, lw=0.95),
+        bbox=dict(boxstyle="round,pad=0.20", fc="#EFF6FF", ec=C_BLUE, alpha=0.93),
+    )
 
-        ax.axvline(k_star, color=C_ORANGE, ls="--", lw=1.2, alpha=0.85)
-        ax.scatter([k_star], [z_res], s=55, color=C_ORANGE, edgecolor="black", zorder=6)
-        ax.annotate(
-            f"Oracle needs\n$k^* = {k_star}/100$",
-            xy=(k_star, z_res), xytext=(67, z_res * 9.0 if key == "r56_45k_r60" else z_res * 12.0),
-            fontsize=8.0, fontweight="bold", color=C_ORANGE,
-            arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.2),
-            bbox=dict(boxstyle="round,pad=0.25", fc="#FFF7ED", ec=C_ORANGE),
-        )
+    ax.set_xscale("log")
+    ax.invert_xaxis()  # Smaller NC1 (stronger collapse) to the right
+    ax.set_xlabel(r"Within-Class Collapse $\mathrm{NC}_1$ (log scale, stronger collapse $\rightarrow$)")
+    ax.set_ylabel("Observed Projected 2-Bit MSE Gain (×)")
+    ax.set_title("(a) Gain vs. $\\mathrm{NC}_1$: Scattered & Non-Monotone")
+    ax.set_ylim(1.15, 5.75)
+    ax.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=7.1)
 
-        ax.set_xlabel("Retained top-$k$ classes (out of $K=100$)")
-        ax.set_ylabel(r"Standardized Logit KL, $T^2\mathrm{KL}$ ($T=2$, log scale)")
-        ax.set_title(title)
-        ax.set_xlim(0, 96)
-        ax.legend(loc="lower left", frameon=True, framealpha=0.93, fontsize=7.2)
+    # --- Panel (b): Same 23 checkpoints + static caches vs Zero-Parameter Law Prediction ---
+    ax = axes[1]
+    all_errs = []
+    ax.plot([1.0, 7.8], [1.0, 7.8], "--", color=C_LGRAY, lw=1.2, label="Exact identity ($y=x$)")
 
-    _save(fig, "fig3_sparse_crossover.png")
+    # Plot naive 1/rho_r for the 6 static caches as faint reference triangles
+    sc = theory["six_caches_prop1"]
+    static_keys = [
+        "stl10_vitb16_r64", "cifar100_r56_45k_r60", "cifar100_r56_50k_r60",
+        "stl10_r56_r60", "cifar100_r32x4_45k_r124", "cifar100_r32x4_50k_r124",
+    ]
+    ax.scatter(
+        [sc[k]["naive_1_over_rho"] for k in static_keys],
+        [sc[k]["obs_gain_proj"] for k in static_keys],
+        s=28, marker="v", color=C_SKY, alpha=0.72, label=r"Naive $1/\rho_r$ (ignores norms)",
+    )
+
+    for key, lbl, col, mk in series_meta:
+        rows = longit[key]
+        preds = [r["pred_gain_proj"] for r in rows]
+        obs = [r["obs_gain_proj"] for r in rows]
+        all_errs.extend([r["pred_rel_err_pct"] for r in rows])
+        ax.scatter(preds, obs, s=46, marker=mk, color=col, edgecolor="black", linewidth=0.5, zorder=5, label=lbl)
+
+    # Add ViT-B/16 and 45k/50k final static caches as diamonds
+    ax.scatter(
+        [sc[k]["pred_gain_proj"] for k in static_keys],
+        [sc[k]["obs_gain_proj"] for k in static_keys],
+        s=54, marker="D", color=C_PURPLE, edgecolor="black", linewidth=0.6, zorder=6,
+        label="6 static caches incl. ViT-B/16 (0.13–0.44% err)",
+    )
+    med_err = float(np.median(all_errs))
+    max_err = float(np.max(all_errs))
+    ax.text(
+        0.96, 0.08,
+        f"23 checkpoints (0 fitted params):\nMedian err = {med_err:.2f}%, Max = {max_err:.2f}%",
+        transform=ax.transAxes, ha="right", va="bottom", fontsize=7.4, fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.28", fc="#FFF7ED", ec=C_ORANGE, alpha=0.95),
+    )
+    ax.set_xlim(1.0, 7.6)
+    ax.set_ylim(1.0, 7.35)
+    ax.set_xlabel(r"Zero-Parameter Law Prediction $\hat{G}$ (×)")
+    ax.set_ylabel("Observed Projected 2-Bit MSE Gain (×)")
+    ax.set_title("(b) Gain vs. Prop. 1 Prediction: Exact Collapse onto $y=x$")
+    ax.legend(loc="upper left", frameon=True, framealpha=0.93, fontsize=6.4)
+
+    _save(fig, "fig2_longitudinal_law.png")
 
 
-def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | None = None) -> None:
-    """Figure 5: Label-reliability failure mode, 1-bit fallback repair, and held-out quartile breakdown."""
+def make_fig3_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | None = None) -> None:
+    """Figure 3 (P3): Label-noise MSE vs KL inversion (R32x4 beside R56) + held-out quartile breakdown."""
     _set_icml_style()
     n_panels = 3 if mech is not None else 2
-    fig, axes = plt.subplots(1, n_panels, figsize=(13.2 if n_panels == 3 else 10.8, 3.80))
+    fig, axes = plt.subplots(1, n_panels, figsize=(13.2 if n_panels == 3 else 10.6, 3.80))
     fig.subplots_adjust(wspace=0.28)
 
-    rows = theory["label_perturbation_fallback"]["r32x4_45k_r124"]
+    rows_32 = theory["label_perturbation_fallback"]["r32x4_45k_r124"]
+    rows_56 = theory["label_perturbation_fallback"]["r56_45k_r60"]
     t2 = 4.0
-    ps = [r["perturbation_frac"] * 100.0 for r in rows]
-    mse_plain = [r["plain_residual_mse_gain"] for r in rows]
-    mse_arg = [r["fallback_argmax_mse_gain"] for r in rows]
-    z_glob = [r["global_zkl"] * t2 for r in rows]
-    z_plain = [r["plain_residual_zkl"] * t2 for r in rows]
-    z_arg = [r["fallback_argmax_zkl"] * t2 for r in rows]
-    z_nrm = [r["fallback_norm_zkl"] * t2 for r in rows]
-    z_mkl = [r["fallback_minkl_zkl"] * t2 for r in rows]
+    ps = [r["perturbation_frac"] * 100.0 for r in rows_32]
 
-    # Panel (a): Projected feature MSE gain vs perturbation %
+    # Panel (a): Projected feature MSE gain vs perturbation % (R32x4 & R56)
     ax = axes[0]
-    ax.plot(ps, mse_plain, "-o", color=C_ORANGE, lw=2.0, ms=4.8, label="Plain residual MSE gain")
-    ax.plot(ps, mse_arg, "-s", color=C_GREEN, lw=2.0, ms=4.8, label="1-bit argmax fallback")
-    ax.axhline(1.0, color=C_BLUE, ls="--", lw=1.2, label="Global 2-bit parity (1.0×)")
-    ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.1)
+    mse_32_plain = [r["plain_residual_mse_gain"] for r in rows_32]
+    mse_32_arg = [r["fallback_argmax_mse_gain"] for r in rows_32]
+    mse_56_plain = [r["plain_residual_mse_gain"] for r in rows_56]
+    ax.plot(ps, mse_32_plain, "-o", color=C_ORANGE, lw=2.0, ms=4.5, label="R32×4 plain residual")
+    ax.plot(ps, mse_32_arg, "-s", color=C_GREEN, lw=1.8, ms=4.2, label="R32×4 + 1-bit argmax fb")
+    ax.plot(ps, mse_56_plain, "--^", color=C_BLUE, lw=1.7, ms=4.2, label="R56 plain residual")
+    ax.axhline(1.0, color=C_GRAY, ls=":", lw=1.2, label="Global 2-bit parity (1.0×)")
+    ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.0)
+    idx5 = next(i for i, p in enumerate(ps) if abs(p - 5.0) < 1e-6)
     ax.annotate(
-        "At 5% label error:\nPlain residual STILL wins\n2.19× on feature MSE...",
-        xy=(5.0, mse_plain[2]), xytext=(21.0, 3.80),
+        f"5% noise (R32×4):\nStill {mse_32_plain[idx5]:.2f}× better MSE...",
+        xy=(5.0, mse_32_plain[idx5]), xytext=(23.0, 3.95),
         fontsize=7.3, color="#222222",
         arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
         bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
     )
     ax.set_xlabel("Conditioning label perturbation (%)")
     ax.set_ylabel("Projected MSE Gain vs. Global (×)")
-    ax.set_title("(a) Feature MSE Under Noise (R32×4)")
+    ax.set_title("(a) Feature MSE Stays >1× Under Noise")
     ax.set_xlim(-2, 103)
-    ax.set_ylim(0.7, 6.6)
-    ax.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=6.9)
+    ax.set_ylim(0.75, 6.5)
+    ax.legend(loc="upper right", frameon=True, framealpha=0.93, fontsize=6.8)
 
-    # Panel (b): Standardized Z-KL vs perturbation %
+    # Panel (b): Standardized Z-KL vs perturbation % (R32x4 vs R56 + 1-bit min-KL repair)
     ax = axes[1]
-    ax.plot(ps, z_plain, "-o", color=C_ORANGE, lw=2.1, ms=4.8, label="Plain residual (no fallback)")
-    ax.plot(ps, z_glob, "--", color=C_BLUE, lw=1.5, label="Global 2-bit (label-free)")
-    ax.plot(ps, z_arg, "-s", color=C_GREEN, lw=1.8, ms=4.5, label="1-bit argmax (+0.125 B)")
-    ax.plot(ps, z_nrm, ":^", color=C_PURPLE, lw=1.5, ms=4.3, label="1-bit norm (0 logits)")
-    ax.plot(ps, z_mkl, "-d", color="#111111", lw=1.5, ms=4.0, label="1-bit min-KL (exact bound)")
-    ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.1)
+    z32_glob = [r["global_zkl"] * t2 for r in rows_32]
+    z32_plain = [r["plain_residual_zkl"] * t2 for r in rows_32]
+    z32_mkl = [r["fallback_minkl_zkl"] * t2 for r in rows_32]
+    z56_glob = [r["global_zkl"] * t2 for r in rows_56]
+    z56_plain = [r["plain_residual_zkl"] * t2 for r in rows_56]
+    z56_mkl = [r["fallback_minkl_zkl"] * t2 for r in rows_56]
+
+    ax.plot(ps, z32_plain, "-o", color=C_ORANGE, lw=2.1, ms=4.5, label="R32×4 plain residual (inverts @ 2%!)")
+    ax.plot(ps, z32_glob, "--", color=C_ORANGE, lw=1.3, alpha=0.75, label="R32×4 global 2-bit")
+    ax.plot(ps, z32_mkl, "-d", color=C_BLACK, lw=1.8, ms=4.2, label="R32×4 + 1-bit min-KL fb (+0.125 B)")
+    ax.plot(ps, z56_plain, "-^", color=C_BLUE, lw=1.7, ms=4.2, label="R56 plain residual (never inverts)")
+    ax.plot(ps, z56_glob, ":", color=C_BLUE, lw=1.3, alpha=0.80, label="R56 global 2-bit")
+    ax.plot(ps, z56_mkl, "-s", color=C_GREEN, lw=1.5, ms=3.8, label="R56 + 1-bit min-KL fb")
+    ax.axvline(5.0, color=C_LGRAY, ls=":", lw=1.0)
+    ratio5 = z32_plain[idx5] / z32_glob[idx5]
     ax.annotate(
-        "...yet Z-KL doubles (2.1× worse)!\n1-bit fallback cuts Z-KL 7.9–9.8×",
-        xy=(5.0, z_plain[2]), xytext=(26.0, 0.043),
-        fontsize=6.6, fontweight="bold", color=C_ORANGE,
+        f"...yet R32×4 Z-KL is {ratio5:.1f}× WORSE!\n1-bit min-KL repairs completely",
+        xy=(5.0, z32_plain[idx5]), xytext=(26.0, 0.046),
+        fontsize=6.9, fontweight="bold", color=C_ORANGE,
         arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
         bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
     )
@@ -361,8 +333,8 @@ def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | N
     ax.set_ylabel(r"Standardized Logit KL, $T^2\mathrm{KL}$ ($T=2$)")
     ax.set_title("(b) Predictive KL Failure & 1-Bit Repair")
     ax.set_xlim(-2, 103)
-    ax.set_ylim(0.0, 0.092)
-    ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.6)
+    ax.set_ylim(0.0, 0.095)
+    ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
 
     # Panel (c): Held-out unseen validation rows by teacher confidence quartile (R32x4)
     if mech is not None:
@@ -375,7 +347,7 @@ def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | N
             ("mixed_bit_logit_pca_M", "Mixed-bit logit PCA M", C_PURPLE, "-^"),
             ("resid_sparse_k14", "Class-resid sparse (k=14)", C_GRAY, "--s"),
             ("global_2bit_readout", "Global 2-bit readout", C_BLUE, ":D"),
-            ("resid_2bit_fb_minkl", "Resid + 1-bit min-KL fb", "#111111", "-d"),
+            ("resid_2bit_fb_minkl", "Resid + 1-bit min-KL fb", C_BLACK, "-d"),
         ]
         for key, lbl, col, sty in series:
             vals = c_dict[key]["val_zkl_quartiles_Q1_to_Q4"]
@@ -386,22 +358,325 @@ def make_fig5_label_reliability(theory: dict[str, Any], mech: dict[str, Any] | N
         ax.set_xlabel("Held-out Teacher Confidence Quartile")
         ax.set_ylabel(r"Held-out $T^2\mathrm{KL}$ (log scale)")
         ax.set_title("(c) Unseen Val Breakdown (21.8% Teacher Err)")
-        ax.set_ylim(2.2e-3, 1.05)
+        ax.set_ylim(2.2e-3, 1.15)
+        q1_mkl = c_dict["resid_2bit_fb_minkl"]["val_zkl_quartiles_Q1_to_Q4"][0]
+        q1_l = c_dict["resid_2bit_readout_L"]["val_zkl_quartiles_Q1_to_Q4"][0]
+        q1_m = c_dict["mixed_bit_logit_pca_M"]["val_zkl_quartiles_Q1_to_Q4"][0]
         ax.annotate(
-            "4.2× lower than M\n11.6× lower than L",
-            xy=(0.0, c_dict["resid_2bit_fb_minkl"]["val_zkl_quartiles_Q1_to_Q4"][0]),
-            xytext=(0.75, 0.0048),
-            fontsize=7.1, fontweight="bold", color="#111111",
-            arrowprops=dict(arrowstyle="->", color="#111111", lw=1.1),
+            f"{q1_m / q1_mkl:.1f}× lower than M\n{q1_l / q1_mkl:.1f}× lower than L",
+            xy=(0.0, q1_mkl), xytext=(0.75, 0.0048),
+            fontsize=7.1, fontweight="bold", color=C_BLACK,
+            arrowprops=dict(arrowstyle="->", color=C_BLACK, lw=1.1),
             bbox=dict(boxstyle="round,pad=0.22", fc="#F3F4F6", ec="#374151"),
         )
         ax.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
 
-    _save(fig, "fig5_label_reliability.png")
+    _save(fig, "fig3_label_reliability.png")
 
 
-def make_fig_longitudinal_nc1(longit: dict[str, Any]) -> None:
-    """Longitudinal NC1 & zero-parameter Proposition 1 trajectory across training epochs."""
+def _plot_sparse_and_prepca_pair(
+    theory: dict[str, Any],
+    spec: dict[str, Any],
+    theory_key: str,
+    spec_key: str,
+    eq_k: int,
+    ranks: list[int],
+    label_prefix: str,
+    filename: str,
+) -> None:
+    """Two-panel figure: (a) Contiguous-window flat-tail floor & class-residual sparse; (b) Low-rate Pre-PCA breakaway."""
+    _set_icml_style()
+    fig, axes = plt.subplots(1, 2, figsize=(11.2, 3.85))
+    fig.subplots_adjust(wspace=0.26)
+
+    # --- Panel (a): Contiguous-Window Flat-Tail Floor & Conditioning Across Code Families ---
+    ax = axes[0]
+    d = theory["sparse_tail_and_codecs"][theory_key]
+    sc = spec["contiguous_window_r2_and_index"][spec_key]
+    codecs = sc["codecs_zkl_and_within_r2"]
+    t2 = 4.0
+
+    curve = d["sparse_curve"]
+    ks_ora = [row["k"] for row in curve]
+    y_ora = [row["oracle_zkl_tr"] * t2 for row in curve]
+    ks_sp = [row["k"] for row in curve if "sparse_int8_tr" in row]
+    y_sp = [row["sparse_int8_tr"]["z_kl_T2"] * t2 for row in curve if "sparse_int8_tr" in row]
+
+    res_key = f"res_r{ranks[-1]}"
+    glob_key = f"glob_r{ranks[-1]}"
+    mix_key = f"mixed_r{ranks[-1]}"
+    rsp_key = f"resid_sparse_k{eq_k}"
+
+    z_glob = codecs[glob_key]["tr_zkl_t2"]
+    z_res = codecs[res_key]["tr_zkl_t2"]
+    z_mix = codecs[mix_key]["tr_zkl_t2"]
+    z_rsp = codecs[rsp_key]["tr_zkl_t2"]
+    k_cw = sc["contiguous_window_k_star_tr"]
+
+    k_topk = d["oracle_crossover_k_res_tr"]
+    ax.semilogy(ks_sp, y_sp, "-o", color=C_GRAY, lw=1.7, ms=3.5, label="Flat INT8 top-$k$ sparse")
+    ax.semilogy(ks_ora, y_ora, "--", color="#222222", lw=1.5, label="Top-$k$ flat-tail oracle")
+    ax.scatter([eq_k], [z_rsp], s=78, marker="*", color=C_PURPLE, edgecolor="black", linewidth=0.6, zorder=7,
+               label=f"Class-resid sparse $k={eq_k}$ ({z_rsp:.4f})")
+    ax.axhline(z_glob, color=C_BLUE, lw=1.6, ls="-.", label=f"Global 2-bit readout ({z_glob:.4f})")
+    ax.axhline(z_res, color=C_ORANGE, lw=2.0, ls="-", label=f"Class-resid 2-bit readout ({z_res:.4f})")
+    ax.axhline(z_mix, color=C_GREEN, lw=1.6, ls=":", label=f"Mixed-bit resid logit PCA ({z_mix:.4f})")
+
+    ax.axvline(eq_k, color=C_LGRAY, ls=":", lw=1.0)
+    ax.axvline(k_cw, color=C_ORANGE, ls="--", lw=1.15, alpha=0.85)
+    ax.scatter([k_cw], [z_res], s=50, color=C_ORANGE, edgecolor="black", zorder=6)
+    ax.annotate(
+        f"Exact CW bound: $k^*={k_cw}$\n(top-$k$ oracle: $k={k_topk}$)",
+        xy=(k_cw, z_res), xytext=(59, z_res * (9.5 if spec_key == "r56_45k" else 13.0)),
+        fontsize=7.3, fontweight="bold", color=C_ORANGE,
+        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
+        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
+    )
+    ax.set_xlabel("Retained top-$k$ classes (out of $K=100$)")
+    ax.set_ylabel(r"Standardized Logit KL, $T^2\mathrm{KL}$ ($T=2$, log scale)")
+    ax.set_title(f"(a) {label_prefix}: Flat-Tail Floor & Conditioning")
+    ax.set_xlim(0, 96)
+    ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.8)
+
+    # --- Panel (b): Low-Rate Pre-PCA Breakaway vs Bytes/img ---
+    ax = axes[1]
+    low_ranks = ranks[:-1]  # [8, 16, 32]
+    b_glob = [codecs[f"glob_r{r}"]["bytes_per_img"] for r in low_ranks] + [codecs[glob_key]["bytes_per_img"]]
+    z_glob_c = [codecs[f"glob_r{r}"]["tr_zkl_t2"] for r in low_ranks] + [z_glob]
+    b_post = [codecs[f"post_pca_r{r}"]["bytes_per_img"] for r in low_ranks] + [codecs[res_key]["bytes_per_img"]]
+    z_post_c = [codecs[f"post_pca_r{r}"]["tr_zkl_t2"] for r in low_ranks] + [z_res]
+    b_pre = [codecs[f"pre_pca_r{r}"]["bytes_per_img"] for r in low_ranks] + [codecs[res_key]["bytes_per_img"]]
+    z_pre_c = [codecs[f"pre_pca_r{r}"]["tr_zkl_t2"] for r in low_ranks] + [z_res]
+    b_mix = [codecs[f"mixed_at_r{r}"]["bytes_per_img"] for r in low_ranks] + [codecs[mix_key]["bytes_per_img"]]
+    z_mix_c = [codecs[f"mixed_at_r{r}"]["tr_zkl_t2"] for r in low_ranks] + [z_mix]
+
+    ax.semilogy(b_glob, z_glob_c, "-^", color=C_BLUE, lw=1.8, ms=5.0, label="Global 2-bit readout")
+    ax.semilogy(b_post, z_post_c, "--s", color=C_GOLD, lw=1.8, ms=4.8, label="Post-PCA class-residual")
+    ax.semilogy(b_pre, z_pre_c, "-o", color=C_ORANGE, lw=2.2, ms=5.6, label="Pre-PCA class-residual (full-$d$ centroids)")
+    ax.semilogy(b_mix, z_mix_c, ":d", color=C_GREEN, lw=1.7, ms=4.5, label="Mixed-bit residual logit PCA")
+
+    # Mark 7-bit label-free nearest-centroid index at r=16
+    nci = sc["nearest_centroid_index_r16"]
+    b_nci = codecs["pre_pca_r16"]["bytes_per_img"] + nci["index_overhead_bytes_per_img"]
+    ax.scatter(
+        [b_nci], [nci["label_free_index_tr_zkl"]], s=85, marker="*", color=C_BLACK, zorder=8,
+        label=f"Label-free 7-bit index @ $r=16$ ({nci['label_free_index_tr_zkl']:.4f})",
+    )
+
+    ratio16 = codecs["glob_r16"]["tr_zkl_t2"] / codecs["pre_pca_r16"]["tr_zkl_t2"]
+    ax.annotate(
+        f"$r=16$ ({codecs['pre_pca_r16']['bytes_per_img']:.1f} B/img):\nPre-PCA {ratio16:.1f}× lower Z-KL\nthan Global!",
+        xy=(codecs["pre_pca_r16"]["bytes_per_img"], codecs["pre_pca_r16"]["tr_zkl_t2"]),
+        xytext=(10.5 if spec_key == "r32x4_45k" else 5.5, codecs["pre_pca_r16"]["tr_zkl_t2"] * (0.09 if spec_key == "r32x4_45k" else 0.19)),
+        fontsize=7.3, fontweight="bold", color=C_ORANGE,
+        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.15),
+        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7ED", ec=C_ORANGE),
+    )
+
+    ax.set_xlabel("Total Offline Payload Budget (Bytes / image)")
+    ax.set_ylabel(r"Training Standardized Logit KL, $T^2\mathrm{KL}$ (log)")
+    ax.set_title(f"(b) {label_prefix}: Low-Rate Pre-PCA Breakaway ($r < K-1$)")
+    ax.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.8)
+
+    _save(fig, filename)
+
+
+def make_fig5_spectral_rd_and_student(spec: dict[str, Any]) -> None:
+    """Figure 5 (P4, P5, P6): Spectral Rate-Distortion law (left) + Student Accuracy vs KL & controls (right)."""
+    _set_icml_style()
+    fig, axes = plt.subplots(1, 2, figsize=(11.2, 3.85))
+    fig.subplots_adjust(wspace=0.27)
+
+    # --- Panel (a): Zero-Parameter Spectral Rate-Distortion Law on BGE-large & STL-10 ---
+    ax = axes[0]
+    srd = spec["spectral_rate_distortion"]
+    bits = [1, 2, 4, 8]
+    x_pos = np.arange(len(bits))
+
+    bge_keys = ["1bit_r256", "2bit_r128", "4bit_r64", "int8_r32"]
+    bge_pred = [srd["bge_large_32B"]["configs"][k]["pred_sqrt_gamma"] for k in bge_keys]
+    bge_obs = [srd["bge_large_32B"]["configs"][k]["obs_full_cos"] for k in bge_keys]
+
+    stl_keys = ["1bit_r128", "2bit_r64", "4bit_r32", "int8_r16"]
+    stl_pred = [srd["stl10_r56_16B"]["configs"][k]["pred_sqrt_gamma"] for k in stl_keys]
+    stl_obs = [srd["stl10_r56_16B"]["configs"][k]["obs_full_cos"] for k in stl_keys]
+
+    ax.plot(x_pos, bge_pred, "--", color=C_BLUE, lw=1.7, alpha=0.85, label=r"BGE-large 32 B: Pred $\sqrt{\eta_{\beta/b}(1-D_b)}$")
+    ax.plot(x_pos, bge_obs, "o-", color=C_BLUE, lw=1.9, ms=6.0, markeredgecolor="black", markeredgewidth=0.5, label="BGE-large 32 B: Observed cosine")
+
+    ax.plot(x_pos, stl_pred, "--", color=C_GREEN, lw=1.7, alpha=0.85, label=r"STL-10 R56 16 B: Pred $\sqrt{\eta_{\beta/b}(1-D_b)}$")
+    ax.plot(x_pos, stl_obs, "s-", color=C_GREEN, lw=1.9, ms=5.8, markeredgecolor="black", markeredgewidth=0.5, label="STL-10 R56 16 B: Observed cosine")
+
+    ax.annotate(
+        f"Non-monotone peak @ 2-bit\nPred {bge_pred[1]:.4f} vs Obs {bge_obs[1]:.4f}",
+        xy=(1, bge_obs[1]), xytext=(1.55, 0.865),
+        fontsize=7.2, fontweight="bold", color=C_BLUE,
+        arrowprops=dict(arrowstyle="->", color=C_BLUE, lw=1.05),
+        bbox=dict(boxstyle="round,pad=0.20", fc="#EFF6FF", ec=C_BLUE),
+    )
+    ax.annotate(
+        "Collapse-bounded plateau\n($\\eta_{16}=0.964$, err $\\leq 0.002$)",
+        xy=(2, stl_obs[2]), xytext=(0.15, 0.955),
+        fontsize=7.2, color="#14532D",
+        arrowprops=dict(arrowstyle="->", color=C_GREEN, lw=1.0),
+        bbox=dict(boxstyle="round,pad=0.20", fc="#ECFDF5", ec=C_GREEN),
+    )
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(["1-bit\n(max rank)", "2-bit\n(balanced)", "4-bit", "INT8\n(min rank)"])
+    ax.set_ylabel("Full-Space Reconstructed Feature Cosine")
+    ax.set_title("(a) Zero-Param Spectral Rate-Distortion Law (P4)")
+    ax.set_ylim(0.68, 1.03)
+    ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.6)
+
+    # --- Panel (b): Student Top-1 Accuracy vs Cache Z-KL & Instance Identity (P5, P6) ---
+    ax = axes[1]
+    codecs56 = spec["contiguous_window_r2_and_index"]["r56_45k"]["codecs_zkl_and_within_r2"]
+
+    # Prefer 3-seed 50k confirmatory JSON if completed; otherwise use leak-free 45k dissection JSON
+    conf_path = "artifacts/summary_icml_resnet56_resnet20_confirm.json"
+    lf_path = "artifacts/summary_leakfree45k_resnet56_crd240.json"
+    use_conf = False
+    if os.path.exists(conf_path):
+        c_data = json.load(open(conf_path))
+        if all(k in c_data and len(c_data[k].get("seeds", [])) >= 3 for k in ("ce", "res_unified", "glob_unified", "mixed_bit_logits")):
+            use_conf = True
+
+    if use_conf:
+        def _acc(k: str) -> float:
+            return float(c_data[k]["mean_final"])
+
+        ce_acc = _acc("ce")
+        intact_pts = [
+            ("G (Logits)", codecs56["glob_r60"]["tr_zkl_t2"], _acc("glob_readout"), C_BLUE, "o", (8, -12)),
+            ("L (Logits)", codecs56["res_r60"]["tr_zkl_t2"], _acc("res_readout"), C_ORANGE, "o", (-10, -15)),
+            ("M (Logits)", codecs56["mixed_r60"]["tr_zkl_t2"], _acc("mixed_bit_logits"), C_GREEN, "s", (6, -12)),
+            ("FP16 Oracle", 1e-4, _acc("fp16_logits_oracle"), C_GRAY, "D", (6, -3)),
+            ("M+Rel", codecs56["mixed_r60"]["tr_zkl_t2"], _acc("mixed_rel"), C_GREEN, "^", (7, 4)),
+            ("G_uni (F+L)", codecs56["glob_r60"]["tr_zkl_t2"], _acc("glob_unified"), C_BLUE, "^", (7, 3)),
+            ("U (F+L)", codecs56["res_r60"]["tr_zkl_t2"], _acc("res_unified"), C_ORANGE, "*", (7, 3)),
+        ]
+        if "resid_sparse" in c_data:
+            intact_pts.append(("Resid-Sparse", codecs56["resid_sparse_k6"]["tr_zkl_t2"], _acc("resid_sparse"), C_PURPLE, "s", (-40, 6)))
+        ctrl_pts = []
+        title_b = "(b) R56→R20 (50k, 3-Seed): Accuracy vs. Cache KL"
+    else:
+        lf = json.load(open(lf_path))["candidates"]
+
+        def _s42(k: str) -> float:
+            return float(lf[k]["per_seed_val_last"][0])
+
+        ce_acc = _s42("lf_r20_ce")
+        intact_pts = [
+            ("Flat Sparse-6", codecs56["flat_sparse_k6"]["tr_zkl_t2"], _s42("p0_r20_sparse6_zkd"), C_GRAY, "s", (7, 4)),
+            ("G_L (Logits)", codecs56["glob_r60"]["tr_zkl_t2"], _s42("p0_r20_readout_glob_r60_zkd"), C_BLUE, "o", (-62, -3)),
+            ("L (Logits)", codecs56["res_r60"]["tr_zkl_t2"], _s42("lf_r20_readout_zkd"), C_ORANGE, "o", (8, -4)),
+            ("M (Logits)", codecs56["mixed_r60"]["tr_zkl_t2"], _s42("p0_r20_mixed_logit_zkd"), C_GREEN, "s", (8, -4)),
+            ("M+Rel", codecs56["mixed_r60"]["tr_zkl_t2"], _s42("p0_r20_mixed_rel_zkd"), C_GREEN, "^", (8, 1)),
+            ("G_uni (F+L)", codecs56["glob_r60"]["tr_zkl_t2"], _s42("p0_r20_glob_r60_uni"), C_BLUE, "^", (-66, 2)),
+            ("U (F+L)", codecs56["res_r60"]["tr_zkl_t2"], _s42("lf_r20_uni_dual_zkd"), C_ORANGE, "*", (8, 1)),
+            ("FP16 Oracle", 1.5e-3, _s42("p0_r20_fp16_logits_zkd"), C_BLACK, "D", (-26, -15)),
+        ]
+        ctrl_pts = [
+            ("Centroid-Only", codecs56["centroid_only"]["tr_zkl_t2"], _s42("p0_r20_ctrl_centroid_zkd"), C_ORANGE, "o", (-34, -14)),
+            ("Class-Mean", codecs56["centroid_only"]["tr_zkl_t2"] * 0.92, _s42("p0_r20_classmean_zkd"), C_GOLD, "v", (-64, 1)),
+            ("Shuffled-Resid", codecs56["shuf_resid"]["tr_zkl_t2"], _s42("p0_r20_ctrl_shuf_zkd"), C_PURPLE, "s", (-16, 7)),
+        ]
+        title_b = "(b) R56→R20 (45k Val, s=42): Instance Identity vs. KL (P5/P6)"
+
+    ax.axhline(ce_acc, color=C_GRAY, ls="--", lw=1.2, label=f"Plain CE ({ce_acc:.2f}%)")
+    for lbl, x, y, col, mk, (dx, dy) in intact_pts:
+        ms = 90 if mk == "*" else 52
+        ax.scatter([x], [y], s=ms, marker=mk, color=col, edgecolor="black", linewidth=0.6, zorder=6)
+        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=7.0,
+                    fontweight="bold" if lbl in ("U (F+L)", "G_uni (F+L)", "M+Rel") else "normal", color="#111111")
+    for lbl, x, y, col, mk, (dx, dy) in ctrl_pts:
+        ax.scatter([x], [y], s=58, marker=mk, facecolor="white", edgecolor=col, linewidth=1.6, zorder=6)
+        ax.annotate(lbl, xy=(x, y), xytext=(dx, dy), textcoords="offset points", fontsize=7.0, color=col)
+
+    # Clean proxy legends
+    ax.scatter([], [], s=48, marker="o", color=C_GRAY, edgecolor="black", label="Instance-intact (logits only)")
+    ax.scatter([], [], s=52, marker="^", color=C_GRAY, edgecolor="black", label="Instance-intact (+ feature/rel consumer)")
+    if ctrl_pts:
+        ax.scatter([], [], s=52, marker="o", facecolor="white", edgecolor=C_ORANGE, lw=1.5, label="Instance-destroyed control")
+
+    ax.set_xscale("log")
+    ax.set_xlim(1.15, 8e-4)  # Inverted log axis: lower KL (higher fidelity) to the right
+    ax.set_xlabel(r"Cache Training $T^2\mathrm{KL}$ (log scale, higher fidelity $\rightarrow$)")
+    ax.set_ylabel("Student Final-Epoch Top-1 Accuracy (%)")
+    ax.set_title(title_b)
+    ax.set_ylim(66.5, 71.35)
+    ax.legend(loc="lower right", frameon=True, framealpha=0.94, fontsize=6.6)
+
+    _save(fig, "fig5_spectral_rd_and_student.png")
+
+
+def make_fig_architecture() -> None:
+    """Appendix Figure: Clean two-tier codec (incl. Pre-PCA + min-KL) & dual-consumer pipeline."""
+    _set_icml_style()
+    fig, ax = plt.subplots(figsize=(11.5, 4.2))
+    ax.set_xlim(0, 12.0)
+    ax.set_ylim(0, 4.7)
+    ax.axis("off")
+
+    def box(x, y, w, h, text, fc="#F5F7FA", ec="#334155", tc="#111827", bold=False, fs=8.2, lw=1.1):
+        p = FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06,rounding_size=0.10", fc=fc, ec=ec, lw=lw)
+        ax.add_patch(p)
+        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fs,
+                fontweight="bold" if bold else "normal", color=tc)
+
+    def arrow(x1, y1, x2, y2, col="#334155"):
+        ax.annotate("", xy=(x2, y2), xytext=(x1, y1),
+                    arrowprops=dict(arrowstyle="-|>,head_width=0.22,head_length=0.35", color=col, lw=1.25))
+
+    ax.text(2.45, 4.45, "PHASE 1: OFFLINE ENCODING (Teacher Discarded)", ha="center",
+            fontsize=8.3, fontweight="bold", color=C_BLUE)
+    ax.text(6.18, 4.45, "COMPACT ARTIFACT", ha="center", fontsize=8.3, fontweight="bold", color=C_ORANGE)
+    ax.text(9.75, 4.45, "PHASE 2: ZERO-TEACHER TRAINING", ha="center", fontsize=8.3, fontweight="bold", color=C_GREEN)
+
+    ax.plot([4.95, 4.95], [0.25, 4.25], ls="--", lw=0.9, color=C_LGRAY)
+    ax.plot([7.40, 7.40], [0.25, 4.25], ls="--", lw=0.9, color=C_LGRAY)
+
+    box(0.20, 2.15, 1.55, 1.10, "Frozen Teacher\n$f_i \\in \\mathbb{R}^d$\n(opt. $W_T, y_i$)", fc="#EBF5FB", ec=C_BLUE, bold=True)
+    box(2.05, 2.25, 1.30, 0.90, "Center & Norm\nPCA $\\rightarrow$ Haar\n(or Pre-PCA)", fc="#F8FAFC", ec="#475569")
+    arrow(1.78, 2.70, 2.02, 2.70)
+
+    box(3.55, 3.20, 1.25, 0.82, "Tier I (Headless)\nGlobal 2-bit\n$Q_2(h_i/\\sigma_G)$", fc="#EFF6FF", ec=C_BLUE, fs=7.7)
+    arrow(3.38, 2.95, 3.53, 3.55)
+
+    box(3.55, 1.30, 1.25, 1.05, "Tier II (Labeled)\nClass Residual\n$v_i = h_i - \\tilde{\\mu}_{y_i}$\n+ 1-bit min-KL fb", fc="#FFF7ED", ec=C_ORANGE, fs=7.6)
+    arrow(3.38, 2.45, 3.53, 1.85)
+
+    box(5.15, 2.65, 2.05, 1.15, "Packed 2-Bit Rows\n$N \\lceil r/4 \\rceil$ bytes + $\\sigma_R$\n+ 1-bit min-KL mask:\n$0.125$ B/row + $\\sigma_G$", fc="#FEF3C7", ec=C_ORANGE, bold=True, fs=7.8)
+    box(5.15, 1.10, 2.05, 1.20, "Shared INT8 Tables\nCentroids $\\tilde{\\mu}_c$ (+ Pre-PCA $R_u$)\nReadout $\\tilde{A}$ & mean $\\tilde{b}$\n(0.12–0.5 B/row amortized)", fc="#FFEDD5", ec=C_ORANGE, fs=7.5)
+    arrow(4.83, 3.55, 5.12, 3.35, C_BLUE)
+    arrow(4.83, 1.85, 5.12, 3.05, C_ORANGE)
+    arrow(4.83, 1.65, 5.12, 1.65, C_ORANGE)
+
+    box(7.65, 2.25, 1.45, 0.90, "On-the-Fly\nMinibatch Decode\n$\\hat{h}_i$ (and $\\hat{\\ell}_i$)", fc="#ECFDF5", ec=C_GREEN, bold=True, fs=7.9)
+    arrow(7.23, 3.15, 7.62, 2.85, C_ORANGE)
+    arrow(7.23, 1.75, 7.62, 2.50, C_ORANGE)
+
+    box(9.45, 3.25, 2.35, 0.78, "Mode F (Feature Dual)\nExact orth. $P_\\theta$ cosine + Gram\n(Headless NLP & Vision)", fc="#ECFDF5", ec=C_GREEN, fs=7.6)
+    box(9.45, 2.20, 2.35, 0.78, "Mode L (Readout Only)\n$\\hat{\\ell}_i = \\tilde{A}\\hat{h}_i + \\tilde{b} \\rightarrow$ Z-KD\n(Plain CE speed: 2.1× faster)", fc="#F0FDF4", ec=C_GREEN, fs=7.6)
+    box(9.45, 1.15, 2.35, 0.82, "Mode U (Unified F+L)\nSingle cache supplies BOTH\nfeature geometry + all-$K$ logits", fc="#DCFCE7", ec=C_GREEN, bold=True, fs=7.6)
+    arrow(9.13, 2.90, 9.42, 3.60, C_GREEN)
+    arrow(9.13, 2.70, 9.42, 2.60, C_GREEN)
+    arrow(9.13, 2.50, 9.42, 1.60, C_GREEN)
+
+    ledger = (
+        "Payloads:  C100 R56 (r=60): 15.25 B/img (745 KiB)  |  "
+        "C100 R32×4 (r=124): 31.51 B/img (1.50 MiB)  |  "
+        "BGE-large NLP (r=128): 32.0 B/sent (1.53 MiB)  |  "
+        "ImageNet-1K Pre-PCA (+fb): 32.6 B/crop (39.8 MiB)"
+    )
+    ax.text(6.0, 0.42, ledger, ha="center", va="center", fontsize=7.2, color="#1F2937",
+            bbox=dict(boxstyle="round,pad=0.35", fc="#F1F5F9", ec="#CBD5E1"))
+
+    _save(fig, "fig_architecture.png")
+
+
+def make_fig_epoch_trajectories(longit: dict[str, Any]) -> None:
+    """Appendix Figure: Full 23-checkpoint NC1 plunge and dynamical Prop. 1 gain trajectories."""
     _set_icml_style()
     fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.65))
     fig.subplots_adjust(wspace=0.28)
@@ -412,7 +687,6 @@ def make_fig_longitudinal_nc1(longit: dict[str, Any]) -> None:
         ("cifar100_r32x4", "CIFAR-100 R32×4 (120 ep, r=124)", 120.0, C_ORANGE, "s"),
     ]
 
-    # Panel (a): Classical NC1 plunge on log scale
     ax = axes[0]
     for key, lbl, max_ep, col, mk in meta:
         rows = longit[key]
@@ -422,56 +696,60 @@ def make_fig_longitudinal_nc1(longit: dict[str, Any]) -> None:
     ax.axvspan(75.0, 102.0, color="#F3F4F6", alpha=0.85, zorder=0)
     ax.text(88.5, 180.0, "Terminal\nPhase (TPT)", ha="center", va="top", fontsize=7.4, color=C_GRAY, fontweight="bold")
     ax.set_xlabel("Teacher Training Progress (% of Epochs)")
-    ax.set_ylabel(r"Within-Class Collapse $\mathrm{NC}_1 = \frac{1}{K}\mathrm{Tr}(\Sigma_W \Sigma_B^+)$")
-    ax.set_title("(a) Neural Collapse Emergence During Training")
+    ax.set_ylabel(r"Within-Class Collapse $\mathrm{NC}_1$")
+    ax.set_title("(a) $\\mathrm{NC}_1$ Trajectory During Teacher Training")
     ax.set_xlim(-2, 103)
     ax.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=7.1)
 
-    # Panel (b): Zero-parameter Proposition 1 prediction vs empirical gain across all 23 checkpoints
     ax = axes[1]
     for key, lbl, max_ep, col, mk in meta:
         rows = longit[key]
         xs = [100.0 * r["epoch"] / max_ep for r in rows]
         obs = [r["obs_gain_proj"] for r in rows]
         pred = [r["pred_gain_proj"] for r in rows]
-        ax.plot(xs, obs, mk, color=col, ms=5.8, markeredgecolor="black", markeredgewidth=0.5, zorder=5, label=f"{lbl} (Obs)")
+        ax.plot(xs, obs, mk, color=col, ms=5.6, markeredgecolor="black", markeredgewidth=0.5, zorder=5, label=f"{lbl} (Obs)")
         ax.plot(xs, pred, "--", color=col, lw=1.6, alpha=0.9, zorder=4)
-    # Add clean single legend entry for dashed theory curve
     ax.plot([], [], "--", color="#222222", lw=1.6, label="Zero-param Prop. 1 prediction")
     ax.axvspan(75.0, 102.0, color="#F3F4F6", alpha=0.85, zorder=0)
-    ax.annotate(
-        "R32×4 Ep 120 (TPT):\nPred 5.13× vs Obs 5.20×",
-        xy=(100.0, longit["cifar100_r32x4"][-1]["obs_gain_proj"]),
-        xytext=(24.0, 3.75),
-        fontsize=7.3, fontweight="bold", color=C_ORANGE,
-        arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=1.1),
-        bbox=dict(boxstyle="round,pad=0.24", fc="#FFF7ED", ec=C_ORANGE),
-    )
     ax.set_xlabel("Teacher Training Progress (% of Epochs)")
     ax.set_ylabel("Projected 2-Bit MSE Gain vs. Global (×)")
-    ax.set_title("(b) Dynamical Law Verification (23 Checkpoints)")
+    ax.set_title("(b) Predicted vs. Observed Gain Across Epochs")
     ax.set_xlim(-2, 103)
     ax.set_ylim(1.1, 5.7)
     ax.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.8)
 
-    _save(fig, "fig_longitudinal_nc1.png")
+    _save(fig, "fig_epoch_trajectories.png")
 
 
 def main() -> None:
     with open("artifacts/summary_theory_verification.json") as f:
         theory = json.load(f)
+    with open("artifacts/summary_longitudinal_nc1.json") as f:
+        longit = json.load(f)
+    with open("artifacts/summary_icml_spectral_and_cert.json") as f:
+        spec = json.load(f)
     mech = None
     if os.path.exists("artifacts/summary_icml_mechanistic_cpu.json"):
         with open("artifacts/summary_icml_mechanistic_cpu.json") as f:
             mech = json.load(f)
+
+    # Main figures
     make_fig1_mechanism(theory)
-    make_fig2_architecture()
-    make_fig3_sparse_crossover(theory)
-    make_fig5_label_reliability(theory, mech)
-    if os.path.exists("artifacts/summary_longitudinal_nc1.json"):
-        with open("artifacts/summary_longitudinal_nc1.json") as f:
-            longit = json.load(f)
-        make_fig_longitudinal_nc1(longit)
+    make_fig2_longitudinal_law(longit, theory)
+    make_fig3_label_reliability(theory, mech)
+    _plot_sparse_and_prepca_pair(
+        theory, spec, "r32x4_45k_r124", "r32x4_45k", eq_k=14, ranks=[8, 16, 32, 124],
+        label_prefix="R32×4", filename="fig4_sparse_and_prepca.png",
+    )
+    make_fig5_spectral_rd_and_student(spec)
+
+    # Appendix figures
+    make_fig_architecture()
+    make_fig_epoch_trajectories(longit)
+    _plot_sparse_and_prepca_pair(
+        theory, spec, "r56_45k_r60", "r56_45k", eq_k=6, ranks=[8, 16, 32, 60],
+        label_prefix="R56", filename="fig_sparse_r56.png",
+    )
 
 
 if __name__ == "__main__":

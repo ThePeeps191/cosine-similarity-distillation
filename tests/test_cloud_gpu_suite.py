@@ -540,4 +540,42 @@ def test_imagenet_prepca_streaming_mixed_bit_and_incomplete_pilot_no_lock(synthe
     assert not os.path.exists(os.path.join(pilot_inc_dir, "locked_imagenet_config.json"))
 
 
+def test_reference_implementation_prepca_and_minkl_parity():
+    """Verify standalone simhash_csd_reference.py matches simhash_csd.core for Post-PCA & Pre-PCA + min_kl."""
+    from simhash_csd.core import build_csd_artifacts, reconstruct_l3_sketches
+    from simhash_csd_reference import extract_class_residual_sketches, unpack_sketches
+
+    torch.manual_seed(7)
+    n, d, k, r = 96, 32, 12, 8
+    y = torch.arange(n) % k
+    centers = torch.randn(k, d) * 2.5
+    feats = centers[y] + 0.4 * torch.randn(n, d)
+    w_cls = torch.randn(k, d)
+    logits = feats @ w_cls.T + 0.1 * torch.randn(1, k)
+    fit_idx = torch.arange(n)
+
+    for pca_mode in ("post_pca", "pre_pca"):
+        ref_tbl = extract_class_residual_sketches(
+            feats, y, w_cls, logits, r=r, num_classes=k, seed=0,
+            use_1bit_fallback=True, fallback_mode="min_kl",
+            residual_pca_mode=pca_mode, fit_indices=fit_idx,
+        )
+        h_ref, lg_ref = unpack_sketches(ref_tbl, fit_idx, torch.device("cpu"), labels=y)
+
+        art = build_csd_artifacts(
+            {"l2": feats, "l3": feats, "logits": logits, "labels": y, "classifier_weight": w_cls},
+            r=r, num_classes=k, quant="2bit_lloyd", orthogonal=True, center=True, seed=0,
+            use_pca_rand_orth=True, train_indices=fit_idx, feat_norm_mode="center_std",
+            residual_mode="class_residual", residual_pca_mode=pca_mode,
+            residual_fallback="min_kl", save_classifier_readout=True,
+        )
+        h_core, lg_core = reconstruct_l3_sketches(art["sample_jl_artifacts"], labels=y, device="cpu")
+        assert h_ref.shape == h_core.shape
+        assert lg_ref.shape == lg_core.shape
+        assert torch.allclose(h_ref, h_core, atol=1e-4), f"Feature mismatch in {pca_mode}"
+        assert torch.allclose(lg_ref, lg_core, atol=1e-4), f"Logit mismatch in {pca_mode}"
+        assert ref_tbl.nbytes > 0
+
+
+
 

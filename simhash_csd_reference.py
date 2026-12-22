@@ -35,18 +35,27 @@ class OfflineSketchTable:
     mode: str  # "2bit_lloyd" or "1bit"
     sigma: float = 1.0  # 1 global float32 scale (4 bytes total, 0 per-sample scale bytes)
     # Optional Tier-II class-conditional residual + INT8 linear readout + 1-bit fallback tables
-    centroids_q: torch.Tensor | None = None      # int8 (K, r)
+    centroids_q: torch.Tensor | None = None      # int8 (K, r) post-PCA or (K, d) pre-PCA
     centroids_scale: torch.Tensor | None = None  # fp16 (K,)
     readout_w_q: torch.Tensor | None = None      # int8 (K, r)
     readout_w_scale: torch.Tensor | None = None  # fp16 (K,)
     mean_logits: torch.Tensor | None = None      # fp16 (K,)
     fallback_bits: torch.Tensor | None = None    # uint8 (ceil(N/8),)
     fallback_sigma_g: float = 0.0
+    # Optional Pre-PCA fields (for r < min(d, K-1) full-d centroid + residual-subspace PCA)
+    residual_pca_mode: str = "post_pca"          # "post_pca" or "pre_pca"
+    pre_pca_basis: torch.Tensor | None = None    # fp16 (d, r)
+    class_logits_q: torch.Tensor | None = None   # int8 (K, K)
+    class_logits_scale: torch.Tensor | None = None  # fp16 (K,)
 
     @property
     def nbytes(self) -> int:
         total = int(self.packed.numel()) + (4 if self.mode == "2bit_lloyd" else 0)
-        for t in (self.centroids_q, self.centroids_scale, self.readout_w_q, self.readout_w_scale, self.mean_logits, self.fallback_bits):
+        for t in (
+            self.centroids_q, self.centroids_scale, self.readout_w_q, self.readout_w_scale,
+            self.mean_logits, self.fallback_bits, self.pre_pca_basis,
+            self.class_logits_q, self.class_logits_scale,
+        ):
             if t is not None:
                 total += int(t.numel() * t.element_size())
         if self.fallback_bits is not None:
@@ -163,6 +172,13 @@ def _quant_int8(mat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 @torch.no_grad()
+def _unpack_2bit_raw(packed: torch.Tensor, r: int, sigma: float, device: torch.device) -> torch.Tensor:
+    shifts = torch.tensor([6, 4, 2, 0], device=device, dtype=torch.uint8)
+    codes = ((packed.to(device).unsqueeze(-1) >> shifts) & 3).reshape(packed.size(0), -1)[:, :r].long()
+    return torch.tensor(LLOYD2_LEVELS, device=device, dtype=torch.float32)[codes] * float(sigma)
+
+
+@torch.no_grad()
 def extract_class_residual_sketches(
     teacher_feats: torch.Tensor,
     labels: torch.Tensor,
@@ -172,13 +188,18 @@ def extract_class_residual_sketches(
     num_classes: int = 100,
     seed: int = 0,
     use_1bit_fallback: bool = True,
+    fallback_mode: str = "min_kl",
+    residual_pca_mode: str = "post_pca",
     fit_indices: torch.Tensor | None = None,
 ) -> OfflineSketchTable:
     """Tier II: Class-Conditional Residual 2-Bit Sketch + INT8 Readout (+ optional 1-bit fallback).
 
-    Preserves relative feature magnitudes via global RMS normalization so a shared INT8
-    projected classifier reconstructs full-vocabulary teacher logits from the same 2-bit sketch.
+    Supports both ``post_pca`` (when ``r >= min(d, K-1)``) and ``pre_pca`` (full-d INT8 centroids +
+    residual-subspace PCA+RandOrth, optimal when ``r < min(d, K-1)`` such as ImageNet-1K or low-rate
+    CIFAR-100), plus exact ``min_kl`` or ``argmax`` 1-bit routing fallback (+0.125 B/sample).
     """
+    if residual_pca_mode not in ("post_pca", "pre_pca"):
+        raise ValueError(f"Unknown residual_pca_mode: {residual_pca_mode}")
     f = teacher_feats.detach().cpu().float()
     y = labels.detach().cpu().long()
     w_cls_cpu = classifier_weight.detach().cpu().float()
@@ -188,31 +209,78 @@ def extract_class_residual_sketches(
     d = f - mu
     rms = float(d[fit].norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8).item())
     x = d / rms
-    proj_mat = build_pca_rand_orth(x[fit], r=r, seed=seed)
-    h = x @ proj_mat
 
-    # Fit and INT8-quantize shared class centroids strictly on fit rows
-    m_c = torch.zeros(num_classes, r)
-    for c in range(num_classes):
-        mask = y[fit] == c
-        if mask.any():
-            m_c[c] = h[fit[mask]].mean(dim=0)
-    cq, cs = _quant_int8(m_c)
-    m_hat = cq.float() * cs.float().unsqueeze(1)
-    res = h - m_hat[y]
+    pre_basis = None
+    clq, cls_s = None, None
+    if residual_pca_mode == "pre_pca":
+        m_full = torch.zeros(num_classes, x.shape[1])
+        for c in range(num_classes):
+            mask = y[fit] == c
+            if mask.any():
+                m_full[c] = x[fit[mask]].mean(dim=0)
+        cq, cs = _quant_int8(m_full)
+        m_hat_full = cq.float() * cs.float().unsqueeze(1)
+        u_full = x - m_hat_full[y]
+        proj_mat = build_pca_rand_orth(u_full[fit], r=r, seed=seed)
+        pre_basis = proj_mat.half().contiguous()
+        h = x @ proj_mat
+        res = u_full @ proj_mat
+        clq, cls_s = _quant_int8((rms * (m_hat_full @ w_cls_cpu.T)).float())
+    else:
+        proj_mat = build_pca_rand_orth(x[fit], r=r, seed=seed)
+        h = x @ proj_mat
+        m_c = torch.zeros(num_classes, r)
+        for c in range(num_classes):
+            mask = y[fit] == c
+            if mask.any():
+                m_c[c] = h[fit[mask]].mean(dim=0)
+        cq, cs = _quant_int8(m_c)
+        m_hat = cq.float() * cs.float().unsqueeze(1)
+        res = h - m_hat[y]
+
+    proj_pinv_t = proj_mat if r <= x.shape[1] else torch.linalg.pinv(proj_mat).T
+    wq, ws = _quant_int8((rms * (w_cls_cpu @ proj_pinv_t)).float())
+    mean_lg = t_logits_cpu[fit].mean(dim=0).half()
 
     fb_bits, sigma_g = None, 0.0
     if use_1bit_fallback:
-        fb = y != t_logits_cpu.argmax(dim=1)
-        fit_r = fit[~fb[fit]]
-        fit_fb = fit[fb[fit]]
-        if len(fit_r) == 0:
-            fit_r = fit
-        fit_g = fit_fb if len(fit_fb) >= 64 else fit
-        sigma_r = float(res[fit_r].pow(2).mean().sqrt().clamp(min=1e-8).item())
-        sigma_g = float(h[fit_g].pow(2).mean().sqrt().clamp(min=1e-8).item())
-        # Direct merge of fixed-scale packs avoids any scale re-estimation drift
-        packed = torch.where(fb.unsqueeze(1), _pack_2bit(h, sigma_g), _pack_2bit(res, sigma_r)).contiguous()
+        if fallback_mode == "min_kl":
+            sigma_r = float(res[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
+            sigma_g = float(h[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
+            pk_r, pk_g = _pack_2bit(res, sigma_r), _pack_2bit(h, sigma_g)
+            vr = _unpack_2bit_raw(pk_r, r, sigma_r, torch.device("cpu"))
+            vg = _unpack_2bit_raw(pk_g, r, sigma_g, torch.device("cpu"))
+            w_hat = wq.float() * ws.float().unsqueeze(1)
+            ml = mean_lg.float().unsqueeze(0)
+            if residual_pca_mode == "pre_pca":
+                assert clq is not None and cls_s is not None
+                cl_hat = clq.float() * cls_s.float().unsqueeze(1)
+                lg_r = cl_hat[y] + vr @ w_hat.T + ml
+                lg_g = vg @ w_hat.T + ml
+            else:
+                lg_r = (m_hat[y] + vr) @ w_hat.T + ml
+                lg_g = vg @ w_hat.T + ml
+
+            def _z(v: torch.Tensor) -> torch.Tensor:
+                return (v - v.mean(dim=-1, keepdim=True)) / v.std(dim=-1, keepdim=True).clamp(min=1e-7)
+
+            pt = F.softmax(_z(t_logits_cpu) / 2.0, dim=-1)
+            kl_g = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(_z(lg_g) / 2.0, dim=-1))).sum(dim=-1)
+            kl_r = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(_z(lg_r) / 2.0, dim=-1))).sum(dim=-1)
+            fb = kl_g < kl_r
+            packed = torch.where(fb.unsqueeze(1), pk_g, pk_r).contiguous()
+        elif fallback_mode == "argmax":
+            fb = y != t_logits_cpu.argmax(dim=1)
+            fit_r = fit[~fb[fit]]
+            fit_fb = fit[fb[fit]]
+            if len(fit_r) == 0:
+                fit_r = fit
+            fit_g = fit_fb if len(fit_fb) >= 64 else fit
+            sigma_r = float(res[fit_r].pow(2).mean().sqrt().clamp(min=1e-8).item())
+            sigma_g = float(h[fit_g].pow(2).mean().sqrt().clamp(min=1e-8).item())
+            packed = torch.where(fb.unsqueeze(1), _pack_2bit(h, sigma_g), _pack_2bit(res, sigma_r)).contiguous()
+        else:
+            raise ValueError(f"Unknown fallback_mode: {fallback_mode}")
         pad_fb = (-len(fb)) % 8
         fb_u8 = F.pad(fb.to(torch.uint8), (0, pad_fb)).view(-1, 8)
         fb_bits = (fb_u8 << torch.arange(7, -1, -1, dtype=torch.uint8)).sum(dim=-1, dtype=torch.uint8)
@@ -220,12 +288,12 @@ def extract_class_residual_sketches(
         sigma_r = float(res[fit].pow(2).mean().sqrt().clamp(min=1e-8).item())
         packed = _pack_2bit(res, sigma_r)
 
-    wq, ws = _quant_int8((rms * (w_cls_cpu @ proj_mat)).float())
-    mean_lg = t_logits_cpu[fit].mean(dim=0).half()
     return OfflineSketchTable(
         packed=packed, r=r, mode="2bit_lloyd", sigma=sigma_r,
         centroids_q=cq, centroids_scale=cs, readout_w_q=wq, readout_w_scale=ws,
         mean_logits=mean_lg, fallback_bits=fb_bits, fallback_sigma_g=sigma_g,
+        residual_pca_mode=residual_pca_mode, pre_pca_basis=pre_basis,
+        class_logits_q=clq, class_logits_scale=cls_s,
     )
 
 
@@ -236,20 +304,44 @@ def unpack_sketches(
     device: torch.device,
     labels: torch.Tensor | None = None,
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-    """Decode mini-batch sketches on the fly into (B, r) features (and (B, K) logits if readout attached)."""
+    """Decode mini-batch sketches on the fly into features (and (B, K) logits if readout attached)."""
     sub = table.packed[idx.to(table.packed.device)].to(device)
     if table.mode == "2bit_lloyd":
         shifts = torch.tensor([6, 4, 2, 0], device=device, dtype=torch.uint8)
         codes = ((sub.unsqueeze(-1) >> shifts) & 3).reshape(sub.size(0), -1)[:, : table.r].long()
         q_vals = torch.tensor(LLOYD2_LEVELS, device=device, dtype=torch.float32)[codes]
-        h = q_vals * table.sigma
+        raw_r = q_vals * table.sigma
+        fb = None
+        if table.fallback_bits is not None:
+            i_dev = idx.to(table.fallback_bits.device).long()
+            fb = ((table.fallback_bits[i_dev >> 3] >> (7 - (i_dev & 7))) & 1).bool().to(device)
+
+        if table.residual_pca_mode == "pre_pca":
+            assert labels is not None and table.centroids_q is not None and table.centroids_scale is not None
+            assert table.pre_pca_basis is not None
+            y_dev = labels.to(device).long()
+            m_hat = table.centroids_q.to(device).float() * table.centroids_scale.to(device).float().unsqueeze(1)
+            r_mat = table.pre_pca_basis.to(device).float()
+            h = m_hat[y_dev] + raw_r @ r_mat.T
+            if fb is not None:
+                h = torch.where(fb.unsqueeze(1), (q_vals * table.fallback_sigma_g) @ r_mat.T, h)
+            if table.readout_w_q is not None and table.readout_w_scale is not None and table.mean_logits is not None:
+                assert table.class_logits_q is not None and table.class_logits_scale is not None
+                w_hat = table.readout_w_q.to(device).float() * table.readout_w_scale.to(device).float().unsqueeze(1)
+                cl_hat = table.class_logits_q.to(device).float() * table.class_logits_scale.to(device).float().unsqueeze(1)
+                ml = table.mean_logits.to(device).float().unsqueeze(0)
+                logits = cl_hat[y_dev] + raw_r @ w_hat.T + ml
+                if fb is not None:
+                    logits = torch.where(fb.unsqueeze(1), (q_vals * table.fallback_sigma_g) @ w_hat.T + ml, logits)
+                return h, logits
+            return h
+
+        h = raw_r
         if table.centroids_q is not None and table.centroids_scale is not None:
             assert labels is not None, "labels required for class-residual decoding"
             m_hat = table.centroids_q.to(device).float() * table.centroids_scale.to(device).float().unsqueeze(1)
             h = m_hat[labels.to(device).long()] + h
-            if table.fallback_bits is not None:
-                i_dev = idx.to(table.fallback_bits.device).long()
-                fb = ((table.fallback_bits[i_dev >> 3] >> (7 - (i_dev & 7))) & 1).bool().to(device)
+            if fb is not None:
                 h = torch.where(fb.unsqueeze(1), q_vals * table.fallback_sigma_g, h)
         if table.readout_w_q is not None and table.readout_w_scale is not None and table.mean_logits is not None:
             w_hat = table.readout_w_q.to(device).float() * table.readout_w_scale.to(device).float().unsqueeze(1)
