@@ -42,6 +42,7 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
         _sys.path.insert(0, _p)
 
 import argparse
+import hashlib
 import json
 import os
 from typing import Any
@@ -103,7 +104,8 @@ def get_table2_specs() -> dict[str, dict[str, Any]]:
         "icml_glob_2bit_dual": {**base_2b, "r": 64, "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0},
         "icml_res_readout_zkd": {**res_base, "lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0},
         "icml_res_unified_zkd": {**res_base, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0},
-        "icml_mixed_bit_zkd": dict(method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
+        "icml_mixed_bit_zkd": dict(method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=0.0, offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
+        "icml_mixed_rel_zkd": dict(method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=2.5, tau_rel=0.15, offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
         "icml_online_zkd": dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0, warmup_epochs=20),
     }
 
@@ -225,23 +227,44 @@ def run_port_check(
             cfg, teacher_arch="resnet56", teacher_ckpt=resolved_ckpt, cache_key_by_ckpt=True,
         )
 
+        # Compute teacher file digest for strict resume validation
+        t_h = hashlib.sha1()
+        with open(resolved_ckpt, "rb") as tf:
+            for chunk in iter(lambda: tf.read(1 << 20), b""):
+                t_h.update(chunk)
+        teacher_sha = t_h.hexdigest()[:10]
+
         for tag in methods:
             finals, bests, ttas, secs, mems = [], [], [], [], []
+            eff_sketch_seed = 0 if tag.startswith("icml_") else None
             for seed in seeds:
                 run_tag = f"port_{prec}_{tag}"
                 hist_path = os.path.join(work_dir, f"{run_tag}_resnet20_s{seed}_e{epochs}_history.json")
+                port_sig = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "teacher_sha": teacher_sha, "prec": prec_meta, "tag": tag,
+                            "spec": specs[tag], "crd": crd_common, "sketch_seed": eff_sketch_seed,
+                            "final_only": True,
+                        },
+                        sort_keys=True, default=str,
+                    ).encode("utf-8")
+                ).hexdigest()[:12]
                 peak_mem_mb = 0.0
 
+                reused = False
                 if os.path.exists(hist_path):
                     with open(hist_path) as f:
                         h = json.load(f)
-                    peak_mem_mb = float(h.get("peak_cuda_mem_mb", 0.0))
-                    print(
-                        f"[SKIP] {run_tag} s{seed}: Final {h['last_test_acc']:.2f}% | "
-                        f"Best {h['best_test_acc']:.2f}% | {h['sec_per_epoch']:.2f}s/ep",
-                        flush=True,
-                    )
-                else:
+                    if h.get("port_cfg_hash") == port_sig:
+                        peak_mem_mb = float(h.get("peak_cuda_mem_mb", 0.0))
+                        print(
+                            f"[SKIP] {run_tag} s{seed}: Final {h['last_test_acc']:.2f}% | "
+                            f"Best {h['best_test_acc']:.2f}% | {h['sec_per_epoch']:.2f}s/ep",
+                            flush=True,
+                        )
+                        reused = True
+                if not reused:
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
                         torch.cuda.reset_peak_memory_stats()
@@ -252,7 +275,9 @@ def run_port_check(
                         teacher_ckpt=resolved_ckpt,
                         teacher_data=teacher_data,
                         seed=seed,
+                        sketch_seed=eff_sketch_seed,
                         tag=run_tag,
+                        eval_test_during_train=False,
                         save_ckpt=False,
                         **crd_common,
                         **specs[tag],
@@ -260,10 +285,11 @@ def run_port_check(
                     if torch.cuda.is_available():
                         # Note: includes ~0.7 GB GPU-resident CIFAR-100 tensor loader
                         peak_mem_mb = float(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0))
-                        h["peak_cuda_mem_mb"] = peak_mem_mb
-                        h["precision_meta"] = prec_meta
-                        with open(hist_path, "w") as f:
-                            json.dump(h, f, indent=2)
+                    h["peak_cuda_mem_mb"] = peak_mem_mb
+                    h["precision_meta"] = prec_meta
+                    h["port_cfg_hash"] = port_sig
+                    with open(hist_path, "w") as f:
+                        json.dump(h, f, indent=2)
 
                 finals.append(float(h["last_test_acc"]))
                 bests.append(float(h["best_test_acc"]))

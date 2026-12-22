@@ -66,11 +66,14 @@ from simhash_csd.core import (
     make_random_matrix,
     nckd_loss_fn,
     pack_mixed_bit_residual,
+    pack_resid_sparse_topk,
+    quantize_fingerprints,
     reconstruct_l3_sketches,
     rkd_loss_fn,
     simhash_prototype_dist_loss,
     tung_sp_loss_fn,
     unpack_mixed_bit_residual,
+    unpack_resid_sparse_topk,
     unpack_sparse_topk,
     zkd_loss_fn,
 )
@@ -392,7 +395,7 @@ def train_student(
     use_multi_layer: bool = True,
     # Loss weights
     lam_proj: float = 1.0,
-    lam_rel: float = 2.0,
+    lam_rel: float | None = None,
     lam_anchor: float = 2.0,
     rel_kl_weight: float = 1.0,
     rel_mse_weight: float = 1.0,
@@ -433,8 +436,9 @@ def train_student(
     whiten_beta: float = 0.0,
     class_mean_control: bool = False,
     residual_mode: str = "none",        # "none", "class_residual"
+    residual_pca_mode: str = "post_pca",  # "post_pca", "pre_pca"
     residual_boost: float | str = 1.0,  # float gamma or "auto" for closed-form variance calibration
-    residual_control: str = "none",     # "none", "centroid_only", "shuffle_residual"
+    residual_control: str = "none",     # "none", "centroid_only", "centroid_feat_only", "shuffle_residual", "shuffle_feat_only", "shuffle_pred_only"
     residual_fallback: str = "none",    # "none", "argmax", "norm", "min_mse", "min_kl"
     cond_labels_override: torch.Tensor | None = None,  # independent conditioning labels (keeps CE/DKD clean!)
     nullspace_control: str = "none",    # "none", "shuffle", "drop" (intervenes only on readout nullspace!)
@@ -443,6 +447,7 @@ def train_student(
     mixed_max_bits: int = 5,
     mixed_uniform_bits: int | None = None,
     mixed_use_class_residual: bool = True,
+    mixed_rebuild_features: bool = False,
     eval_test_during_train: bool = True,
     lam_sem_nckd: float = 0.0,
     sem_nckd_temp: float = 4.0,
@@ -494,6 +499,11 @@ def train_student(
         method = "sp_online"
     elif method == "online_fp32_dual":
         method = "sp_dual_online"
+    # Prevent silent relational loss leakage into pure mixed-bit logit baselines:
+    # offline_mixed_logit / offline_uniform_logit default to lam_rel=0.0 unless explicitly set.
+    lam_rel = (
+        0.0 if method in ("offline_mixed_logit", "offline_uniform_logit") else 2.0
+    ) if lam_rel is None else float(lam_rel)
     prev_det = torch.backends.cudnn.deterministic
     prev_bench = torch.backends.cudnn.benchmark
     set_seed(seed)
@@ -508,9 +518,9 @@ def train_student(
 
     needs_index = method in (
         "csd_v41_sample", "csd_rel", "csd_pp", "csd_sample_proj",
-        "csd_anchor_sample", "offline_sparse_kd", "offline_dist_oracle",
-        "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
-        "offline_mixed_logit", "offline_uniform_logit",
+        "csd_anchor_sample", "offline_sparse_kd", "offline_resid_sparse_kd",
+        "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle",
+        "offline_zkd_oracle", "offline_mixed_logit", "offline_uniform_logit",
         "csd_hybrid", "csd_dkd_hybrid", "crd_online",
     )
     test_loader = None
@@ -589,9 +599,9 @@ def train_student(
     eff_l2_rel_weight = l2_weight if l2_rel_weight is None else float(l2_rel_weight)
 
     offline_methods = {
-        "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
-        "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
-        "offline_mixed_logit", "offline_uniform_logit",
+        "offline_class_kd", "offline_sparse_kd", "offline_resid_sparse_kd",
+        "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle",
+        "offline_zkd_oracle", "offline_mixed_logit", "offline_uniform_logit",
         "csd_v41_class", "csd_v41_sample",
         "csd_proto_random", "csd_proto", "csd_rel",
         "csd_sample_proj", "csd_anchor_sample", "csd_pp",
@@ -663,6 +673,7 @@ def train_student(
                 save_norm_uint8=save_norm_uint8,
                 class_mean_control=class_mean_control,
                 residual_mode=residual_mode,
+                residual_pca_mode=residual_pca_mode,
                 residual_fallback=residual_fallback,
                 save_classifier_readout=(
                     lam_sem_nckd > 0.0
@@ -677,6 +688,17 @@ def train_student(
             elif method == "offline_sparse_kd":
                 offline_logits_table = unpack_sparse_topk(artifacts["offline_sparse_logits"], device=device)
                 storage_bytes = artifacts["storage_bytes"]["offline_sparse_logits"]
+
+            elif method == "offline_resid_sparse_kd":
+                rs_pack = pack_resid_sparse_topk(
+                    td_for_art["logits"],
+                    cond_labels_used,
+                    top_m=top_m,
+                    num_classes=config.num_classes,
+                    fit_indices=tr_idx_fit,
+                )
+                offline_logits_table = unpack_resid_sparse_topk(rs_pack, labels=cond_labels_used, device=device)
+                storage_bytes = compute_pack_bytes(rs_pack)
 
             elif method in ("offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle"):
                 if quant == "fp16":
@@ -694,6 +716,22 @@ def train_student(
                     if target_total_bytes is not None
                     else int(artifacts["storage_bytes"]["csd_rel_l3"])
                 )
+                pinv_pack: dict[str, Any] | None = None
+                pinv_mean_l: torch.Tensor | None = None
+                extra_inv_bytes = 0
+                if mixed_rebuild_features:
+                    # "One message, decoded twice" (U_from_M): ridge pseudoinverse of W_T packed in INT8
+                    # and deducted from the mixed-bit logit budget for strict iso-byte parity.
+                    W_t = td_for_art["classifier_weight"].float().cpu()  # (K, d)
+                    d_t = W_t.shape[1]
+                    gram_w = W_t.T @ W_t + 1e-4 * torch.eye(d_t, dtype=torch.float32)
+                    pinv_w = torch.linalg.solve(gram_w, W_t.T)  # (d, K)
+                    pinv_pack = quantize_fingerprints(pinv_w, mode="int8")
+                    src_f = tr_idx_fit.cpu().long() if tr_idx_fit is not None else torch.arange(td_for_art["logits"].shape[0])
+                    pinv_mean_l = td_for_art["logits"][src_f].float().mean(dim=0).half()
+                    extra_inv_bytes = compute_pack_bytes(pinv_pack) + compute_pack_bytes(pinv_mean_l)
+                    budget_b = max(budget_b - extra_inv_bytes, 1024)
+
                 u_bits = (2 if mixed_uniform_bits is None else int(mixed_uniform_bits)) if method == "offline_uniform_logit" else None
                 m_pack = pack_mixed_bit_residual(
                     td_for_art["logits"],
@@ -709,7 +747,21 @@ def train_student(
                 offline_logits_table = unpack_mixed_bit_residual(
                     m_pack, labels=cond_labels_used, device=device,
                 )
-                storage_bytes = compute_pack_bytes(m_pack)
+                storage_bytes = compute_pack_bytes(m_pack) + extra_inv_bytes
+                if mixed_rebuild_features and pinv_pack is not None and pinv_mean_l is not None:
+                    pinv_hat = dequantize_fingerprints(pinv_pack, device=device)  # (d, K)
+                    ml_dev = pinv_mean_l.to(device=device, dtype=torch.float32).unsqueeze(0)
+                    f_rec = (offline_logits_table - ml_dev) @ pinv_hat.T  # (N, d)
+                    fit_rows_dev = train_loader.original_indices.to(device=device, dtype=torch.long)
+                    f_rms = f_rec[fit_rows_dev].norm(p=2, dim=1).pow(2).mean().sqrt().clamp(min=1e-8)
+                    fp_l3_table = f_rec / f_rms
+                    if bussgang_mode != "none" and lam_bussgang > 0.0:
+                        bussgang_proj_l3 = BussgangProjector(
+                            s_l3_dim, fp_l3_table.shape[1], exact_orth=bussgang_exact_orth,
+                            orth_param=bussgang_orth_param, use_bias=bussgang_use_bias,
+                        ).to(device)
+                        extra_modules.append(bussgang_proj_l3)
+                        bussgang_alpha_l3 = 1.0
 
             elif method == "csd_proto":
                 ca = artifacts["class_artifacts"]
@@ -783,6 +835,8 @@ def train_student(
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_l3_centroids_only"]
                     if "classifier_readout" in sja:
                         storage_bytes += compute_pack_bytes(sja["classifier_readout"])
+                elif lam_rel <= 0.0 and lam_bussgang <= 0.0 and "csd_rel_l3_readout_only" in artifacts["storage_bytes"]:
+                    storage_bytes = artifacts["storage_bytes"]["csd_rel_l3_readout_only"]
                 else:
                     storage_bytes = artifacts["storage_bytes"]["csd_rel_l3"]
                 # Global per-coordinate target statistics fit strictly on training rows (0 extra disk bytes)
@@ -1028,9 +1082,12 @@ def train_student(
             ):
                 if method in (
                     "baseline", "label_smooth", "kd_online", "zkd_online", "dist_online",
-                    "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_dist_oracle",
-                    "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
-                ) or (method in ("offline_mixed_logit", "offline_uniform_logit") and lam_rel <= 0.0):
+                    "dkd_online", "offline_class_kd", "offline_sparse_kd", "offline_resid_sparse_kd",
+                    "offline_dist_oracle", "offline_dkd_oracle", "offline_kd_oracle", "offline_zkd_oracle",
+                ) or (
+                    method in ("offline_mixed_logit", "offline_uniform_logit")
+                    and lam_rel <= 0.0 and not mixed_rebuild_features
+                ):
                     logits = student(x)
                     f_l2 = f_l3 = None
                 elif use_multi_layer and method in ("csd_v41_class", "csd_v41_sample", "csd_proto", "csd_rel", "csd_hybrid", "csd_dkd_hybrid"):
@@ -1216,7 +1273,7 @@ def train_student(
                     dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
                 )
 
-            elif method == "offline_sparse_kd":
+            elif method in ("offline_sparse_kd", "offline_resid_sparse_kd"):
                 assert offline_logits_table is not None and idx is not None
                 t_logits = offline_logits_table[idx]
                 lmode = "kd" if offline_logit_loss == "default" else offline_logit_loss
@@ -1241,14 +1298,35 @@ def train_student(
                     logits_f, t_logits, y, lmode, kd_temp, kd_alpha,
                     dkd_alpha, dkd_beta, dist_beta, dist_gamma, dist_scale_t2, warm_scale,
                 )
-                if method in ("offline_mixed_logit", "offline_uniform_logit") and lam_rel > 0.0 and f_l3_f is not None:
-                    # M+Rel competitor: relational Gram alignment on centered reconstructed logits
-                    s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None)
-                    t_lg_norm = center_and_normalize(t_logits, None)
-                    l_rel_m = csd_jl_relational_loss(
-                        s3_norm, t_lg_norm, is_1bit=False, tau=tau_rel, mse_weight=1.0,
-                    )
-                    loss = loss + (warm_scale * lam_rel) * l_rel_m
+                if method in ("offline_mixed_logit", "offline_uniform_logit") and f_l3_f is not None:
+                    bs_cur = y.size(0)
+                    if mixed_rebuild_features and fp_l3_table is not None:
+                        t_feat_rec = fp_l3_table[idx]
+                        s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None)
+                        if lam_rel > 0.0:
+                            l_rel_m = csd_jl_relational_loss(
+                                s3_norm, t_feat_rec, is_1bit=False, tau=tau_rel, mse_weight=1.0,
+                            )
+                            loss = loss + (rel_scale * lam_rel) * l_rel_m
+                            r_rel_t += l_rel_m.detach() * bs_cur
+                        if bussgang_proj_l3 is not None and bussgang_mode != "none" and lam_bussgang > 0.0:
+                            s3_bg = (f_l3_f - ema_mean_l3) if (student_bg_norm == "center_raw" and center) else s3_norm
+                            l_bg_m = bussgang_1bit_loss(
+                                bussgang_proj_l3, s3_bg, t_feat_rec,
+                                mode=bussgang_mode, orth_weight=bussgang_orth_weight,
+                                bussgang_alpha=bussgang_alpha_l3,
+                            )
+                            loss = loss + (pt_scale * lam_bussgang) * l_bg_m
+                            r_pt_t += l_bg_m.detach() * bs_cur
+                    elif lam_rel > 0.0:
+                        # M+Rel competitor: relational Gram alignment on centered reconstructed logits
+                        s3_norm = center_and_normalize(f_l3_f, ema_mean_l3 if center else None)
+                        t_lg_norm = center_and_normalize(t_logits, None)
+                        l_rel_m = csd_jl_relational_loss(
+                            s3_norm, t_lg_norm, is_1bit=False, tau=tau_rel, mse_weight=1.0,
+                        )
+                        loss = loss + (warm_scale * lam_rel) * l_rel_m
+                        r_rel_t += l_rel_m.detach() * bs_cur
 
             elif method in ("csd_v41_class", "csd_v41_sample"):
                 assert f_l3_f is not None and R3_shared is not None and fp_l3_table is not None

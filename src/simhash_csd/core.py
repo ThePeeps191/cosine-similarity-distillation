@@ -177,7 +177,7 @@ def make_itq_matrix(
 # Exact 2-bit optimal Gaussian Lloyd-Max quantizer constants for N(0, 1) (Max, 1960):
 # Thresholds: {-inf, -0.98159883, 0.0, +0.98159883, +inf}
 # Reconstruction levels: {-1.51041761, -0.45278004, +0.45278004, +1.51041761}
-# Theoretical MSE distortion D_2 = 0.117480 (11.75% vs 36.34% for 1-bit sign).
+# Theoretical MSE distortion D_2 = 0.117482 (11.75% vs 36.34% for 1-bit sign).
 LLOYD_2BIT_THRESH: float = 0.98159883
 LLOYD_2BIT_LEVELS: tuple[float, float, float, float] = (
     -1.51041761,
@@ -654,6 +654,69 @@ def unpack_sparse_topk(pack: dict[str, Any], device: torch.device | str = "cpu")
         raise ValueError(f"Unknown sparse pack mode: {pack['mode']}")
 
 
+def pack_resid_sparse_topk(
+    matrix: torch.Tensor,
+    labels: torch.Tensor,
+    top_m: int = 6,
+    num_classes: int = 100,
+    fit_indices: torch.Tensor | None = None,
+) -> dict[str, Any]:
+    """Class-residual sparse top-m INT8 logit codec (fair non-strawman sparse baseline).
+
+    Subtracts INT8-quantized class-mean logits (fit strictly on ``fit_indices``), then
+    stores the top-m largest-magnitude residual entries per row in symmetric per-row INT8
+    (with zero fill for omitted residual entries).
+    """
+    x = matrix.detach().cpu().float()
+    y = labels.detach().cpu().long()
+    N, K = x.shape
+    src = fit_indices.detach().cpu().long() if fit_indices is not None else torch.arange(N, dtype=torch.long)
+    y_src = y[src]
+
+    cls_mean = torch.zeros(num_classes, K, dtype=torch.float32)
+    for c in range(num_classes):
+        m = y_src == c
+        if m.any():
+            cls_mean[c] = x[src[m]].mean(dim=0)
+    cls_pack = quantize_fingerprints(cls_mean, mode="int8")
+    cls_hat = dequantize_fingerprints(cls_pack)
+    res = x - cls_hat[y]
+
+    m_eff = min(int(top_m), K)
+    _, idx = torch.topk(res.abs(), k=m_eff, dim=1)
+    vals = torch.gather(res, 1, idx)
+    scale = vals.abs().amax(dim=1, keepdim=True).clamp(min=1e-6)
+    q = torch.round((vals / scale) * 127.0).clamp(-127, 127).to(torch.int8)
+    idx_dtype = torch.uint8 if K <= 256 else torch.int16
+    return {
+        "mode": "resid_sparse_int8",
+        "class_means": cls_pack,
+        "indices": idx.to(idx_dtype),
+        "values": q,
+        "scale": scale.squeeze(1).half(),
+        "shape": (N, K),
+    }
+
+
+def unpack_resid_sparse_topk(
+    pack: dict[str, Any],
+    labels: torch.Tensor,
+    device: torch.device | str = "cpu",
+) -> torch.Tensor:
+    """Reconstruct dense (N, K) logits from a class-residual sparse INT8 pack."""
+    if pack["mode"] != "resid_sparse_int8":
+        raise ValueError(f"Unknown resid_sparse pack mode: {pack['mode']}")
+    N, K = pack["shape"]
+    y = labels.to(device=device, dtype=torch.long)
+    cls_hat = dequantize_fingerprints(pack["class_means"], device=device)
+    out = cls_hat[y].clone()
+    idx = pack["indices"].to(device=device, dtype=torch.long)
+    scale = pack["scale"].to(device=device, dtype=torch.float32).unsqueeze(1)
+    vals = (pack["values"].to(device=device, dtype=torch.float32) / 127.0) * scale
+    out.scatter_add_(1, idx, vals)
+    return out
+
+
 def compute_pack_bytes(obj: Any) -> int:
     """Recursively compute exact payload bytes of a tensor or artifact dict."""
     if isinstance(obj, torch.Tensor):
@@ -1015,6 +1078,7 @@ def build_csd_artifacts(
     save_norm_uint8: bool = False,
     class_mean_control: bool = False,
     residual_mode: str = "none",
+    residual_pca_mode: str = "post_pca",
     residual_fallback: str = "none",
     save_classifier_readout: bool = False,
 ) -> dict[str, Any]:
@@ -1088,42 +1152,78 @@ def build_csd_artifacts(
         norm_l3_pack = quantize_norms_uint8(raw_norms_l3, fit_indices=fit_idx)
 
     # Projection matrices: seed-generated orthogonal JL (4B), PCA+RandOrth (0B), or PCA+ITQ (0B)
+    if residual_pca_mode not in ("post_pca", "pre_pca"):
+        raise ValueError(f"Unknown residual_pca_mode: {residual_pca_mode}")
     r2_eff = min(r if r_l2 is None else int(r_l2), f_l2.shape[1])
     energy_l3 = min(1.0, float(r) / float(f_l3.shape[1]))
     energy_l2 = min(1.0, float(r2_eff) / float(f_l2.shape[1]))
     c_l3_fit = c_l3[src_idx_fit]
     c_l2_fit = c_l2[src_idx_fit]
-    if use_pca_rand_orth or whiten_beta > 0.0:
-        R3, energy_l3 = make_pca_rand_orth_matrix(c_l3_fit, r, seed=seed, whiten_beta=whiten_beta)
-        R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r2_eff, seed=seed + 1, whiten_beta=whiten_beta)
-    elif use_itq:
-        R3 = make_itq_matrix(c_l3_fit, r, seed=seed)
-        R2 = make_itq_matrix(c_l2_fit, r2_eff, seed=seed + 1)
-    else:
-        R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
-        R2 = make_random_matrix(f_l2.shape[1], r2_eff, seed=seed + 1, orthogonal=orthogonal)
 
-    # Per-sample sketches (optionally class-conditional residual quantized to bypass Neural Collapse!)
-    phi_l3 = c_l3 @ R3  # (N, r)
-    phi_l2 = c_l2 @ R2  # (N, r2_eff)
+    pre_pca_basis: torch.Tensor | None = None
+    m_c_hat_full: torch.Tensor | None = None
     class_centroids_l3_pack: dict[str, Any] | None = None
     residual_gamma_val: torch.Tensor | None = None
     fallback_pack: dict[str, Any] | None = None
-    if residual_mode == "class_residual":
-        # Factor out class centroids in projected space (strictly fit on src_idx_fit),
-        # pack centroids in INT8 (0.12-0.25 B/img amortized), and spend the 2-bit
-        # Lloyd-Max budget exclusively on within-class dark-knowledge residuals.
-        m_c = torch.zeros(num_classes, phi_l3.shape[1], dtype=torch.float32)
+
+    if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
+        # Pre-PCA full-d class centroids + residual-subspace PCA+RandOrth:
+        # avoids wasting PCA rank on between-class centroids when r < min(d, K-1).
         m_c_full = torch.zeros(num_classes, c_l3.shape[1], dtype=torch.float32)
         for c in range(num_classes):
             mask_src = src_labels_fit == c
             if mask_src.any():
-                rows_c = src_idx_fit[mask_src]
-                m_c[c] = phi_l3[rows_c].mean(dim=0)
-                m_c_full[c] = c_l3[rows_c].mean(dim=0)
-        class_centroids_l3_pack = quantize_fingerprints(m_c, mode="int8")
-        m_c_hat = dequantize_fingerprints(class_centroids_l3_pack)
-        e_l3 = phi_l3 - m_c_hat[labels]
+                m_c_full[c] = c_l3[src_idx_fit[mask_src]].mean(dim=0)
+        class_centroids_l3_pack = quantize_fingerprints(m_c_full, mode="int8")
+        m_c_hat_full = dequantize_fingerprints(class_centroids_l3_pack)
+        u_full = c_l3 - m_c_hat_full[labels]
+        u_fit = u_full[src_idx_fit]
+        if use_pca_rand_orth or whiten_beta > 0.0:
+            R3, energy_l3 = make_pca_rand_orth_matrix(u_fit, r, seed=seed, whiten_beta=whiten_beta)
+            R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r2_eff, seed=seed + 1, whiten_beta=whiten_beta)
+        elif use_itq:
+            R3 = make_itq_matrix(u_fit, r, seed=seed)
+            R2 = make_itq_matrix(c_l2_fit, r2_eff, seed=seed + 1)
+        else:
+            R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
+            R2 = make_random_matrix(f_l2.shape[1], r2_eff, seed=seed + 1, orthogonal=orthogonal)
+        pre_pca_basis = R3.half().contiguous()
+        phi_l3 = c_l3 @ R3
+        phi_l2 = c_l2 @ R2
+        e_l3 = u_full @ R3
+    else:
+        if use_pca_rand_orth or whiten_beta > 0.0:
+            R3, energy_l3 = make_pca_rand_orth_matrix(c_l3_fit, r, seed=seed, whiten_beta=whiten_beta)
+            R2, energy_l2 = make_pca_rand_orth_matrix(c_l2_fit, r2_eff, seed=seed + 1, whiten_beta=whiten_beta)
+        elif use_itq:
+            R3 = make_itq_matrix(c_l3_fit, r, seed=seed)
+            R2 = make_itq_matrix(c_l2_fit, r2_eff, seed=seed + 1)
+        else:
+            R3 = make_random_matrix(f_l3.shape[1], r, seed=seed, orthogonal=orthogonal)
+            R2 = make_random_matrix(f_l2.shape[1], r2_eff, seed=seed + 1, orthogonal=orthogonal)
+        phi_l3 = c_l3 @ R3  # (N, r)
+        phi_l2 = c_l2 @ R2  # (N, r2_eff)
+
+    R3_pinv_T = R3 if (whiten_beta == 0.0 and R3.shape[1] <= f_l3.shape[1]) else torch.linalg.pinv(R3).T
+
+    if residual_mode == "class_residual":
+        is_pre_pca = (residual_pca_mode == "pre_pca")
+        if not is_pre_pca:
+            # Post-PCA: factor out class centroids in projected space (strictly fit on src_idx_fit)
+            m_c = torch.zeros(num_classes, phi_l3.shape[1], dtype=torch.float32)
+            m_c_full = torch.zeros(num_classes, c_l3.shape[1], dtype=torch.float32)
+            for c in range(num_classes):
+                mask_src = src_labels_fit == c
+                if mask_src.any():
+                    rows_c = src_idx_fit[mask_src]
+                    m_c[c] = phi_l3[rows_c].mean(dim=0)
+                    m_c_full[c] = c_l3[rows_c].mean(dim=0)
+            class_centroids_l3_pack = quantize_fingerprints(m_c, mode="int8")
+            m_c_hat = dequantize_fingerprints(class_centroids_l3_pack)
+            e_l3 = phi_l3 - m_c_hat[labels]
+        else:
+            assert m_c_hat_full is not None
+            m_c_hat = m_c_hat_full @ R3  # projected centroids only used for post-PCA helpers if needed
 
         if residual_fallback in ("argmax", "norm", "min_mse", "min_kl"):
             if quant not in ("2bit_lloyd", "4bit_lloyd"):
@@ -1131,26 +1231,39 @@ def build_csd_artifacts(
                     f"residual_fallback='{residual_fallback}' requires shared-scale Lloyd-Max quant "
                     f"('2bit_lloyd' or '4bit_lloyd'), got '{quant}'."
                 )
-            # One-bit per-row fallback (0.125 B/row + 4 B global fallback scale):
-            # rows routed to global coding bypass mis-conditioned class residuals.
-            # Always merge directly from fixed-scale candidate packs so scale re-estimation
-            # can NEVER alter thresholds or violate pointwise dominance!
             if residual_fallback in ("min_mse", "min_kl"):
                 pk_g_cand = quantize_fingerprints(phi_l3, mode=quant, fit_indices=fit_idx)
                 pk_r_cand = quantize_fingerprints(e_l3, mode=quant, fit_indices=fit_idx)
-                h_g_cand = dequantize_fingerprints(pk_g_cand)
-                h_r_cand = m_c_hat[labels] + dequantize_fingerprints(pk_r_cand)
+                v_g_cand = dequantize_fingerprints(pk_g_cand)
+                v_r_cand = dequantize_fingerprints(pk_r_cand)
+                if is_pre_pca:
+                    assert m_c_hat_full is not None
+                    h_g_full = v_g_cand @ R3_pinv_T.T
+                    h_r_full = m_c_hat_full[labels] + v_r_cand @ R3_pinv_T.T
+                else:
+                    h_g_cand = v_g_cand
+                    h_r_cand = m_c_hat[labels] + v_r_cand
                 if residual_fallback == "min_mse":
-                    err_g = (phi_l3 - h_g_cand).pow(2).sum(dim=1)
-                    err_r = (phi_l3 - h_r_cand).pow(2).sum(dim=1)
+                    if is_pre_pca:
+                        err_g = (c_l3 - h_g_full).pow(2).sum(dim=1)
+                        err_r = (c_l3 - h_r_full).pow(2).sum(dim=1)
+                    else:
+                        err_g = (phi_l3 - h_g_cand).pow(2).sum(dim=1)
+                        err_r = (phi_l3 - h_r_cand).pow(2).sum(dim=1)
                     fb_mask = err_g < err_r
                 else:
-                    R3_pinv_fb = R3 if whiten_beta == 0.0 else torch.linalg.pinv(R3).T
-                    W_fb_pack = quantize_fingerprints((rms_l3_val * (W_T @ R3_pinv_fb)).float(), mode="int8")
+                    W_fb_pack = quantize_fingerprints((rms_l3_val * (W_T @ R3_pinv_T)).float(), mode="int8")
                     W_fb = dequantize_fingerprints(W_fb_pack)
                     ml_fb = logits[src_idx_fit].mean(dim=0).half().float().unsqueeze(0)
-                    zg_cand = logit_standardize(h_g_cand @ W_fb.T + ml_fb)
-                    zr_cand = logit_standardize(h_r_cand @ W_fb.T + ml_fb)
+                    if is_pre_pca:
+                        assert m_c_hat_full is not None
+                        cl_fb_pack = quantize_fingerprints((rms_l3_val * (m_c_hat_full @ W_T.T)).float(), mode="int8")
+                        cl_fb = dequantize_fingerprints(cl_fb_pack)
+                        zg_cand = logit_standardize(v_g_cand @ W_fb.T + ml_fb)
+                        zr_cand = logit_standardize(cl_fb[labels] + v_r_cand @ W_fb.T + ml_fb)
+                    else:
+                        zg_cand = logit_standardize(h_g_cand @ W_fb.T + ml_fb)
+                        zr_cand = logit_standardize(h_r_cand @ W_fb.T + ml_fb)
                     zt_true = logit_standardize(logits)
                     pt_fb = F.softmax(zt_true / 2.0, dim=1)
                     kl_g = (pt_fb * (pt_fb.clamp(min=1e-12).log() - F.log_softmax(zg_cand / 2.0, dim=1))).sum(dim=1)
@@ -1160,7 +1273,11 @@ def build_csd_artifacts(
                 if residual_fallback == "argmax":
                     fb_mask = labels != logits.argmax(dim=1)
                 else:
-                    fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
+                    if is_pre_pca:
+                        assert m_c_hat_full is not None
+                        fb_mask = (c_l3 - m_c_hat_full[labels]).pow(2).sum(dim=1) > c_l3.pow(2).sum(dim=1)
+                    else:
+                        fb_mask = e_l3.pow(2).sum(dim=1) > phi_l3.pow(2).sum(dim=1)
                 fit_res_idx = src_idx_fit[~fb_mask[src_idx_fit]]
                 fit_fb_idx = src_idx_fit[fb_mask[src_idx_fit]]
                 if len(fit_res_idx) == 0:
@@ -1180,7 +1297,6 @@ def build_csd_artifacts(
                 "sigma_g": sigma_g,
                 "shape": (int(fb_mask.numel()),),
             }
-            # Compute residual_gamma strictly on residual-routed training rows
             gamma_idx = src_idx_fit[~fb_mask[src_idx_fit]]
             if len(gamma_idx) == 0:
                 gamma_idx = src_idx_fit
@@ -1190,8 +1306,6 @@ def build_csd_artifacts(
         else:
             raise ValueError(f"Unknown residual_fallback: {residual_fallback}")
 
-        # Closed-form variance calibration scalar (4 bytes total, fit strictly on gamma_idx)
-        # correcting Lloyd-Max residual shrinkage so decoded features match true within-class energy.
         e_true_fit = c_l3[gamma_idx] - m_c_full[labels[gamma_idx]]
         e_hat_fit = dequantize_fingerprints(sample_jl_l3)[gamma_idx]
         true_energy = e_true_fit.pow(2).sum()
@@ -1207,13 +1321,16 @@ def build_csd_artifacts(
     # reconstruction directly from compressed features (0.12-0.25 B/img amortized).
     readout_pack: dict[str, Any] | None = None
     if save_classifier_readout:
-        R3_pinv_T = R3 if whiten_beta == 0.0 else torch.linalg.pinv(R3).T
         W_T_proj = (rms_l3_val * (W_T @ R3_pinv_T)).float()  # (K, r)
         mean_logits_fit = logits[src_idx_fit].mean(dim=0).half()  # (K,)
         readout_pack = {
             "W_proj": quantize_fingerprints(W_T_proj, mode="int8"),
             "mean_logits": mean_logits_fit,
         }
+        if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
+            assert m_c_hat_full is not None
+            cls_logits_res = (rms_l3_val * (m_c_hat_full @ W_T.T)).float()  # (K, K)
+            readout_pack["class_logits_res"] = quantize_fingerprints(cls_logits_res, mode="int8")
 
     # Teacher class prototypes A_T: (K, C_T), unit-norm (strictly fit on src_idx_fit)
     src_idx_cls = src_idx_fit
@@ -1274,6 +1391,9 @@ def build_csd_artifacts(
         sample_jl_artifacts["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         sample_jl_artifacts["class_centroids_l3"] = class_centroids_l3_pack
+    if pre_pca_basis is not None:
+        sample_jl_artifacts["residual_pca_mode"] = "pre_pca"
+        sample_jl_artifacts["pre_pca_basis"] = pre_pca_basis
     if fallback_pack is not None:
         sample_jl_artifacts["residual_fallback"] = fallback_pack
     if residual_gamma_val is not None:
@@ -1294,6 +1414,8 @@ def build_csd_artifacts(
         l3_pack_for_bytes["norm_l3"] = norm_l3_pack
     if class_centroids_l3_pack is not None:
         l3_pack_for_bytes["class_centroids_l3"] = class_centroids_l3_pack
+    if pre_pca_basis is not None:
+        l3_pack_for_bytes["pre_pca_basis"] = pre_pca_basis
     if fallback_pack is not None:
         l3_pack_for_bytes["residual_fallback"] = fallback_pack
     if residual_gamma_val is not None:
@@ -1301,10 +1423,20 @@ def build_csd_artifacts(
     if readout_pack is not None:
         l3_pack_for_bytes["classifier_readout"] = readout_pack
 
+    # For Pre-PCA readout-only consumers, full-d centroids & basis are not required on disk
+    if pre_pca_basis is not None and readout_pack is not None:
+        l3_ro_bytes_pack: dict[str, Any] = {"seed": seed, "l3": sample_jl_l3, "classifier_readout": readout_pack}
+        if fallback_pack is not None:
+            l3_ro_bytes_pack["residual_fallback"] = fallback_pack
+        csd_rel_l3_ro_bytes = compute_pack_bytes(l3_ro_bytes_pack)
+    else:
+        csd_rel_l3_ro_bytes = compute_pack_bytes(l3_pack_for_bytes)
+
     return {
         "r": r,
         "r_l2": r2_eff,
         "residual_mode": residual_mode,
+        "residual_pca_mode": residual_pca_mode,
         "energy_l3": energy_l3,
         "energy_l2": energy_l2,
         "quant": quant,
@@ -1326,6 +1458,7 @@ def build_csd_artifacts(
             }),
             "csd_proto_full": compute_pack_bytes(class_artifacts),
             "csd_rel_l3": compute_pack_bytes(l3_pack_for_bytes),
+            "csd_rel_l3_readout_only": csd_rel_l3_ro_bytes,
             "csd_rel_l3_centroids_only": compute_pack_bytes(class_centroids_l3_pack) if class_centroids_l3_pack is not None else 0,
             "csd_rel_multi": compute_pack_bytes(sample_jl_artifacts),
             "csd_anchor_sparse": compute_pack_bytes(sample_anchor_artifacts),
@@ -1347,15 +1480,34 @@ def reconstruct_l3_sketches(
     shuffle_seed: int = 0,
     train_indices: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Decode L3 sketches (supporting class-conditional residual decoding + optional logit readout).
+    """Decode L3 sketches (Post-PCA and Pre-PCA class-residual + 1-bit fallback + readout).
 
     Returns ``(fp_l3_table, readout_logits_table)``.
-    For class-residual artifacts, ``fp_l3_table`` uses ``residual_boost`` (a float gamma or
-    ``"auto"`` to apply the closed-form training-fitted variance-calibration scalar gamma*)
-    for feature supervision, while ``readout_logits_table`` (if present) reconstructs logits
-    from the unboosted (gamma=1.0) decoded feature sketches so logit scales remain faithful.
+    For Pre-PCA artifacts (``residual_pca_mode == "pre_pca"``), ``fp_l3_table`` is decoded
+    in full teacher dimension ``d`` via ``M_hat[y] + gamma * (v_hat @ R_u.T)`` while
+    ``readout_logits_table`` combines full-d class logits ``C_hat[y]`` and projected
+    residuals ``v_hat @ W_res.T``.
     """
     raw_l3 = dequantize_fingerprints(sample_jl_artifacts["l3"], device=device)
+    is_pre_pca = sample_jl_artifacts.get("residual_pca_mode") == "pre_pca"
+
+    fb_mask: torch.Tensor | None = None
+    raw_global: torch.Tensor | None = None
+    if "residual_fallback" in sample_jl_artifacts:
+        fb = sample_jl_artifacts["residual_fallback"]
+        n_rows = int(fb["shape"][0])
+        fb_mask = torch.from_numpy(
+            np.unpackbits(fb["bits"].numpy())[:n_rows].astype(bool)
+        ).to(device=device)
+        sigma_g = fb["sigma_g"].to(device=device, dtype=torch.float32)
+        if "sigma" in sample_jl_artifacts["l3"]:
+            l3_g_pack = dict(sample_jl_artifacts["l3"])
+            l3_g_pack["sigma"] = sigma_g
+            raw_global = dequantize_fingerprints(l3_g_pack, device=device)
+        else:
+            raw_global = raw_l3
+
+    readout_logits: torch.Tensor | None = None
     if "class_centroids_l3" in sample_jl_artifacts:
         assert labels is not None, "labels required to decode class-residual sketches"
         y_dev = labels.to(device=device, dtype=torch.long)
@@ -1364,11 +1516,9 @@ def reconstruct_l3_sketches(
             gamma = float(sample_jl_artifacts["residual_gamma"].item()) if "residual_gamma" in sample_jl_artifacts else 1.0
         else:
             gamma = float(residual_boost)
-        if residual_control == "centroid_only":
-            fp_base = m_hat[y_dev]
-            fp_feat = fp_base
-        elif residual_control in ("shuffle_residual", "shuffle_feat_only", "shuffle_pred_only"):
-            e_shuf = raw_l3.clone()
+
+        def _within_class_shuffle(t: torch.Tensor) -> torch.Tensor:
+            out_s = t.clone()
             y_cpu = labels.detach().cpu().long()
             idx_pool = train_indices.detach().cpu().long() if train_indices is not None else torch.arange(len(y_cpu))
             gen = torch.Generator(device="cpu").manual_seed(shuffle_seed + 777)
@@ -1376,35 +1526,89 @@ def reconstruct_l3_sketches(
                 c_rows = idx_pool[y_cpu[idx_pool] == c]
                 if len(c_rows) > 1:
                     perm = c_rows[torch.randperm(len(c_rows), generator=gen)]
-                    e_shuf[c_rows.to(device)] = raw_l3[perm.to(device)]
+                    out_s[c_rows.to(device)] = t[perm.to(device)]
+            return out_s
+
+        if is_pre_pca:
+            R_u = sample_jl_artifacts["pre_pca_basis"].to(device=device, dtype=torch.float32)  # (d, r)
+            res_full = raw_l3 @ R_u.T  # (N, d)
+            g_full = (raw_global @ R_u.T) if raw_global is not None else None
+
+            if residual_control == "centroid_only":
+                fp_feat = m_hat[y_dev]
+                v_pred = torch.zeros_like(raw_l3)
+                pred_use_fb = False
+            elif residual_control == "centroid_feat_only":
+                fp_feat = m_hat[y_dev]
+                v_pred = raw_l3
+                pred_use_fb = True
+            elif residual_control in ("shuffle_residual", "shuffle_feat_only", "shuffle_pred_only"):
+                e_shuf = _within_class_shuffle(raw_l3)
+                res_full_shuf = e_shuf @ R_u.T
+                if residual_control == "shuffle_residual":
+                    fp_feat = m_hat[y_dev] + gamma * res_full_shuf
+                    v_pred = e_shuf
+                    pred_use_fb = False
+                elif residual_control == "shuffle_feat_only":
+                    fp_feat = m_hat[y_dev] + gamma * res_full_shuf
+                    v_pred = raw_l3
+                    pred_use_fb = True
+                else:
+                    fp_feat = m_hat[y_dev] + gamma * res_full
+                    if fb_mask is not None and g_full is not None:
+                        fp_feat = torch.where(fb_mask.unsqueeze(1), g_full, fp_feat)
+                    v_pred = e_shuf
+                    pred_use_fb = False
+            elif residual_control == "none":
+                fp_feat = m_hat[y_dev] + gamma * res_full
+                if fb_mask is not None and g_full is not None:
+                    fp_feat = torch.where(fb_mask.unsqueeze(1), g_full, fp_feat)
+                v_pred = raw_l3
+                pred_use_fb = True
+            else:
+                raise ValueError(f"Unknown residual_control: {residual_control}")
+
+            if "classifier_readout" in sample_jl_artifacts:
+                rp = sample_jl_artifacts["classifier_readout"]
+                w_proj = dequantize_fingerprints(rp["W_proj"], device=device)  # (K, r)
+                mean_logits = rp["mean_logits"].to(device=device, dtype=torch.float32).unsqueeze(0)
+                c_logits = dequantize_fingerprints(rp["class_logits_res"], device=device)  # (K, K)
+                readout_logits = mean_logits + c_logits[y_dev] + v_pred @ w_proj.T
+                if pred_use_fb and fb_mask is not None and raw_global is not None:
+                    g_logits = mean_logits + raw_global @ w_proj.T
+                    readout_logits = torch.where(fb_mask.unsqueeze(1), g_logits, readout_logits)
+            return fp_feat, readout_logits
+
+        # Post-PCA decoding (with exact fallback isolation across all controls)
+        if residual_control == "centroid_only":
+            fp_base = m_hat[y_dev]
+            fp_feat = fp_base
+        elif residual_control == "centroid_feat_only":
+            fp_base = m_hat[y_dev] + raw_l3
+            if fb_mask is not None and raw_global is not None:
+                fp_base = torch.where(fb_mask.unsqueeze(1), raw_global, fp_base)
+            fp_feat = m_hat[y_dev]
+        elif residual_control in ("shuffle_residual", "shuffle_feat_only", "shuffle_pred_only"):
+            e_shuf = _within_class_shuffle(raw_l3)
             if residual_control == "shuffle_residual":
                 fp_base = m_hat[y_dev] + e_shuf
                 fp_feat = m_hat[y_dev] + gamma * e_shuf
             elif residual_control == "shuffle_feat_only":
-                # Preserve exact predictive readout logits; shuffle ONLY feature targets within class
+                # Preserve exact predictive readout logits (including fallback rows!); shuffle ONLY features
                 fp_base = m_hat[y_dev] + raw_l3
+                if fb_mask is not None and raw_global is not None:
+                    fp_base = torch.where(fb_mask.unsqueeze(1), raw_global, fp_base)
                 fp_feat = m_hat[y_dev] + gamma * e_shuf
             else:
-                # Preserve exact feature targets; shuffle ONLY predictive readout residuals within class
+                # Preserve exact feature targets (including fallback rows!); shuffle ONLY predictive residuals
                 fp_base = m_hat[y_dev] + e_shuf
                 fp_feat = m_hat[y_dev] + gamma * raw_l3
+                if fb_mask is not None and raw_global is not None:
+                    fp_feat = torch.where(fb_mask.unsqueeze(1), raw_global, fp_feat)
         elif residual_control == "none":
             fp_base = m_hat[y_dev] + raw_l3
             fp_feat = m_hat[y_dev] + gamma * raw_l3
-            if "residual_fallback" in sample_jl_artifacts:
-                fb = sample_jl_artifacts["residual_fallback"]
-                n_rows = int(fb["shape"][0])
-                fb_mask = torch.from_numpy(
-                    np.unpackbits(fb["bits"].numpy())[:n_rows].astype(bool)
-                ).to(device=device)
-                sigma_g = fb["sigma_g"].to(device=device, dtype=torch.float32)
-                if "sigma" in sample_jl_artifacts["l3"]:
-                    # Direct global decode with sigma_g avoids any float round-trip drift
-                    l3_g_pack = dict(sample_jl_artifacts["l3"])
-                    l3_g_pack["sigma"] = sigma_g
-                    raw_global = dequantize_fingerprints(l3_g_pack, device=device)
-                else:
-                    raw_global = raw_l3
+            if fb_mask is not None and raw_global is not None:
                 fp_base = torch.where(fb_mask.unsqueeze(1), raw_global, fp_base)
                 fp_feat = torch.where(fb_mask.unsqueeze(1), raw_global, fp_feat)
         else:
@@ -1413,7 +1617,6 @@ def reconstruct_l3_sketches(
         fp_base = raw_l3
         fp_feat = raw_l3
 
-    readout_logits: torch.Tensor | None = None
     if "classifier_readout" in sample_jl_artifacts:
         rp = sample_jl_artifacts["classifier_readout"]
         w_proj = dequantize_fingerprints(rp["W_proj"], device=device)  # (K, r)
@@ -1758,6 +1961,8 @@ def csd_jl_relational_loss(
             G_T = t_q @ t_k.T
 
     # Mask only the B self-pairs (i, i)
+    if B <= 1 or M <= 1:
+        return torch.tensor(0.0, device=G_S.device, dtype=G_S.dtype)
     self_mask = torch.zeros(B, M, device=G_S.device, dtype=torch.bool)
     self_mask[:, :B] = torch.eye(B, device=G_S.device, dtype=torch.bool)
     total = torch.tensor(0.0, device=G_S.device)

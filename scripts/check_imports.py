@@ -53,6 +53,8 @@ MODULES = [
     "scripts.screen_srd_vkd_2bit",
     "scripts.verify_icml_theory",
     "scripts.verify_icml_cpu_mechanisms",
+    "scripts.verify_icml_breakthrough_theory",
+    "scripts.run_breakthrough_probes",
     "scripts.run_icml_confirmatory",
     "scripts.generate_method_diagram",
     "scripts.generate_figures",

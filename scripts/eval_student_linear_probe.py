@@ -236,7 +236,10 @@ def probe_student_vs_teacher(
         res_gram_cross = _corr(Gr_s[diff_cls], Gr_t[diff_cls])
 
         # Compute exact class-balanced within-class residual Gram over ALL eval rows per class
+        # + within-class teacher-row permutation null proving alignment exceeds class-conditioned chance
         within_corrs = []
+        within_null_corrs = []
+        gen_null = torch.Generator(device="cpu").manual_seed(12345)
         for c in range(num_classes):
             mc = (y_te == c)
             if int(mc.sum().item()) >= 3:
@@ -244,16 +247,23 @@ def probe_student_vs_teacher(
                 et_c = e_t_te[mc]
                 nc = len(es_c)
                 om = ~torch.eye(nc, dtype=torch.bool)
-                r_c = _corr((es_c @ es_c.T)[om], (et_c @ et_c.T)[om])
+                gs_c = (es_c @ es_c.T)[om]
+                r_c = _corr(gs_c, (et_c @ et_c.T)[om])
                 if np.isfinite(r_c):
                     within_corrs.append(r_c)
+                et_perm = et_c[torch.randperm(nc, generator=gen_null)]
+                r_null = _corr(gs_c, (et_perm @ et_perm.T)[om])
+                if np.isfinite(r_null):
+                    within_null_corrs.append(r_null)
         res_gram_within = float(np.mean(within_corrs)) if within_corrs else float("nan")
+        res_gram_within_null = float(np.mean(within_null_corrs)) if within_null_corrs else float("nan")
 
         r_sv_s, r_cov_s = _effective_ranks(s_te - s_cls[y_te])
         r_sv_t, r_cov_t = _effective_ranks(t_te - t_cls[y_te])
         out["resid_procrustes_cos"] = round(res_proc, 4)
         out["resid_gram_pearson"] = round(res_gram_all, 4)
         out["resid_gram_within_class"] = round(res_gram_within, 4)
+        out["resid_gram_within_null"] = round(res_gram_within_null, 4)
         out["resid_gram_cross_class"] = round(res_gram_cross, 4)
         out["resid_student_sv_eff_rank"] = round(r_sv_s, 2)
         out["resid_student_cov_eff_rank"] = round(r_cov_s, 2)
@@ -371,9 +381,14 @@ def run_probe_suite(
         tr_pool_x, tr_pool_y = tr_imgs_all, tr_y_all
         ev_imgs, ev_y = _load_raw_cifar100("./data", train=False)
 
-    # Deterministic 10k stratified/random subset of train for fast probe fitting
-    gen = torch.Generator().manual_seed(42)
-    perm = torch.randperm(len(tr_pool_x), generator=gen)[:10000]
+    # Exact class-stratified 10k training subset (100/class) for unbiased centroid & probe fitting
+    rng_s = np.random.RandomState(42)
+    y_pool_np = tr_pool_y.numpy()
+    strat_idx = np.concatenate([
+        rng_s.choice(np.where(y_pool_np == c)[0], size=min(100, int((y_pool_np == c).sum())), replace=False)
+        for c in range(100)
+    ])
+    perm = torch.from_numpy(strat_idx).long()
     tr_sub_x, tr_sub_y = tr_pool_x[perm], tr_pool_y[perm]
 
     t_tr, _ = _extract_clean_features_and_logits(teacher_arch, teacher_ckpt, tr_sub_x, cfg)
@@ -393,6 +408,17 @@ def run_probe_suite(
         "stl10_transfer_error": stl_err,
         "probes": {},
     }
+    if os.path.exists(out_path):
+        try:
+            old = json.load(open(out_path))
+            if (
+                old.get("teacher_ckpt") == teacher_ckpt
+                and old.get("student_arch") == student_arch
+                and old.get("split") == split
+            ):
+                results["probes"].update(old.get("probes", {}))
+        except Exception:
+            pass
     for name, ckpt in student_ckpts.items():
         if not os.path.exists(ckpt):
             print(f"[SKIP Probe] Missing checkpoint for {name}: {ckpt}", flush=True)

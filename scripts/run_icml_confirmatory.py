@@ -80,7 +80,7 @@ from scripts.run_stl10_bench import STL_MEAN, STL_STD, _eval_stl, _load_stl10_te
 from scripts.verify_icml_theory import eval_cache_distortion
 
 
-CODEC_VERSION = "v2_exact_fb"
+CODEC_VERSION = "v3_icml_zkd"
 
 
 def _file_sha1_prefix(path: str, n: int = 10) -> str:
@@ -658,64 +658,71 @@ def run_stl10_confirm_stage(cfg: Config, epochs: int = 150, seeds: list[int] = [
 
 
 def _get_cifar_confirm_registry(teacher_arch: str, student_arch: str) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]], str]:
+    """Unified, trimmed Z-KD (T=2, w=9) confirmatory registry across ALL vision architectures.
+
+    Standardizes ONE predictive loss (Z-KD, T=2, w=9) across R56->R20, R32x4->R8x4, and
+    R32x4->MobileNetV2, passes explicit ``lam_rel=0.0`` on pure M (fixing silent M+Rel
+    leakage), promotes M+Rel, Resid-Sparse, and U_from_M as mandatory competitive baselines,
+    and trims low-ROI duplicate arms (~34% compute savings).
+    """
     base = dict(method="csd_rel", orthogonal=True, center=True, use_multi_layer=False, use_pca_rand_orth=True, tau_rel=0.15)
     orth = dict(bussgang_orth_weight=0.0, bussgang_orth_param="matrix_exp", proj_weight_decay=0.0)
+    pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
+    pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
+    live_kw = dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0)
+    off_kw = dict(offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)
+    oracle_kw = dict(method="offline_zkd_oracle", quant="fp16", kd_temp=2.0, kd_alpha=9.0)
 
     if student_arch == "mobilenetv2":
         sched_kw = dict(epochs=100, batch_size_override=128, lr_override=0.1, lr_schedule="cosine", warmup_epochs=10)
         r_res, r_glob = 124, 128
         res_g10 = {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
-        dkd_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
         arms: list[tuple[str, dict[str, Any]]] = [
             ("ce", dict(method="baseline")),
-            ("live_matched_kd", dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
-            ("fp16_logits_oracle", dict(method="offline_dkd_oracle", quant="fp16", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
-            ("glob_2bit_dual", {**base, **orth, "r": r_glob, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}),
-            ("res_readout_dkd8", {**res_g10, **dkd_ro}),
-            ("mixed_logit_dkd8", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)),
-            ("res_unified_dkd8", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}),
+            ("fp16_logits_oracle", oracle_kw),
+            ("mixed_bit_logits", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=0.0, **off_kw)),
+            ("mixed_rel", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=2.5, tau_rel=0.15, **off_kw)),
+            ("glob_unified", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", **pred_uni}),
+            ("res_readout", {**res_g10, **pred_ro}),
+            ("res_unified", {**res_g10, **pred_uni}),
+            ("glob_2bit_dual", {**base, **orth, "r": r_glob, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "lam_rel": 2.5, "bussgang_mode": "orth_cos", "lam_bussgang": 5.0}),
+            ("live_matched_kd", live_kw),
         ]
         return sched_kw, arms, "artifacts/summary_icml_mobilenet_confirm.json"
 
     sched_kw = dict(epochs=240, batch_size_override=64, lr_override=0.05, lr_schedule="crd_multistep", warmup_epochs=20)
     is_r56 = (teacher_arch == "resnet56")
-    r_res, r_glob, r_1bit = (60, 64, 128) if is_r56 else (124, 128, 256)
+    r_res, r_glob = (60, 64) if is_r56 else (124, 128)
     top_m_sp = 6 if is_r56 else 14
     res_g10 = {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
-    glob_dual = {**base, **orth, "feat_norm_mode": "center_l2", "lam_rel": 5.0, "bussgang_mode": "orth_cos", "lam_bussgang": 10.0}
-
-    if is_r56:
-        pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
-        pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 9.0, "sem_loss_mode": "zkd", "sem_nckd_temp": 2.0}
-        live_kw = dict(method="zkd_online", kd_temp=2.0, kd_alpha=9.0)
-        off_kw = dict(offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)
-        oracle_kw = dict(method="offline_zkd_oracle", quant="fp16", kd_temp=2.0, kd_alpha=9.0)
-    else:
-        pred_ro = {"lam_rel": 0.0, "lam_bussgang": 0.0, "bussgang_mode": "none", "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
-        pred_uni = {"lam_rel": 2.5, "lam_bussgang": 5.0, "lam_sem_nckd": 1.0, "sem_loss_mode": "dkd", "sem_dkd_alpha": 1.0, "sem_dkd_beta": 8.0, "sem_nckd_temp": 4.0}
-        live_kw = dict(method="dkd_online", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
-        off_kw = dict(offline_logit_loss="dkd", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
-        oracle_kw = dict(method="offline_dkd_oracle", quant="fp16", kd_temp=4.0, dkd_alpha=1.0, dkd_beta=8.0)
+    glob_dual_w = {"lam_rel": 5.0, "lam_bussgang": 10.0} if is_r56 else {"lam_rel": 2.5, "lam_bussgang": 5.0}
 
     arms = [
         ("ce", dict(method="baseline")),
         ("live_matched_kd", live_kw),
         ("fp16_logits_oracle", oracle_kw),
-        ("glob_fp16_dual", {**glob_dual, "r": r_glob, "quant": "fp16"}),
-        ("glob_1bit_dual", {**glob_dual, "r": r_1bit, "quant": "1bit"}),
-        ("glob_2bit_dual", {**glob_dual, "r": r_glob, "quant": "2bit_lloyd"}),
-        ("glob_2bit_dual_matched", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", "lam_rel": 2.5, "lam_bussgang": 5.0}),
-        ("res_feat_only", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0}),
-        ("class_mean_fp16", dict(method="offline_class_kd", **off_kw)),
-        ("ctrl_centroid", {**res_g10, **pred_ro, "residual_control": "centroid_only"}),
-        ("ctrl_shuf", {**res_g10, **pred_ro, "residual_control": "shuffle_residual"}),
+        ("mixed_bit_logits", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=0.0, **off_kw)),
+        ("mixed_rel", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", lam_rel=2.5, tau_rel=0.15, **off_kw)),
+        ("resid_sparse", dict(method="offline_resid_sparse_kd", top_m=top_m_sp, **off_kw)),
         ("glob_readout", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
-        ("glob_unified", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", **pred_uni}),
         ("res_readout", {**res_g10, **pred_ro}),
+        ("glob_unified", {**base, **orth, "r": r_res, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "none", "bussgang_mode": "orth_cos", **pred_uni}),
         ("res_unified", {**res_g10, **pred_uni}),
-        ("sparse_logits", dict(method="offline_sparse_kd", top_m=top_m_sp, **off_kw)),
-        ("mixed_bit_logits", dict(method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual", **off_kw)),
+        ("res_feat_only", {**res_g10, "lam_rel": 2.5, "lam_bussgang": 5.0}),
+        ("glob_2bit_dual", {**base, **orth, "r": r_glob, "quant": "2bit_lloyd", "feat_norm_mode": "center_l2", "bussgang_mode": "orth_cos", **glob_dual_w}),
+        ("pre_pca_r16_ro", {**res_g10, "r": 16, "residual_pca_mode": "pre_pca", **pred_ro}),
+        ("glob_r16_ro", {**base, **orth, "r": 16, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **pred_ro}),
     ]
+    if is_r56:
+        arms.append((
+            "u_from_m",
+            dict(
+                method="offline_mixed_logit", r=r_res, quant="2bit_lloyd", residual_mode="class_residual",
+                lam_rel=2.5, tau_rel=0.15, lam_bussgang=5.0, bussgang_mode="orth_cos",
+                bussgang_orth_param="matrix_exp", bussgang_orth_weight=0.0, proj_weight_decay=0.0,
+                student_bg_norm="center_raw", mixed_rebuild_features=True, **off_kw,
+            ),
+        ))
     return sched_kw, arms, f"artifacts/summary_icml_{teacher_arch}_{student_arch}_confirm.json"
 
 
@@ -732,6 +739,10 @@ def run_cifar_confirm_stage(
     sched_kw, arms, out_path = _get_cifar_confirm_registry(teacher_arch, student_arch)
 
     if only:
+        valid_tags = {t for t, _ in arms}
+        unknown = [t for t in only if t not in valid_tags]
+        if unknown:
+            raise ValueError(f"Unknown --only arm(s): {unknown}. Valid: {sorted(valid_tags)}")
         allowed = set(only)
         arms = [(t, kw) for t, kw in arms if t in allowed]
 
@@ -770,12 +781,22 @@ def run_cifar_confirm_stage(
             runs.append(h)
 
         finals = [float(r["last_test_acc"]) for r in runs]
+        seed_map: dict[str, float] = {}
+        old_entry = summary["methods"].get(tag, {})
+        if old_entry.get("cfg_hash") == chash and isinstance(old_entry.get("per_seed_map"), dict):
+            seed_map.update({str(k): float(v) for k, v in old_entry["per_seed_map"].items()})
+        for s_val, acc_val in zip(seeds, finals):
+            seed_map[str(s_val)] = round(acc_val, 2)
+        sorted_seeds = sorted(seed_map.keys(), key=lambda x: int(x))
+        all_finals = [seed_map[k] for k in sorted_seeds]
         summary["methods"][tag] = {
             "cfg_hash": chash,
-            "n_seeds": len(runs),
-            "final_mean": round(float(np.mean(finals)), 2),
-            "final_std": round(float(np.std(finals, ddof=1)), 2) if len(finals) > 1 else 0.0,
-            "per_seed_final": [round(x, 2) for x in finals],
+            "seeds": [int(k) for k in sorted_seeds],
+            "n_seeds": len(all_finals),
+            "final_mean": round(float(np.mean(all_finals)), 2),
+            "final_std": round(float(np.std(all_finals, ddof=1)), 2) if len(all_finals) > 1 else 0.0,
+            "per_seed_final": all_finals,
+            "per_seed_map": seed_map,
             "storage_bytes": int(runs[0]["storage_bytes"]),
             "storage_str": runs[0]["storage_str"],
             "sec_per_epoch": round(float(np.mean([r["sec_per_epoch"] for r in runs])), 2),

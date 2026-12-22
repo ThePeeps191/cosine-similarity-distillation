@@ -907,6 +907,201 @@ def test_standalone_reference_tier2_class_residual_and_fallback():
     assert (lg_fb.argmax(dim=1) == t_top1).float().mean().item() > 0.90
 
 
+def test_pre_pca_residual_dominates_low_rank_and_minkl_fallback():
+    """Verify Pre-PCA residual coding beats Post-PCA when r < min(d, K-1) and obeys exact min_kl dominance."""
+    from simhash_csd.core import build_csd_artifacts, logit_standardize, reconstruct_l3_sketches
+
+    torch.manual_seed(123)
+    n, d, k, r = 600, 64, 30, 8  # r=8 < min(64, 29)
+    y = torch.arange(n) % k
+    centers = torch.randn(k, d) * 3.0
+    feats = centers[y] + 0.30 * torch.randn(n, d)
+    w_cls = centers.clone()
+    logits = feats @ w_cls.T
+    td = {"l2": feats[:, :32], "l3": feats, "logits": logits, "labels": y, "classifier_weight": w_cls}
+
+    art_post = build_csd_artifacts(
+        td, num_classes=k, r=r, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_pca_mode="post_pca", save_classifier_readout=True, seed=0,
+    )
+    art_pre = build_csd_artifacts(
+        td, num_classes=k, r=r, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_pca_mode="pre_pca", save_classifier_readout=True, seed=0,
+    )
+    fp_pre, lg_pre = reconstruct_l3_sketches(art_pre["sample_jl_artifacts"], labels=y)
+    _, lg_post = reconstruct_l3_sketches(art_post["sample_jl_artifacts"], labels=y)
+    assert fp_pre.shape == (n, d) and lg_pre is not None and lg_post is not None
+    assert art_pre["storage_bytes"]["csd_rel_l3_readout_only"] < art_pre["storage_bytes"]["csd_rel_l3"]
+
+    zt = logit_standardize(logits)
+    pt = torch.softmax(zt / 2.0, dim=1)
+    kl_post = (pt * (pt.clamp(min=1e-12).log() - torch.log_softmax(logit_standardize(lg_post) / 2.0, dim=1))).sum(1).mean().item()
+    kl_pre = (pt * (pt.clamp(min=1e-12).log() - torch.log_softmax(logit_standardize(lg_pre) / 2.0, dim=1))).sum(1).mean().item()
+    assert kl_pre < 0.25 * kl_post, f"Expected Pre-PCA Z-KL << Post-PCA at r={r}: {kl_pre:.4f} vs {kl_post:.4f}"
+
+    # Verify Pre-PCA 1-bit min_kl fallback obeys exact pointwise dominance under 10% label perturbation
+    y_noisy = y.clone()
+    y_noisy[:60] = (y_noisy[:60] + 1) % k
+    td_n = {**td, "labels": y_noisy}
+    art_pre_plain = build_csd_artifacts(
+        td_n, num_classes=k, r=r, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_pca_mode="pre_pca", residual_fallback="none", save_classifier_readout=True, seed=0,
+    )
+    art_pre_fb = build_csd_artifacts(
+        td_n, num_classes=k, r=r, quant="2bit_lloyd", use_pca_rand_orth=True,
+        feat_norm_mode="center_std", residual_mode="class_residual",
+        residual_pca_mode="pre_pca", residual_fallback="min_kl", save_classifier_readout=True, seed=0,
+    )
+    _, lg_plain = reconstruct_l3_sketches(art_pre_plain["sample_jl_artifacts"], labels=y_noisy)
+    _, lg_fb = reconstruct_l3_sketches(art_pre_fb["sample_jl_artifacts"], labels=y_noisy)
+    assert lg_plain is not None and lg_fb is not None
+    kl_row_plain = (pt * (pt.clamp(min=1e-12).log() - torch.log_softmax(logit_standardize(lg_plain) / 2.0, dim=1))).sum(1)
+    kl_row_fb = (pt * (pt.clamp(min=1e-12).log() - torch.log_softmax(logit_standardize(lg_fb) / 2.0, dim=1))).sum(1)
+    assert (kl_row_fb <= kl_row_plain + 1e-5).all(), "Pre-PCA min_kl fallback must never worsen any row!"
+    assert kl_row_fb.mean().item() < 0.6 * kl_row_plain.mean().item()
+
+
+def test_fallback_shuffle_isolation_and_centroid_feat_only():
+    """Verify shuffle_feat_only/shuffle_pred_only/centroid_feat_only preserve exact fallback isolation."""
+    from simhash_csd.core import build_csd_artifacts, reconstruct_l3_sketches
+
+    torch.manual_seed(7)
+    n, d, k, r = 200, 32, 10, 16
+    y = torch.arange(n) % k
+    centers = torch.randn(k, d) * 2.5
+    feats = centers[y] + 0.4 * torch.randn(n, d)
+    w_cls = centers.clone()
+    logits = feats @ w_cls.T
+    y_noisy = y.clone()
+    y_noisy[:30] = (y_noisy[:30] + 1) % k
+    td = {"l2": feats[:, :16], "l3": feats, "logits": logits, "labels": y_noisy, "classifier_weight": w_cls}
+
+    for pca_mode in ("post_pca", "pre_pca"):
+        art = build_csd_artifacts(
+            td, num_classes=k, r=r, quant="2bit_lloyd", use_pca_rand_orth=True,
+            feat_norm_mode="center_std", residual_mode="class_residual",
+            residual_pca_mode=pca_mode, residual_fallback="min_kl",
+            save_classifier_readout=True, seed=0,
+        )
+        sja = art["sample_jl_artifacts"]
+        fp_none, lg_none = reconstruct_l3_sketches(sja, labels=y_noisy, residual_control="none")
+        fp_sf, lg_sf = reconstruct_l3_sketches(sja, labels=y_noisy, residual_control="shuffle_feat_only")
+        fp_sp, lg_sp = reconstruct_l3_sketches(sja, labels=y_noisy, residual_control="shuffle_pred_only")
+        fp_cf, lg_cf = reconstruct_l3_sketches(sja, labels=y_noisy, residual_control="centroid_feat_only")
+        assert lg_none is not None and lg_sf is not None and lg_sp is not None and lg_cf is not None
+        assert torch.allclose(lg_sf, lg_none, atol=1e-6), f"{pca_mode}: shuffle_feat_only altered readout!"
+        assert torch.allclose(lg_cf, lg_none, atol=1e-6), f"{pca_mode}: centroid_feat_only altered readout!"
+        assert torch.allclose(fp_sp, fp_none, atol=1e-6), f"{pca_mode}: shuffle_pred_only altered features!"
+        assert not torch.allclose(fp_sf, fp_none) and not torch.allclose(lg_sp, lg_none)
+
+
+def test_resid_sparse_topk_and_singleton_overcomplete_guards():
+    """Verify resid_sparse_topk, singleton relational guard, and overcomplete readout guard."""
+    from simhash_csd.core import (
+        build_csd_artifacts,
+        csd_jl_relational_loss,
+        pack_resid_sparse_topk,
+        pack_sparse_topk,
+        reconstruct_l3_sketches,
+        unpack_resid_sparse_topk,
+        unpack_sparse_topk,
+    )
+
+    torch.manual_seed(11)
+    n, d, k = 300, 32, 20
+    y = torch.arange(n) % k
+    centers = torch.randn(k, d) * 2.0
+    feats = centers[y] + 0.3 * torch.randn(n, d)
+    w_cls = centers.clone()
+    logits = feats @ w_cls.T
+
+    flat_rec = unpack_sparse_topk(pack_sparse_topk(logits, top_m=4, quant="int8"))
+    res_rec = unpack_resid_sparse_topk(pack_resid_sparse_topk(logits, y, top_m=4, num_classes=k), labels=y)
+    assert (logits - res_rec).pow(2).mean().item() < (logits - flat_rec).pow(2).mean().item()
+
+    # Singleton batch must return finite 0.0, never NaN
+    loss_1 = csd_jl_relational_loss(torch.randn(1, 16), torch.randn(1, 16), is_1bit=False)
+    assert torch.isfinite(loss_1) and loss_1.item() == 0.0
+
+    # Overcomplete r > d readout must use pinv(R).T and preserve logit scale accurately
+    td = {"l2": feats[:, :16], "l3": feats, "logits": logits, "labels": y, "classifier_weight": w_cls}
+    art_ov = build_csd_artifacts(
+        td, num_classes=k, r=64, quant="fp16", use_pca_rand_orth=False, orthogonal=True,
+        feat_norm_mode="center_std", residual_mode="none", save_classifier_readout=True, seed=0,
+    )
+    _, lg_ov = reconstruct_l3_sketches(art_ov["sample_jl_artifacts"], labels=y)
+    assert lg_ov is not None
+    # Without pinv(R).T, r=2d gives 2x logits and huge error; with pinv(R).T it matches closely
+    rel_err = (logits - lg_ov).norm() / logits.norm()
+    assert rel_err.item() < 0.05, f"Overcomplete readout error too high: {rel_err.item():.4f}"
+
+
+def test_trainer_mixed_default_lam_rel_zero_and_new_methods(monkeypatch, tmp_path):
+    """Verify offline_mixed_logit defaults to lam_rel=0 (pure M), plus U_from_M, resid_sparse, and Pre-PCA."""
+    import simhash_csd.trainer as tr
+    from simhash_csd.config import Config
+    from simhash_csd.data import FastCIFAR100TensorLoader
+
+    torch.manual_seed(5)
+    n, k = 128, 10
+    imgs = torch.rand(n, 3, 32, 32)
+    labels = torch.arange(n) % k
+    mean, std = (0.5, 0.5, 0.5), (0.2, 0.2, 0.2)
+
+    def _fake_loaders(config, return_index=False, val_fraction=0.0, split_seed=42, batch_size=None):
+        bs = batch_size or 32
+        tr_l = FastCIFAR100TensorLoader(imgs[:100], labels[:100], mean, std, batch_size=bs, shuffle=True, augment=False, return_index=return_index, device=config.device, original_indices=torch.arange(100))
+        va_l = FastCIFAR100TensorLoader(imgs[100:], labels[100:], mean, std, batch_size=bs, shuffle=False, augment=False, return_index=False, device=config.device, original_indices=torch.arange(100, n))
+        return tr_l, va_l, None
+
+    monkeypatch.setattr(tr, "get_fast_cifar100_loaders", _fake_loaders)
+    cfg = Config()
+    cfg.device = torch.device("cpu")
+    cfg.use_amp = False
+    cfg.use_compile = False
+    cfg.num_classes = k
+    cfg.results_dir = str(tmp_path)
+    td = {
+        "l2": torch.randn(n, 32), "l3": torch.randn(n, 64),
+        "logits": torch.randn(n, k), "labels": labels,
+        "classifier_weight": torch.randn(k, 64),
+    }
+
+    # Pure M (omitting lam_rel) must have ZERO rel_loss!
+    h_m = tr.train_student(
+        cfg, method="offline_mixed_logit", student_arch="resnet20", teacher_data=td,
+        epochs=1, seed=42, sketch_seed=0, r=16, quant="2bit_lloyd",
+        residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0,
+        val_fraction=0.2, val_split_seed=0, save_ckpt=False, tag="t_m_pure",
+    )
+    assert h_m["rel_loss"][0] == 0.0, f"Pure M leaked relational loss: {h_m['rel_loss']}"
+
+    # M+Rel (explicit lam_rel=2.5) must log >0 rel_loss!
+    h_mr = tr.train_student(
+        cfg, method="offline_mixed_logit", student_arch="resnet20", teacher_data=td,
+        epochs=1, seed=42, sketch_seed=0, r=16, quant="2bit_lloyd",
+        residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0,
+        lam_rel=2.5, val_fraction=0.2, val_split_seed=0, save_ckpt=False, tag="t_m_rel",
+    )
+    assert h_mr["rel_loss"][0] > 0.0
+
+    # U_from_M (mixed_rebuild_features=True) + offline_resid_sparse_kd + Pre-PCA csd_rel
+    for tag, kw in [
+        ("t_u_from_m", dict(method="offline_mixed_logit", r=16, quant="2bit_lloyd", residual_mode="class_residual", offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0, lam_rel=2.5, lam_bussgang=5.0, bussgang_mode="orth_cos", bussgang_orth_param="matrix_exp", mixed_rebuild_features=True)),
+        ("t_resid_sp", dict(method="offline_resid_sparse_kd", top_m=4, offline_logit_loss="zkd", kd_temp=2.0, kd_alpha=9.0)),
+        ("t_pre_pca", dict(method="csd_rel", r=8, quant="2bit_lloyd", use_pca_rand_orth=True, use_multi_layer=False, feat_norm_mode="center_std", residual_mode="class_residual", residual_pca_mode="pre_pca", residual_fallback="min_kl", lam_rel=2.5, lam_bussgang=5.0, bussgang_mode="orth_cos", bussgang_orth_param="matrix_exp", lam_sem_nckd=9.0, sem_loss_mode="zkd", sem_nckd_temp=2.0)),
+    ]:
+        h = tr.train_student(
+            cfg, student_arch="resnet20", teacher_data=td, epochs=1, seed=42, sketch_seed=0,
+            val_fraction=0.2, val_split_seed=0, save_ckpt=False, tag=tag, **kw,
+        )
+        assert h["val_only"] is True and h["storage_bytes"] > 0
+
+
+
 
 
 
