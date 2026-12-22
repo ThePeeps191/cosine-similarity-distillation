@@ -293,7 +293,7 @@ Figure~\ref{fig:rd_student}(a) verifies \textbf{P4} with zero fitted parameters 
 \label{sec:students}
 % ============================================================================
 
-We evaluate downstream distillation across three domains under strict zero-test-peeking validation protocols (all design choices locked on 45k/5k validation splits or STS-B dev before touching final test sets; Final-Epoch Top-1 reported for vision). Every feature-branch consumer pairs batch-local cosine Gram alignment ($\mathcal{L}_{\mathrm{rel}}$) with a training-only exact orthogonal projector~\citep{miles2024vkd} (\texttt{matrix\_exp}, zero weight decay, zero inference parameters; standalone reference in \texttt{simhash\_csd\_reference.py}). Every predictive vision arm uses identical scale-invariant Z-KD ($T=2, w=9$)~\citep{sun2024logit} so codec comparisons are unconfounded by loss choice.
+We evaluate downstream distillation across three domains under strict zero-test-peeking validation protocols (all design choices locked on 45k/5k validation splits or STS-B dev before touching final test sets; Final-Epoch Top-1 reported for vision). Every feature-branch consumer pairs batch-local cosine Gram alignment ($\mathcal{L}_{\mathrm{rel}}$) with a training-only exact orthogonal projector~\citep{miles2024vkd} (\texttt{matrix\_exp}, zero weight decay, zero inference parameters; standalone reference in \texttt{ctq\_reference.py}). Every predictive vision arm uses identical scale-invariant Z-KD ($T=2, w=9$)~\citep{sun2024logit} so codec comparisons are unconfounded by loss choice.
 
 \subsection{Codec and Consumer Dissection with Instance Controls (CIFAR-100)}
 \label{sec:cifar}
@@ -469,7 +469,7 @@ Online Rel. & 1.28\,GB & 68.61 & 69.43 & 69.14 & Res.\ L / U & 74.5\,KB & 81.47 
 
 All theory diagnostics, figures, and tables are reproducible from tracked artifacts in the repository:
 \begin{itemize}\setlength{\itemsep}{2pt}
-    \item \texttt{simhash\_csd\_reference.py}: standalone PyTorch reference implementation covering global 1/2-bit coding, Post-PCA and Pre-PCA class-residual coding, exact 1-bit \texttt{min\_kl} routing, exact orthogonal dual loss, and Z-KD readout, unit-tested for numerical parity with \texttt{src/simhash\_csd/core.py}.
+    \item \texttt{ctq\_reference.py}: standalone PyTorch reference implementation covering global 1/2-bit coding, Post-PCA and Pre-PCA class-residual coding, exact 1-bit \texttt{min\_kl} routing, exact orthogonal dual loss, and Z-KD readout, unit-tested for numerical parity with the library core.
     \item \texttt{artifacts/stl10\_r56\_final\_2bit\_res\_r60\_sketch.pt}: directly auditable $74.48$\,KiB compressed STL-10 teacher sketch table.
     \item \texttt{artifacts/summary\_*.json}: tracked verification summaries backing every figure and table cell.
     \item \texttt{scripts/run\_imagenet\_colab.py} and \texttt{docs/CLOUD\_GPU\_RUNBOOK.md}: memory-safe streaming implementation of Pre-PCA class-residual coding, 1-bit \texttt{min\_kl} routing, and streaming mixed-bit residual logit PCA ready for preregistered ImageNet-1K validation.

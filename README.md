@@ -20,10 +20,10 @@ $$\mathcal{E} = \underbrace{(1 - \eta_r)}_{\text{PCA truncation}} + \underbrace{
 
 ## Standalone Reference Implementation
 
-See [`simhash_csd_reference.py`](simhash_csd_reference.py) for a self-contained PyTorch reference implementation covering global 1/2-bit coding, Post-PCA and Pre-PCA class-residual coding, exact 1-bit `min_kl` routing, exact orthogonal dual feature loss (`matrix_exp`, zero inference parameters), and Z-KD readout, unit-tested for numerical parity with [`src/simhash_csd/core.py`](src/simhash_csd/core.py).
+See [`ctq_reference.py`](ctq_reference.py) for a self-contained PyTorch reference implementation covering global 1/2-bit coding, Post-PCA and Pre-PCA class-residual coding, exact 1-bit `min_kl` routing, exact orthogonal dual feature loss (`matrix_exp`, zero inference parameters), and Z-KD readout, unit-tested for numerical parity with [`src/simhash_csd/core.py`](src/simhash_csd/core.py).
 
 ```python
-from simhash_csd_reference import (
+from ctq_reference import (
     extract_class_residual_sketches,
     unpack_sketches,
     OfflineDualDistillationLoss,
@@ -54,7 +54,7 @@ uv venv .venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
 
-# 1. Verify all 69 unit tests and 46 module imports (CPU, ~25s)
+# 1. Verify all 69 unit tests and 23 active module imports (CPU, ~25s)
 pytest tests/ -v
 python scripts/check_imports.py
 
@@ -88,7 +88,7 @@ tectonic paper/template.tex
 cosine-similarity-distillation/
 ├── pyproject.toml                        # Package metadata and pytest configuration
 ├── requirements.txt                      # Python dependencies
-├── simhash_csd_reference.py              # Standalone reference codec & losses (unit-tested parity)
+├── ctq_reference.py                      # Standalone reference codec & losses (unit-tested parity)
 ├── main.py                               # Turnkey CPU theory + figure (+ optional student) runner
 ├── src/simhash_csd/
 │   ├── core.py                           # Global/Residual (Post- & Pre-PCA) codecs, 1-bit min_kl, Z-KD, exact orth
@@ -105,7 +105,8 @@ cosine-similarity-distillation/
 │   ├── generate_icml_figures.py          # Generates all 8 300-dpi paper & appendix figures from artifacts/*.json
 │   ├── run_cifar_cuda_port_check.py      # Cloud-GPU pre-flight FP32/BF16 port check
 │   ├── run_imagenet_colab.py             # Memory-safe streaming ImageNet-1K suite (Pre-PCA + min_kl + mixed-bit)
-│   └── check_imports.py                  # Verifies all 46 library and script imports
+│   ├── check_imports.py                  # Verifies all 23 active library and script imports
+│   └── archive/                          # Archived Phase-1/2 exploration scripts
 ├── artifacts/                            # Tracked summary JSONs & auditable 74.5 KiB STL-10 sketch
 ├── docs/CLOUD_GPU_RUNBOOK.md             # Preregistered cloud GPU runbook (CIFAR port check + ImageNet-1K)
 ├── paper/

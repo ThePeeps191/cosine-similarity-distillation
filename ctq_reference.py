@@ -1,13 +1,12 @@
-"""Standalone Reference Implementation of 1-to-2-Bit Offline Dual Feature Distillation.
+"""Condition, Then Quantize — Standalone Reference Implementation (PyTorch Only).
 
-Self-contained (~150 lines, PyTorch only) so any reader or reviewer can audit the exact
-algorithm without parsing the full benchmark harness. Supports both:
-  - ``mode="2bit_lloyd"`` : 2-bit Global Lloyd-Max quantization (r/4 B/sample + 4 B global sigma)
-  - ``mode="1bit"``       : 1-bit SimHash sign quantization (r/8 B/sample)
-
-After Phase 1 (offline sketching), the teacher model, feature mean, and projection matrix R
-are discarded. Phase 2 trains any student architecture (C_S != C_T) from the compact uint8
-sketch table alone with zero online teacher forwards and zero extra inference parameters.
+Self-contained reference codec & training losses so any reviewer can audit the exact
+algorithm without parsing the full benchmark harness:
+  - Tier I  (Label-Free): Global 1-bit sign & 2-bit Lloyd-Max sketches (PCA+Haar)
+  - Tier II (Supervised): Post-PCA & Pre-PCA class-conditional residual 2-bit sketches
+    + INT8 linear readout + exact 1-bit ``min_kl`` / ``argmax`` routing fallback
+  - Phase 2 Consumers   : Exact orthogonal projector (``matrix_exp``, 0 test params),
+    batch-local cosine Gram alignment, and scale-invariant Z-KD readout loss.
 """
 
 from __future__ import annotations

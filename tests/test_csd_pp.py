@@ -463,8 +463,8 @@ def test_build_csd_artifacts_zero_validation_leakage():
 
 
 def test_standalone_reference_implementation_matches_core():
-    """Verify simhash_csd_reference.py runs cleanly and matches core quantization & dual loss."""
-    import simhash_csd_reference as ref
+    """Verify ctq_reference.py runs cleanly and matches core quantization & dual loss."""
+    import ctq_reference as ref
 
     torch.manual_seed(7)
     feats_t = torch.randn(128, 64)
@@ -867,8 +867,8 @@ def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch
 
 
 def test_standalone_reference_tier2_class_residual_and_fallback():
-    """Verify simhash_csd_reference Tier II class-residual + INT8 readout + 1-bit fallback."""
-    from simhash_csd_reference import extract_class_residual_sketches, unpack_sketches
+    """Verify ctq_reference Tier II class-residual + INT8 readout + 1-bit fallback."""
+    from ctq_reference import extract_class_residual_sketches, unpack_sketches
 
     torch.manual_seed(99)
     n, d, k, r = 120, 64, 10, 32

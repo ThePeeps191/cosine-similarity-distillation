@@ -28,7 +28,7 @@ pip install -q torch torchvision numpy scipy pytest
 python scripts/check_imports.py
 pytest tests/test_cloud_gpu_suite.py -v
 
-export WORK_DIR=/content/drive/MyDrive/simhash_cloud_runs
+export WORK_DIR=/content/drive/MyDrive/ctq_cloud_runs
 export LOCAL_CKPT=/content/ckpts
 export IMAGENET_DIR=/content/imagenet
 

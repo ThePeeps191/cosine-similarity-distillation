@@ -541,9 +541,9 @@ def test_imagenet_prepca_streaming_mixed_bit_and_incomplete_pilot_no_lock(synthe
 
 
 def test_reference_implementation_prepca_and_minkl_parity():
-    """Verify standalone simhash_csd_reference.py matches simhash_csd.core for Post-PCA & Pre-PCA + min_kl."""
+    """Verify standalone ctq_reference.py matches core for Post-PCA & Pre-PCA + min_kl."""
     from simhash_csd.core import build_csd_artifacts, reconstruct_l3_sketches
-    from simhash_csd_reference import extract_class_residual_sketches, unpack_sketches
+    from ctq_reference import extract_class_residual_sketches, unpack_sketches
 
     torch.manual_seed(7)
     n, d, k, r = 96, 32, 12, 8
