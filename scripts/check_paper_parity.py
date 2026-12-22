@@ -129,6 +129,16 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         f"External networks: predictor {pe['median']}/{pe['max']}%, naive {ne['median']}/{ne['max']}% match TeX",
     )
 
+    # 2e''. Low-rate student table (seed 42) and its paired differences
+    low = _load_json("artifacts/summary_icml_r32x4_lowrate_45k.json")["candidates"]
+    stat = _load_json("artifacts/summary_icml_student_statistics.json")["comparisons"]["r32x4_r8x4"]
+    for arm in ("ce", "class_mean", "glob_r16_ro", "post_pca_r16_ro", "mid_pca_r16_ro", "pre_pca_r16_ro"):
+        v = f"{low['bt_r8x4_' + arm]['seed_map']['42']:.2f}"
+        check(v in tex_main, f"Low-rate student {arm} seed 42 = {v} in TeX")
+    for other in ("glob_r16_ro", "class_mean", "post_pca_r16_ro"):
+        d = stat[f"pre_pca_r16_ro - {other}"]["per_seed"]["42"]["diff_pp"]
+        check(f"{d:.2f}" in tex_main, f"Pre-PCA minus {other} = {d:.2f} in TeX")
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:

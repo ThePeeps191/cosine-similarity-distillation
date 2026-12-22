@@ -30,7 +30,7 @@ PAIRS: dict[str, dict[str, Any]] = {
         "pairs": [
             ("class_mean", "ce"), ("glob_r16_ro", "class_mean"), ("post_pca_r16_ro", "glob_r16_ro"),
             ("pre_pca_r16_ro", "glob_r16_ro"), ("pre_pca_r16_ro", "class_mean"), ("pre_pca_r16_ro", "post_pca_r16_ro"),
-            ("mid_pca_r16_ro", "pre_pca_r16_ro"), ("pre_pca_r16_idx7", "pre_pca_r16_ro"), ("mixed_r16", "pre_pca_r16_ro"),
+            ("mid_pca_r16_ro", "class_mean"), ("mid_pca_r16_ro", "pre_pca_r16_ro"), ("pre_pca_r16_idx7", "pre_pca_r16_ro"), ("mixed_r16", "pre_pca_r16_ro"),
             ("pre_pca_r16_noise20", "pre_pca_r16_ro"), ("pre_pca_r16_noise20", "glob_r16_ro"),
             ("pre_pca_r16_noise20_fb", "pre_pca_r16_noise20"), ("pre_pca_r16_noise20_exc", "pre_pca_r16_noise20_fb"),
             ("pre_pca_r16_noise20_exc", "pre_pca_r16_ro"),

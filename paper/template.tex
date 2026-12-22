@@ -71,7 +71,7 @@ pdfkeywords={knowledge distillation, quantization, rate-distortion, neural colla
 \maketitle
 
 \begin{abstract}
-Offline knowledge distillation replaces a live teacher with a stored table of compressed targets. We study where a quantizer should spend the bits of that table. In a trained classifier the class label already determines most of the feature vector: between-class centroids hold $65\%$ to $86\%$ of projected penultimate variance in our CIFAR-100 and STL-10 convolutional teachers. A quantizer that ignores the label pays for this information again. Subtracting class centroids before 2-bit coding lowers distortion by a factor set by the within-class energy fraction and the distribution of feature norms, which we predict with no fitted parameters. On $15$ public networks that played no part in developing the predictor, gains range from $1.7$ to $28\times$ and the median error is $0.34\%$. When the rank is too small to span the class means, subtracting them before PCA removes a second error term, and training KL falls by $17$ to $22\times$ on ResNet-32$\times$4. We state when a conditioning variable is worth storing by comparing the scalar bits it saves with its conditional entropy, and use the rule to repair noisy labels with an exception code that restores clean-label fidelity at up to $40\%$ corruption. Which part of the stored signal matters depends on the student. Targets that contain only class means, a 37\,KiB table, recover $79\%$ of the distillation gain for a ResNet-8$\times$4 that nearly memorizes its training set, and none of it for a ResNet-20 that underfits. A class-blind rank-16 code, which distorts those means, gives the ResNet-8$\times$4 no gain at all.
+Offline knowledge distillation replaces a live teacher with a stored table of compressed targets. We study where a quantizer should spend the bits of that table. In a trained classifier the class label already determines most of the feature vector: between-class centroids hold $65\%$ to $86\%$ of projected penultimate variance in our CIFAR-100 and STL-10 convolutional teachers. A quantizer that ignores the label pays for this information again. Subtracting class centroids before 2-bit coding lowers distortion by a factor set by the within-class energy fraction and the distribution of feature norms, which we predict with no fitted parameters. On $15$ public networks that played no part in developing the predictor, gains range from $1.7$ to $28\times$ and the median error is $0.34\%$. When the rank is too small to span the class means, subtracting them before PCA removes a second error term, and training KL falls by $17$ to $22\times$ on ResNet-32$\times$4. We state when a conditioning variable is worth storing by comparing the scalar bits it saves with its conditional entropy, and use the rule to repair noisy labels with an exception code that restores clean-label fidelity at up to $40\%$ corruption. The distortion laws carry over to students. With $4$ bytes per image, conditioning before PCA trains a ResNet-8$\times$4 to $75.8\%$ on held-out data, $5.1$ points above a class-blind code of the same rank, which does no better than training without a teacher. A table of class means alone reaches $74.5\%$, so the label-determined part of the teacher carries much of the benefit and is the first thing a low-rate code must preserve.
 \end{abstract}
 
 \keywords{knowledge distillation \and quantization \and rate-distortion \and neural collapse \and conditional source coding}
@@ -90,7 +90,7 @@ This paper works out what the label is worth and which part of the remaining sig
     \item \textbf{A distortion law with no fitted parameters.} Conditioning gain equals an exact ratio of energies and normalized distortions (Proposition~\ref{prop:cond_dist}). We predict both distortions from feature norms alone (Proposition~\ref{prop:spherical_pred}). The prediction holds on public networks from five architecture families and through intervals of training where neural collapse deepens and the gain shrinks.
     \item \textbf{A decomposition for low rates.} Theorem~\ref{thm:prepca} separates the advantage of conditioning before PCA into centroid energy that PCA drops and a better residual basis. The first term accounts for $97\%$ or more of the advantage at ranks 8 to 32 on ResNet-32$\times$4.
     \item \textbf{A price for the conditioning state.} Proposition~\ref{prop:state_value} compares the scalar bits a state saves with the entropy needed to send it. It covers clean labels, noisy labels and unlabeled clusters, and leads to an exception code for corrupted labels.
-    \item \textbf{Evidence about what students use.} Class means alone carry most of the gain for one teacher-student pair and none for another. A within-class cosine orders codecs on the second pair, but its locked prediction for the first pair failed: a class-blind code that distorts the class means trains a worse student than the class means alone.
+    \item \textbf{Consequences for students.} At rank 16, conditioning before PCA is worth $5.1$ points over a class-blind code and $4.4$ over conditioning after PCA. We locked predictions before these runs. The predicted benefit of Pre-PCA held. Our proposed within-class metric failed, because it ignores damage to the class means.
 \end{enumerate}
 
 \begin{figure}[t]
@@ -203,7 +203,7 @@ The condition $r < K-1$ allows the first term to be large but does not force it.
 Storing an INT8 copy of the projected classifier (at most $0.25$\,B per image on CIFAR-100) lets the decoder produce all $K$ logits from the feature code. We measure predictive distortion with the Z-score standardized KL of \citet{sun2024logit}, $T^2\mathrm{KL}$ at $T=2$, and call it Z-KL. Appendix~\ref{app:readout_kl} bounds it by feature error. At $r=16$ on ResNet-32$\times$4 (about $4$\,B per image), training Z-KL is $0.950$ for Global, $0.854$ for Post-PCA and $0.0454$ for Pre-PCA. Over $r \in \{8, 16, 32\}$, Pre-PCA is $17$ to $22\times$ below Global and $13$ to $21\times$ below Post-PCA. On the less collapsed ResNet-56 the advantage over Global is $3.6\times$ at $r=8$ and $3.2\times$ at $r=16$.
 
 \paragraph{Two controls.}
-These ratios need context. First, a table holding only class means reaches $0.090$, already ten times below Global, so most of the $20.9\times$ comes from the centroid (Figure~\ref{fig:lowrate}b). Second, the ratios describe rows the teacher was trained on. On held-out images ResNet-32$\times$4 misclassifies $21.8\%$ of inputs, the label often names the wrong centroid, and the plain Pre-PCA advantage at $r=16$ falls to $1.6\times$. Students train on the training rows, so the first setting is the relevant one for storage, but a teacher that does not interpolate its training set will gain less. Section~\ref{sec:students} asks which part of this gain reaches the student.
+These ratios need context. First, a table holding only class means reaches $0.090$, already ten times below Global, so most of the $20.9\times$ comes from the centroid (Figure~\ref{fig:lowrate}b). Second, the ratios describe rows the teacher was trained on. On held-out images ResNet-32$\times$4 misclassifies $21.8\%$ of inputs, the label often names the wrong centroid, and the plain Pre-PCA advantage at $r=16$ falls to $1.6\times$. Students train on the training rows, so the first setting is the relevant one for storage, but a teacher that does not interpolate its training set will gain less. Section~\ref{sec:students} asks how much of this gain reaches the student.
 
 \paragraph{Other code families.}
 Conditioning also helps codecs that store logits directly. Subtracting class-mean logits before top-$k$ sparsification cuts Z-KL by $7.5\times$ on ResNet-32$\times$4 and $5.1\times$ on ResNet-56, and mixed-bit PCA of residual logits has the lowest training Z-KL of any codec we tested when only logits are needed ($0.0014$ and $0.0089$). Flat-tail top-$k$ caches have a floor that no value precision can remove: matching the residual feature code would require keeping $54$ of $100$ classes on ResNet-32$\times$4 and $52$ on ResNet-56, at budgets that pay for $14$ and $6$ (Theorem~\ref{thm:sparse_lower}, Appendix~\ref{app:sparse_bytes}).
@@ -244,11 +244,39 @@ A one-bit repair stores, for each row, whether the global code has lower KL. It 
 For unlabeled data the state can be a cluster index costing at most $\log_2 K_c$ bits, as in inverted-file and residual quantizers for search~\citep{jegou2011pq,gao2024rabitq}. On 50{,}000 BGE-large sentence embeddings~\citep{xiao2023bge}, replacing a 32-byte global code with a 6-bit $k$-means index and a rank-116 residual code raises reconstruction cosine from $0.8458$ to $0.8567$ at $31.1$ bytes, tables included. The gain is much smaller than with class labels because the clusters explain only $28\%$ of the variance.
 
 % ============================================================================
-\section{Which Signal Do Students Use?}
+\section{From Distortion to Students}
 \label{sec:students}
 % ============================================================================
 
-All codecs in this section are compared under one loss: Z-score KD~\citep{sun2024logit} with $T=2$ and weight $9$, plus cross-entropy. Choices were made on a 45k/5k split of the CIFAR-100 training set, and we report final-epoch accuracy. The CIFAR-100 comparisons below use one matched seed. A $95\%$ image-bootstrap interval on a paired difference is about $\pm 1.1$ points, and two runs of the live teacher with the same configuration and seed differed by $0.30$, so we do not interpret small gaps.
+All codecs in this section are compared under one loss: Z-score KD~\citep{sun2024logit} with $T=2$ and weight $9$, plus cross-entropy. Choices were made on a 45k/5k split of the CIFAR-100 training set, and we report final-epoch accuracy on the 5k held-out images. The comparisons below use one matched seed. A $95\%$ image-bootstrap interval on a paired difference is about $\pm 1.1$ points, and two runs of the live teacher with the same configuration and seed differed by $0.30$, so we do not interpret small gaps.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Low-rate targets, ResNet-32$\times$4$\rightarrow$ResNet-8$\times$4 (seed 42).} $B$ is the $R^2$ of the class-mean logits after decoding. $\Delta$ is the paired difference from Pre-PCA with a $95\%$ image-bootstrap interval. The rank-124 row is a high-rate reference.}
+\label{tab:r32_lowrate}
+\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Stored target & Size & Z-KL & $B$ & WC-Cos & Top-1 & $\Delta$ to Pre-PCA \\
+\midrule
+None (cross-entropy) & 0 & & & & 71.48 & \\
+Class means only & 37\,KiB & 0.090 & 0.995 & 0.000 & 74.48 & $-1.34$ $[-2.38, -0.30]$ \\
+\midrule
+Global, $r=16$ & 197\,KiB & 0.950 & 0.586 & 0.471 & 70.70 & $-5.12$ $[-6.24, -4.00]$ \\
+Post-PCA, $r=16$ & 199\,KiB & 0.854 & 0.580 & 0.646 & 71.44 & $-4.38$ $[-5.48, -3.24]$ \\
+Mid-PCA, $r=16$ & 207\,KiB & 0.048 & 0.998 & 0.645 & 75.08 & $-0.74$ $[-1.80, 0.32]$ \\
+Pre-PCA, $r=16$ & 207\,KiB & 0.045 & 0.998 & 0.656 & 75.82 & \\
+\midrule
+Class-residual, $r=124$ & 1.50\,MiB & 0.007 & 1.000 & 0.955 & 75.30 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Conditioning before PCA decides the low-rate student.}
+Table~\ref{tab:r32_lowrate} compares targets at rank 16, about four bytes per image. The Global code trains a student no better than one without a teacher, and conditioning after PCA barely helps. Conditioning before PCA reaches $75.82$, a gain of $5.12$ points over Global and $4.38$ over Post-PCA (both McNemar $p < 10^{-14}$), and matches a table seven times larger. We had fixed the prediction that Pre-PCA would beat Global by at least one point before any of these runs. Mid-PCA, which restores the class means but keeps the original basis, recovers most of the advantage, as Theorem~\ref{thm:prepca} predicts from its first term.
+
+\paragraph{Class means are a strong baseline.}
+A $37$\,KiB table of class means, with no information about individual images, raises accuracy from $71.48$ to $74.48$ ($p < 10^{-6}$). Pre-PCA improves on it by $1.34$ points ($p = 0.012$), which is what the per-image residual adds at this rate. The benefit of class means is not universal. On ResNet-56$\rightarrow$ResNet-20 (Table~\ref{tab:r56_factorial}), three targets without per-image information finish $0.5$ to $0.9$ points below cross-entropy, a deficit within image-sampling error ($p \ge 0.15$). One difference is fit: without a teacher, ResNet-20 reaches $84.6\%$ training accuracy and ResNet-8$\times$4 reaches $95.6\%$. Soft class means may act mainly as a regularizer for a student that overfits. We recommend reporting them as a baseline for any offline method.
 
 \begin{table}[t]
 \centering
@@ -275,18 +303,14 @@ Live teacher & 3.29\,MiB & 0 & 1.000 & 70.20 & \\
 \end{tabular}
 \end{table}
 
-\paragraph{Class means: no help for one student.}
-Table~\ref{tab:r56_factorial} includes three targets that carry the class structure of the teacher and no information about the individual image. None of them helps. They finish $0.5$ to $0.9$ points below plain cross-entropy, a deficit that is within image-sampling error for each (McNemar $p \ge 0.15$), and $2.1$ to $3.6$ points below the intact logit caches. Total KL does not reveal this. It ranks class means ahead of the top-6 sparse cache by a factor of three, although the sparse cache finishes a point higher ($p = 0.10$).
-
-\paragraph{Class means: most of the gain for another.}
-The outcome is different for ResNet-32$\times$4$\rightarrow$ResNet-8$\times$4 under the same loss and schedule. Class means alone, a $37$\,KiB table, raise accuracy from $71.48$ to $74.48$ ($95\%$ interval on the gain $1.9$ to $4.1$, McNemar $p < 10^{-6}$). The rank-124 residual code with per-image information reaches $75.30$, so $79\%$ of its gain needs nothing beyond the label. One difference between the students is fit: without a teacher, ResNet-20 reaches $84.6\%$ training accuracy and ResNet-8$\times$4 reaches $95.6\%$. Soft class means may act mainly as a regularizer, which helps only a student that overfits. Two pairs cannot establish this, but they show that a class-mean table is a baseline every offline method should report.
-
-\paragraph{A within-class metric.}
-For ResNet-20 the class mean adds nothing to the label, so we remove it from the metric as well. Standardize the logits of each row to $z_i$ for the teacher and $\hat z_i$ for the decoder, subtract the class averages $\bar z_{y_i}$ and $\bar{\hat z}_{y_i}$, and average the cosine over rows:
+\paragraph{A within-class metric, and where it fails.}
+On ResNet-20, total KL misorders targets: it ranks class means ahead of top-6 sparse logits by a factor of three, although the sparse cache finishes a point higher ($p = 0.10$). This suggested removing the class mean from the metric. Let $z_i$ and $\hat z_i$ be the standardized teacher and decoded logits with class averages $\bar z_{y_i}$ and $\bar{\hat z}_{y_i}$, and define
 \begin{equation}
     \text{WC-Cos} = \mathbb{E}_N \cos\!\big(z_i - \bar z_{y_i},\; \hat z_i - \bar{\hat z}_{y_i}\big).
 \end{equation}
-It is zero for any target that depends only on the label, and it ignores the scale of the residual. Over the eight codecs of Figure~\ref{fig:rd_student}(a), WC-Cos has Spearman correlation $0.98$ and Pearson correlation $0.976$ with student accuracy. Negative Z-KL has $0.76$ and $0.608$. We chose the metric after seeing these eight results, so they motivate WC-Cos and do not validate it.
+Over the eight targets of Figure~\ref{fig:rd_student}(a), WC-Cos has Spearman correlation $0.98$ and Pearson correlation $0.976$ with accuracy, against $0.76$ and $0.608$ for negative Z-KL. We chose WC-Cos after seeing those results, so we fixed its predictions for the low-rate runs of Table~\ref{tab:r32_lowrate} in advance. They failed. WC-Cos ranks Global above class means, which finish $3.78$ points higher, and places Post-PCA beside Pre-PCA, which finishes $4.38$ points higher. Z-KL orders all five rank-16 and class-mean targets correctly.
+
+The two results fit together if a target has two parts. WC-Cos measures the per-image part and is blind to the class means, which Global and Post-PCA distort badly at rank 16 ($B \approx 0.58$). For a student that profits from class means, that damage outweighs the within-class signal. A low-rate code should therefore secure the class means first and spend its remaining bits on residuals, which is what Pre-PCA does. At higher rates every codec preserves the class means and the choice matters less: on ResNet-56 at $15$ bytes, residual coding cuts Z-KL by $2.4\times$ relative to Global with no change in logit-only accuracy ($69.50$ against $69.48$).
 
 \begin{figure}[t]
 \centering
@@ -294,11 +318,6 @@ It is zero for any target that depends only on the label, and it ignores the sca
 \caption{\textbf{Student accuracy against distortion (ResNet-56$\rightarrow$ResNet-20, one seed).} (a)~Within-class cosine orders the codecs. (b)~Total Z-KL places label-only targets ahead of the sparse cache, although they do not beat training without a teacher (dashed).}
 \label{fig:rd_student}
 \end{figure}
-
-\paragraph{A locked prediction that failed.}
-We tested WC-Cos on the second pair by fixing its predictions before any low-rate student was trained. The sharpest one compared the rank-16 Global code (WC-Cos $0.471$, Z-KL $0.950$) with class means (WC-Cos $0$, Z-KL $0.090$). WC-Cos favors Global and Z-KL favors class means. The Global code finished at $70.70$, below class means by $3.78$ points ($95\%$ interval $2.64$ to $4.88$) and no better than training without a teacher ($71.48$). Z-KL was right and WC-Cos was wrong. A within-class metric therefore cannot stand alone. When a code distorts the class means themselves, as a class-blind code does at low rate, the student pays for it, and this is the error that conditioning before PCA removes.
-
-At higher rates both codes preserve the class means and the difference disappears. On ResNet-56 at $15$ bytes, residual coding cuts Z-KL by $2.4\times$ relative to Global with no change in logit-only accuracy ($69.50$ against $69.48$).
 
 \paragraph{Using the table twice.}
 Because the code stores features, the same bytes can supply a feature loss: an orthogonal training-only projector~\citep{miles2024vkd} and batch Gram matching. This raises accuracy by $1.02$ points for Global ($95\%$ interval $-0.02$ to $2.06$) and $1.28$ for residual codes ($0.16$ to $2.36$). A second seed of the latter gives $70.32$, for a mean of $70.55$, level with FP16 logits at one thirteenth of the size. Shuffling features within class lowers the combined arm to $68.80$, and shuffling the logit branch lowers it to $68.70$ (both $p < 0.001$), so both branches rely on per-image information. The benefit depends on the pair. On ResNet-32$\times$4$\rightarrow$ResNet-8$\times$4 the residual code reaches $75.30$ with logits only and $75.20$ with features added, and as a feature-only target it trails a rank-128 global code ($74.04$ against $74.84$). Logit-only training from the table runs at the speed of plain cross-entropy, $1.55\times$ faster per epoch than the live teacher on ResNet-56, while the combined loss costs slightly more than the live teacher on that small pair.
@@ -331,17 +350,16 @@ For orthonormal $R$ and any decoder $\hat h_i$:
 \end{figure}
 
 \paragraph{BGE-large.}
-At 32 bytes per sentence, $\log_2(\eta_{256}/\eta_{128}) = 0.184$ is below $q_1$ and $\log_2(\eta_{128}/\eta_{64}) = 0.288$ is above $q_2$, so the theorem selects 2 bits at rank 128. The measured cosine peaks there, at $0.8458$ against a predicted $0.8476$. Over $16$ configurations (four bit widths on each of four caches), predicted and measured cosine differ by at most $0.009$. Students distilled into BERT-mini agree on the best code but not on the full order (Table~\ref{tab:boundaries}a). By cosine, 4-bit codes should beat 1-bit codes; in training, 1-bit wins. Noise spread over many dimensions seems to hurt a student less than losing dimensions. A direct test is less clear. At matched cosine, isotropic noise trains better students than zero-padded truncation ($70.22$ against $68.96$ Spearman), but truncation without padding does as well as noise ($70.72$ against $70.31$ at matched MSE). The $k$-means state of Section~\ref{sec:state} improves reconstruction without improving the student ($69.94$ against $69.98$).
+At 32 bytes per sentence, $\log_2(\eta_{256}/\eta_{128}) = 0.184$ is below $q_1$ and $\log_2(\eta_{128}/\eta_{64}) = 0.288$ is above $q_2$, so the theorem selects 2 bits at rank 128. The measured cosine peaks there, at $0.8458$ against a predicted $0.8476$. Over $16$ configurations (four bit widths on each of four caches), predicted and measured cosine differ by at most $0.009$. Students distilled into BERT-mini agree on the best code but not on the full order (Table~\ref{tab:boundaries}). By cosine, 4-bit codes should beat 1-bit codes; in training, 1-bit wins. Noise spread over many dimensions seems to hurt a student less than losing dimensions. A direct test is less clear. At matched cosine, isotropic noise trains better students than zero-padded truncation ($70.22$ against $68.96$ Spearman), but truncation without padding does as well as noise ($70.72$ against $70.31$ at matched MSE). The $k$-means state of Section~\ref{sec:state} improves reconstruction without improving the student ($69.94$ against $69.98$).
 
 \begin{table}[t]
 \centering
-\caption{\textbf{Two boundary cases, three seeds each (mean and standard deviation).} (a)~BGE-large to BERT-mini, 50k unlabeled sentences, STS-B test Spearman and Pearson; ``Dec.'' removes the 91 test pairs that overlap the distillation text. (b)~STL-10 ResNet-56 to ResNet-20, test accuracy at the final epoch. Sizes in (a) are 1.53\,MiB for the four quantized rows.}
+\caption{\textbf{BGE-large to BERT-mini, 50k unlabeled sentences, three seeds (mean and standard deviation).} STS-B test Spearman and Pearson; ``Dec.'' removes the 91 test pairs that overlap the distillation text. The four quantized tables take 1.53\,MiB each.}
 \label{tab:boundaries}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}[t]{@{}lrrrr@{}}
 \toprule
-\multicolumn{5}{@{}l@{}}{(a) Sentence embeddings} \\
 Target & Spearman & Pearson & Dec. & s/epoch \\
 \midrule
 1-bit, $r=256$ & $70.00_{\pm 0.86}$ & $69.02_{\pm 1.22}$ & $68.17_{\pm 0.88}$ & 19.1 \\
@@ -354,28 +372,10 @@ Live, Gram loss & $69.06_{\pm 0.42}$ & $70.26_{\pm 0.12}$ & $67.05_{\pm 0.47}$ &
 Live, both losses & $69.11_{\pm 0.33}$ & $68.16$ & $67.27_{\pm 0.40}$ & 153.4 \\
 \bottomrule
 \end{tabular}
-\hfill
-\begin{tabular}[t]{@{}lrr@{}}
-\toprule
-\multicolumn{3}{@{}l@{}}{(b) STL-10, $K=10$} \\
-Target & Size & Top-1 \\
-\midrule
-Cross-entropy & 0 & $80.05_{\pm 0.19}$ \\
-1-bit, $r=128$ & 78\,KiB & $82.16_{\pm 0.34}$ \\
-2-bit, $r=64$ & 78\,KiB & $82.35_{\pm 0.54}$ \\
-4-bit, $r=32$ & 78\,KiB & $82.26_{\pm 0.26}$ \\
-INT8, $r=16$ & 78\,KiB & $82.45_{\pm 0.32}$ \\
-Residual, logits & 74\,KiB & $81.92$ \\
-Residual, both & 74\,KiB & $81.80$ \\
-FP16, $r=64$ & 625\,KiB & $82.05_{\pm 0.45}$ \\
-FP16 logits & 98\,KiB & $81.99_{\pm 0.35}$ \\
-Live, Gram loss & 3.26\,MiB & $82.41_{\pm 0.49}$ \\
-\bottomrule
-\end{tabular}
 \end{table}
 
 \paragraph{Few classes.}
-On STL-10 with $K = 10$, all distilled arms fall between $81.80$ and $82.45$ and gain $1.75$ to $2.40$ points over cross-entropy. The codecs do not separate, although their reconstruction cosines range from $0.88$ to $0.99$. FP16 logits cost only $20$ bytes per image here, so compression has little to offer.
+On STL-10 with $K = 10$ (Table~\ref{tab:stl10}), all distilled arms fall between $81.80$ and $82.45$ and gain $1.75$ to $2.40$ points over cross-entropy. The codecs do not separate, although their reconstruction cosines range from $0.88$ to $0.99$. FP16 logits cost only $20$ bytes per image here, so compression has little to offer.
 
 % ============================================================================
 \section{Related Work}
@@ -393,7 +393,7 @@ Coding with a variable known to both encoder and decoder is conditional rate-dis
 \label{sec:scaling}
 % ============================================================================
 
-The student evidence on CIFAR-100 is small. Comparisons of codecs use one seed on held-out data, and the within-class metric was selected on one teacher-student pair, on which class means happen not to help. Our largest KL ratios come from teachers that nearly interpolate their training set. The feature codes are not private: an attacker with paired examples recovers feature directions to about $0.88$ cosine on CIFAR-100. Single-view caches also suffer when students train with stronger augmentation than the stored view~\citep{beyer2022consistent}.
+The student evidence on CIFAR-100 is small. Comparisons of codecs use one seed on held-out data, and we have no single metric that predicts accuracy on both teacher-student pairs. Our largest KL ratios come from teachers that nearly interpolate their training set. The feature codes are not private: an attacker with paired examples recovers feature directions to about $0.88$ cosine on CIFAR-100. Single-view caches also suffer when students train with stronger augmentation than the stored view~\citep{beyer2022consistent}.
 
 ImageNet-1K tests several of these limits at once. There the feature dimension $512$ is below $K - 1 = 999$, multi-crop caches make storage a real constraint, and a ResNet-34 teacher misclassifies about a quarter of images, so labels and clusters disagree. The code and checks for this experiment are fixed in the repository. A rank-124 Pre-PCA table with a two-basis fallback bit takes $40.08$\,MiB for one view of the full training set. Under a budget near $76$\,MiB the comparison is one view at rank 240 ($76.19$\,MiB), two crops at rank 120 ($75.66$\,MiB) and four crops at rank 60 ($75.66$\,MiB), which asks whether bytes are better spent on precision or on more views.
 
@@ -421,7 +421,7 @@ CIFAR-100 students follow the 240-epoch schedule of \citet{tian2020crd}: SGD wit
 
 \begin{table}[h]
 \centering
-\caption{\textbf{Per-seed results behind Table~\ref{tab:boundaries}.}}
+\caption{\textbf{Per-seed results behind Tables~\ref{tab:boundaries} and~\ref{tab:stl10}.}}
 \label{tab:app_perseed}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
@@ -436,6 +436,29 @@ Method & Bytes & s=42 & s=123 & s=456 & Method & Bytes & s=42 & s=123 & s=456 \\
 INT8 $r=32$ & 1.53\,MiB & 68.22 & 68.83 & 68.31 & 4-bit $r=32$ & 78.1\,KiB & 82.00 & 82.28 & 82.51 \\
 FP16 PCA-128 & 12.2\,MiB & 71.06 & 70.36 & 70.26 & INT8 $r=16$ & 78.1\,KiB & 82.11 & 82.75 & 82.49 \\
 Online Rel. & 1.28\,GB & 68.61 & 69.43 & 69.14 & Res.\ L / U & 74.5\,KiB & 81.47 / 81.60 & 82.34 / 81.70 & 81.96 / 82.11 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{STL-10 ResNet-56 to ResNet-20 ($K=10$), test accuracy at the final epoch, three seeds.}}
+\label{tab:stl10}
+\footnotesize
+\begin{tabular}[t]{@{}lrr@{}}
+\toprule
+Target & Size & Top-1 \\
+\midrule
+Cross-entropy & 0 & $80.05_{\pm 0.19}$ \\
+1-bit, $r=128$ & 78\,KiB & $82.16_{\pm 0.34}$ \\
+2-bit, $r=64$ & 78\,KiB & $82.35_{\pm 0.54}$ \\
+4-bit, $r=32$ & 78\,KiB & $82.26_{\pm 0.26}$ \\
+INT8, $r=16$ & 78\,KiB & $82.45_{\pm 0.32}$ \\
+Residual, logits & 74\,KiB & $81.92$ \\
+Residual, both & 74\,KiB & $81.80$ \\
+FP16, $r=64$ & 625\,KiB & $82.05_{\pm 0.45}$ \\
+FP16 logits & 98\,KiB & $81.99_{\pm 0.35}$ \\
+Live, Gram loss & 3.26\,MiB & $82.41_{\pm 0.49}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
