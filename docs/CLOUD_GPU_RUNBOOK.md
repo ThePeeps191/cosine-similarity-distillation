@@ -28,6 +28,7 @@ Recommended primary comparison: `r=124` (1 averaged view, `40.08 MiB` Two-Basis 
   - `IN4`: Exact Contiguous-Window $k$-Sparse flat-tail lower bound $k^*$ far exceeds iso-byte sparse $k$.
   - `IN5`: Spectral RD Law $\sqrt{\Gamma(b)}$ matches $b \in \{1, 2, 4, 8\}$ at equal 32 B/img within `< 0.01` cosine.
   - `IN6`: Label-worth scalar bit amplification $\frac{r}{2}\log_2(G) \gg \log_2(1000) = 9.97$ bits.
+- **First student comparison (four arms, one view, 4 bytes per image):** `baseline`, `global_readout_zkd`, `residual_readout_zkd` (Pre-PCA, no fallback) and `rvq_logits`, all at `--r 16`; then `rvq_class_logits` and `class_mean_logits`. The VQ methods store `r // 4` one-byte stages per row plus about 1 MB of shared logit tables. Run this before the 76 MiB comparison.
 - **IN7–IN9 (Full 100-ep Student Training in `--stage suite`):**
   - `IN7`: Pre-PCA Readout (`L`) beats Global Readout (`G_L`) & Flat Sparse (`P`) at equal bytes while training at plain-CE throughput (`1.5–2.0×` faster than Live Online Z-KD).
   - `IN8`: Unified `U` (Feature + Logit from one cache) adds feature-geometry gain over pure logit readout `L`.

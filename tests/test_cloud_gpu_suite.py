@@ -711,3 +711,40 @@ def test_label_value_rises_when_codebook_is_smaller_than_class_count() -> None:
     assert out["n_fit"] == 6000 and out["n_eval"] == 3000
     assert val[256] <= 8
     assert val[16] is None or val[16] > val[256]
+
+
+def test_vq_logit_targets_extract_decode_and_train(synthetic_imagenet_dir: Path, tmp_path: Path) -> None:
+    """Residual-VQ and class-mean targets: exact row bytes, useful reconstruction, all crop modes, one epoch."""
+    from scripts.run_imagenet_colab import (
+        IndexedImageFolder, _eval_transform, _prepare_vq_logit_runtime, _resolve_or_extract_artifact, _unpack_batch_vq_logits,
+    )
+
+    cpu = torch.device("cpu")
+    teacher = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    ds = IndexedImageFolder(str(synthetic_imagenet_dir / "train"), transform=_eval_transform(32))
+    imgs = torch.stack([ds[i][0] for i in range(len(ds))])
+    y = torch.tensor([ds[i][1] for i in range(len(ds))])
+    with torch.no_grad():
+        true = teacher(imgs)
+    idx = torch.arange(len(ds))
+    err = {}
+    for method in ("class_mean_logits", "rvq_logits", "rvq_class_logits"):
+        common = dict(method=method, data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), r=16, num_crops=2,
+                      batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=teacher)
+        path = _resolve_or_extract_artifact(crop_mode="center_1view", **common)
+        sk = torch.load(path, map_location="cpu", weights_only=False)
+        dec = _unpack_batch_vq_logits(_prepare_vq_logit_runtime(sk["pack"], cpu), idx, y, cpu)
+        assert dec.shape == true.shape and not dec.requires_grad
+        err[method] = float((dec - true).pow(2).mean())
+        if method == "class_mean_logits":
+            assert "codes" not in sk["pack"]
+        else:
+            assert sk["pack"]["codes"].shape == (len(ds), 4) and sk["pack"]["codes"].dtype == torch.uint8
+        fkd = _resolve_or_extract_artifact(crop_mode="fkd_kcrop", **common)
+        s = train_imagenet_student(
+            data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), sketch_path=fkd, method=method, epochs=1, batch_size=8,
+            num_workers=0, num_classes=4, img_size=32, seed=42, run_tag=f"t_{method}",
+        )
+        assert s["completed"] is True
+    assert err["rvq_logits"] < 0.2 * err["class_mean_logits"]
+    assert err["rvq_class_logits"] < 0.2 * err["class_mean_logits"]
