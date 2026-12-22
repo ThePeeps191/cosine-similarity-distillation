@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 import pytest
 import torch
+import torch.nn.functional as F
 import torchvision
 
 from scripts.run_cifar_cuda_port_check import (
@@ -43,6 +44,7 @@ from scripts.run_imagenet_colab import (
     train_imagenet_student,
 )
 from simhash_csd.config import Config
+from simhash_csd.core import dequantize_fingerprints
 
 
 @pytest.fixture(scope="module")
@@ -632,6 +634,65 @@ def test_two_basis_router_ctq_diagnostics_and_equal_budget_arms(synthetic_imagen
     assert len(diag["in5_spectral_rd_32B"]) >= 3
 
 
+def test_exception_index_roundtrip_and_repair(synthetic_imagenet_dir: Path, tmp_path: Path) -> None:
+    """Exception-coded states survive packing, repair corrupted labels, and decode in 2D and 3D tables."""
+    from scripts.run_imagenet_colab import (
+        _estimated_full_imagenet_sketch_mb,
+        _nearest_centroid_states,
+        _pack_exception_index,
+        _unpack_batch_2bit_and_readout,
+        _unpack_exception_index,
+        compute_ctq_imagenet_diagnostics,
+    )
 
+    torch.manual_seed(3)
+    k, d, n = 13, 24, 1300
+    y = torch.arange(n) % k
+    x = 4.0 * F.normalize(torch.randn(k, d), dim=1)[y] + 0.2 * torch.randn(n, d)
+    y_bad = y.clone()
+    y_bad[:260] = (y_bad[:260] + torch.randint(1, k, (260,))) % k
+    state = _nearest_centroid_states(lambda a, b: x[a:b], y_bad, k, d, chunk_n=200)
+    assert torch.equal(state, y)
+    ov = _unpack_exception_index(_pack_exception_index(state, y_bad, k), n, k).long()
+    assert torch.equal(torch.where(ov >= 0, ov, y_bad), state)
+    assert torch.equal(ov >= 0, y_bad != y)
 
+    diag = compute_ctq_imagenet_diagnostics(x, y_bad, torch.randn(k, d), torch.randn(k), r_values=(4, 8), seed=0, n_rotations=1)
+    row = diag["training_rows_state_comparison"]
+    assert row["exception_rate"] == 0.2
+    assert row["zkl"]["exception"] < 0.5 * row["zkl"]["two_basis_min_kl"] < row["zkl"]["label"]
 
+    teacher = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    for crop_mode, crops in (("center_1view", 1), ("fkd_kcrop", 2)):
+        path = extract_imagenet_sketches(
+            str(synthetic_imagenet_dir), str(tmp_path / crop_mode), r=12, crop_mode=crop_mode, num_crops=crops,
+            batch_size=8, num_workers=0, seed=42, tag="exc", img_size=32, teacher_model=teacher, quant_mode="2bit_lloyd",
+            residual_mode="class_residual", residual_pca_mode="pre_pca", residual_fallback="exception",
+            save_classifier_readout=True, num_classes=4,
+        )
+        sk = torch.load(path, map_location="cpu", weights_only=False)
+        assert "fallback_bits" not in sk and "pre_pca_global_basis" not in sk
+        n_rows = sk["packed_bits"][..., 0].numel()
+        n_exc = int((_unpack_exception_index(sk, n_rows, 4) >= 0).sum())
+        assert sk["exception_flags"].numel() == (n_rows + 7) // 8
+        assert sk["exception_states"].numel() == (2 * n_exc + 7) // 8
+
+        # A flagged row must decode with the stored state, whatever label the loader supplies.
+        ro = sk["classifier_readout"]
+        rt = {
+            "packed_bits": sk["packed_bits"], "r": 12, "sigma": float(sk["sigma"]), "lloyd_lut": torch.tensor([-1.5104, -0.4528, 0.4528, 1.5104]),
+            "centroids": dequantize_fingerprints(sk["class_centroids"]), "pre_pca_basis": sk["pre_pca_basis"].float(),
+            "W_proj": dequantize_fingerprints(ro["W_proj"]), "class_logits_res": dequantize_fingerprints(ro["class_logits_res"]),
+            "mean_logits": ro["mean_logits"].float().unsqueeze(0), "state_override": torch.full((n_rows,), 2, dtype=torch.int16),
+        }
+        crop_k = torch.tensor([0, crops - 1]) if crops > 1 else None
+        idx = torch.tensor([0, 1])
+        h_a, z_a = _unpack_batch_2bit_and_readout(rt, idx, torch.tensor([0, 1]), torch.device("cpu"), crop_k=crop_k)
+        rt["state_override"] = None
+        h_b, z_b = _unpack_batch_2bit_and_readout(rt, idx, torch.tensor([2, 2]), torch.device("cpu"), crop_k=crop_k)
+        assert torch.equal(h_a, h_b) and torch.equal(z_a, z_b)
+
+    mb = _estimated_full_imagenet_sketch_mb(
+        124, "multiview_5avg", 1, "2bit_lloyd", "class_residual", "exception", True, residual_pca_mode="pre_pca", exception_rate=0.3,
+    )
+    assert 39.5 < mb < 41.0

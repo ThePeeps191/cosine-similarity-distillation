@@ -21,8 +21,9 @@ Recommended primary comparison: `r=124` (1 averaged view, `40.08 MiB` Two-Basis 
 
 - **IN1–IN6 (Zero-GPU Prospective Diagnostics in `--stage diagnose`, ~2 min):**
   - `IN1`: Zero-parameter Finite-Rank Beta predictor matches rotation-averaged ImageNet 2-bit gain within `< 1.5%` (beating naive $1/\rho_r$).
-  - `IN2`: Exact Pre-PCA Advantage Theorem (`OmitCent` vs `SubspRe`) holds to $<10^{-6}$ and Pre-PCA cuts Z-KL & boosts `WC-Cos` over Global/Post-PCA for $r < \min(d, K-1)$.
+  - `IN2`: Exact Pre-PCA Advantage Theorem (`OmitCent` vs `SubspRe`) holds to $<10^{-4}$ (float32 accumulation over 50k rows) and Pre-PCA cuts Z-KL & boosts `WC-Cos` over Global/Post-PCA for $r < \min(d, K-1)$.
   - `IN3`: Held-out 10k `val/` Q1–Q4 quartile stress test: Two-Basis 1-Bit `min_kl` Router (`+0.24 MiB` total for `pre_pca_global_basis` + `W_proj_global`) achieves **0 dominance violations** against BOTH Global and Pre-PCA simultaneously.
+  - `IN3b`: On the stored training rows at $r=124$, the exception index (`--residual-fallback exception`: one flag per row, 10 bits of nearest-centroid state on flagged rows) has lower mean Z-KL than the two-basis bit, and its cost $1 + 10\hat\pi$ bits is below $\frac{r}{2}\log_2 G$. Reported in `training_rows_state_comparison`. Refuted if either comparison fails.
   - `IN4`: Exact Contiguous-Window $k$-Sparse flat-tail lower bound $k^*$ far exceeds iso-byte sparse $k$.
   - `IN5`: Spectral RD Law $\sqrt{\Gamma(b)}$ matches $b \in \{1, 2, 4, 8\}$ at equal 32 B/img within `< 0.01` cosine.
   - `IN6`: Label-worth scalar bit amplification $\frac{r}{2}\log_2(G) \gg \log_2(1000) = 9.97$ bits.
@@ -107,7 +108,7 @@ python scripts/run_imagenet_colab.py \
 
 Draws 1,000 classes $\times$ 100 images/class strictly from `imagenet/train/` (90k train / 10k pilot-val; note that pretrained `torchvision` ResNet-34 has seen ImageNet train images, so this is a student-level holdout). Executes the 4-phase selection ladder:
 1. **Phase 1 (Crop Control):** `baseline_std`, `baseline_fkd`, and `dual_2bit_global` across `multiview_5avg`, `center_1view`, and budget-feasible `fkd_kcrop` (selecting by gain over matched CE control with 1.0 pp tie-break favoring 1x storage).
-2. **Phase 2 (Codec Control):** Global readout vs. Post-PCA Class-Residual readout vs. **Pre-PCA Class-Residual readout** vs. **Pre-PCA + 1-bit `min_kl` fallback** (any of the four can legitimately win; pilot never writes `locked_imagenet_config.json` unless all 4 phases finish cleanly).
+2. **Phase 2 (Codec Control):** Global readout vs. Post-PCA Class-Residual readout vs. **Pre-PCA Class-Residual readout** vs. **Pre-PCA + 1-bit `min_kl` fallback** vs. **Pre-PCA + exception index** (any of the five can legitimately win; pilot never writes `locked_imagenet_config.json` unless all 4 phases finish cleanly).
 3. **Phase 3 (Consumer Control):** Readout-only (`L`) vs. Unified (`U`).
 4. **Phase 4 (Competitive Controls):** Exact-budget Mixed-Bit Class-Residual Logit PCA (`M`) and Streaming Sparse Top-$k$ INT8 Logits (`P`).
 

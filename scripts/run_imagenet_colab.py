@@ -54,7 +54,7 @@ import os
 import random
 import shutil
 import time
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import torch
@@ -480,6 +480,60 @@ def _pack_2bit_lloyd_nd(proj: torch.Tensor, sigma: float) -> torch.Tensor:
     return packed.reshape(*orig_shape, packed.shape[1])
 
 
+def _nearest_centroid_states(
+    rows: Callable[[int, int], torch.Tensor],
+    labels: torch.Tensor,
+    num_classes: int,
+    dim: int,
+    chunk_n: int = 16384,
+) -> torch.Tensor:
+    """One nearest-centroid reassignment from the given labels, then one refit (no other supervision).
+
+    ``rows(s0, s1)`` returns normalized features for stored rows ``s0:s1``; ``labels`` has one entry
+    per stored row. Classes with no rows are never assigned.
+    """
+    n = int(labels.numel())
+    state = labels.long().clone()
+    for _ in range(2):
+        c_sum = torch.zeros(num_classes, dim, dtype=torch.float64)
+        c_cnt = torch.zeros(num_classes, dtype=torch.long)
+        for s0 in range(0, n, chunk_n):
+            st = state[s0 : s0 + chunk_n]
+            c_sum.index_add_(0, st, rows(s0, min(n, s0 + chunk_n)).double())
+            c_cnt.index_add_(0, st, torch.ones_like(st))
+        cent = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
+        new_state = torch.empty_like(state)
+        for s0 in range(0, n, chunk_n):
+            d2 = torch.cdist(rows(s0, min(n, s0 + chunk_n)).float(), cent)
+            d2[:, c_cnt == 0] = float("inf")
+            new_state[s0 : s0 + chunk_n] = d2.argmin(dim=1)
+        state = new_state
+    return state
+
+
+def _pack_exception_index(state: torch.Tensor, labels: torch.Tensor, num_classes: int) -> dict[str, torch.Tensor]:
+    """One flag per row plus ceil(log2 K) bits of state on rows where the state differs from the label."""
+    flag = (state != labels).numpy()
+    bits = max(1, math.ceil(math.log2(num_classes)))
+    vals = state.numpy()[flag].astype(np.int64)
+    code = ((vals[:, None] >> np.arange(bits - 1, -1, -1)) & 1).astype(np.uint8)
+    return {
+        "exception_flags": torch.from_numpy(np.packbits(flag.astype(np.uint8))),
+        "exception_states": torch.from_numpy(np.packbits(code.reshape(-1))),
+    }
+
+
+def _unpack_exception_index(pack: dict[str, Any], n_rows: int, num_classes: int) -> torch.Tensor:
+    """Dense int16 lookup: stored state on flagged rows, -1 where the label is the state."""
+    bits = max(1, math.ceil(math.log2(num_classes)))
+    flag = np.unpackbits(pack["exception_flags"].numpy())[:n_rows].astype(bool)
+    n_exc = int(flag.sum())
+    code = np.unpackbits(pack["exception_states"].numpy())[: n_exc * bits].reshape(n_exc, bits).astype(np.int64)
+    out = np.full(n_rows, -1, dtype=np.int16)
+    out[flag] = (code << np.arange(bits - 1, -1, -1)).sum(axis=1).astype(np.int16)
+    return torch.from_numpy(out)
+
+
 def _unpack_batch_2bit_and_readout(
     sk_runtime: dict[str, Any],
     idx: torch.Tensor,
@@ -511,6 +565,10 @@ def _unpack_batch_2bit_and_readout(
     raw = q_vals * sigma_r
     is_pre_pca = sk_runtime.get("pre_pca_basis") is not None
     y_dev = labels.to(device=device, dtype=torch.long)
+    if sk_runtime.get("state_override") is not None:
+        ov = sk_runtime["state_override"]
+        ov_b = ov[flat_idx.to(ov.device)].to(device, non_blocking=True).long()
+        y_dev = torch.where(ov_b >= 0, ov_b, y_dev)
 
     fb_flag: torch.Tensor | None = None
     raw_g: torch.Tensor | None = None
@@ -1392,6 +1450,43 @@ def compute_ctq_imagenet_diagnostics(
                 "fallback_rate": round(float((kl_ev_g[mask] < kl_ev_pre[mask]).float().mean().item()), 4),
             }
 
+    # Stored (training) rows: label state vs two-basis fallback bit vs exception index.
+    def _pre_pca_logits(state: torch.Tensor) -> torch.Tensor:
+        cs = torch.zeros(K, d, dtype=torch.float64).index_add_(0, state, x_tr.double())
+        cn = torch.zeros(K, dtype=torch.long).index_add_(0, state, torch.ones_like(state))
+        m_s = dequantize_fingerprints(quantize_fingerprints((cs / cn.clamp(min=1).unsqueeze(1).double()).float(), mode="int8"))
+        u_s = x_tr - m_s[state]
+        _, ev_s = torch.linalg.eigh(u_s.double().T @ u_s.double())
+        R_s = ev_s[:, -r_ref:].float() @ make_random_matrix(r_ref, r_ref, seed=seed + 17, orthogonal=True)
+        W_s = dequantize_fingerprints(quantize_fingerprints((rms * (W @ R_s)).float(), mode="int8"))
+        cl_s = dequantize_fingerprints(quantize_fingerprints((rms * (m_s @ W.T)).float(), mode="int8"))
+        e_s = u_s @ R_s
+        return ml + cl_s[state] + _q2_deq(e_s, max(math.sqrt(float(e_s.pow(2).mean().item())), 1e-8)) @ W_s.T
+
+    state_x = _nearest_centroid_states(lambda a, b_: x_tr[a:b_], y_tr, K, d)
+    lg_state = {
+        "global": ml + _q2_deq(x_tr @ R_t_ref, sg_ref) @ W_t_ref.T,
+        "label": _pre_pca_logits(y_tr),
+        "exception": _pre_pca_logits(state_x),
+    }
+    kl_state = {k_: _zkl_vec(p_tr, v) for k_, v in lg_state.items()}
+    use_g = kl_state["global"] < kl_state["label"]
+    lg_state["two_basis_min_kl"] = torch.where(use_g.unsqueeze(1), lg_state["global"], lg_state["label"])
+    kl_state["two_basis_min_kl"] = torch.minimum(kl_state["global"], kl_state["label"])
+    exc_rate = float((state_x != y_tr).float().mean().item())
+    joint = torch.bincount(y_tr * K + state_x, minlength=K * K).double().view(K, K)
+    p_joint = joint / joint.sum()
+    p_cond = joint / joint.sum(dim=1, keepdim=True).clamp(min=1.0)
+    h_s_given_y = float(-(p_joint * p_cond.clamp(min=1e-300).log2()).sum().item())
+    training_state = {
+        "r_ref": r_ref,
+        "exception_rate": round(exc_rate, 4),
+        "exception_bits_per_row": round(1.0 + exc_rate * math.ceil(math.log2(max(2, K))), 3),
+        "entropy_state_given_label_bits": round(h_s_given_y, 3),
+        "zkl": {k_: round(float(v.mean().item()), 5) for k_, v in kl_state.items()},
+        "wc_cos": {k_: round(_wc_cos_standardized(z_tr, logit_standardize(v), y_tr, K), 4) for k_, v in lg_state.items()},
+    }
+
     # IN4: Contiguous-Window Flat-Tail Lower Bound on a subsample of rows (fast & exact)
     n_sp = min(2048, N)
     p_sp = p_tr[:n_sp].numpy().astype(np.float64)
@@ -1459,6 +1554,7 @@ def compute_ctq_imagenet_diagnostics(
             "violations_vs_pre_pca": viol_pre,
             "quartiles": quartiles,
         },
+        "training_rows_state_comparison": training_state,
         "in4_sparse_flat_tail": {
             "r_ref": r_ref,
             "target_pre_pca_zkl": target_kl,
@@ -1565,6 +1661,12 @@ def run_offline_diagnostics(
     print(
         f"  IN3 ({r3['eval_split']}, r={r3['r_ref']}): Z-KL Glob={r3['zkl_global']:.4f} | Pre-PCA={r3['zkl_pre_pca']:.4f} | "
         f"Two-Basis 1-bit={r3['zkl_two_basis_min_kl']:.4f} (fb={100*r3['fallback_rate']:.1f}%, viol={r3['violations_vs_global']}/{r3['violations_vs_pre_pca']})"
+    )
+    ts = ctq_diag["training_rows_state_comparison"]
+    print(
+        f"  STATE (train, r={ts['r_ref']}): Z-KL label={ts['zkl']['label']:.4f} | two-basis bit={ts['zkl']['two_basis_min_kl']:.4f} | "
+        f"exception={ts['zkl']['exception']:.4f} at {ts['exception_bits_per_row']:.2f} bits/row (rate {100*ts['exception_rate']:.1f}%, "
+        f"H(S|Y)={ts['entropy_state_given_label_bits']:.2f}) | WC-Cos label/exception={ts['wc_cos']['label']:.3f}/{ts['wc_cos']['exception']:.3f}"
     )
     print(f"Saved -> {out_path} and {ctq_path}", flush=True)
     return diag
@@ -1887,7 +1989,8 @@ def extract_imagenet_sketches(
     assert quant_mode in ("1bit", "2bit_lloyd")
     assert residual_mode in ("none", "class_residual")
     assert residual_pca_mode in ("post_pca", "pre_pca")
-    assert residual_fallback in ("none", "argmax", "norm", "min_kl")
+    assert residual_fallback in ("none", "argmax", "norm", "min_kl", "exception")
+    assert residual_fallback != "exception" or (residual_mode == "class_residual" and quant_mode != "1bit")
     os.makedirs(work_dir, exist_ok=True)
     train_root = os.path.join(data_dir, "train")
     expected_n, expected_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
@@ -2047,6 +2150,17 @@ def extract_imagenet_sketches(
     m_hat_full: torch.Tensor | None = None
     extra_artifacts: dict[str, Any] = {}
 
+    # Conditioning state per stored row: the label, or its exception-coded nearest-centroid correction.
+    states_all = labels_all.unsqueeze(1).expand(-1, M).reshape(-1).contiguous()
+    if residual_fallback == "exception":
+        feats_flat = feats.reshape(-1, C_T)
+        row_labels = states_all
+        states_all = _nearest_centroid_states(
+            lambda a, b: (feats_flat[a:b].float() - mean) / rms_val, row_labels, K_cls, C_T, chunk_n=chunk_n,
+        )
+        extra_artifacts.update(_pack_exception_index(states_all, row_labels, K_cls))
+        extra_artifacts["exception_rate"] = round(float((states_all != row_labels).float().mean().item()), 4)
+
     if is_pre_pca:
         # Pre-PCA full-d INT8 class centroids -> residual-subspace FP64 covariance PCA+RandOrth
         c_sum_full = torch.zeros(K_cls, C_T, dtype=torch.float64)
@@ -2055,7 +2169,7 @@ def extract_imagenet_sketches(
             s1 = min(N, s0 + chunk_n)
             dc = feats[s0:s1].reshape(-1, C_T).float() - mean
             uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
-            yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+            yc = states_all[s0 * M : s1 * M]
             c_sum_full.index_add_(0, yc, uc.double())
             c_cnt_full.index_add_(0, yc, torch.ones_like(yc))
         m_full = (c_sum_full / c_cnt_full.clamp(min=1).unsqueeze(1).double()).float()
@@ -2068,7 +2182,7 @@ def extract_imagenet_sketches(
                 s1 = min(N, s0 + chunk_n)
                 dc = feats[s0:s1].reshape(-1, C_T).float() - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
-                yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                yc = states_all[s0 * M : s1 * M]
                 u_res = (uc - m_hat_full[yc]).double()
                 cov += u_res.T @ u_res
             cov /= float(max(1, total_rows))
@@ -2172,7 +2286,7 @@ def extract_imagenet_sketches(
                     dc = feats[s0:s1].reshape(-1, C_T).float() - mean
                     uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
                     phi_c = uc @ R
-                    yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                    yc = states_all[s0 * M : s1 * M]
                     c_sum.index_add_(0, yc, phi_c.double())
                     c_cnt.index_add_(0, yc, torch.ones_like(yc))
                 m_c = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
@@ -2193,7 +2307,7 @@ def extract_imagenet_sketches(
                 dc = feats[s0:s1].reshape(-1, C_T).float() - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
                 phi_c = uc @ R_global
-                yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                yc = states_all[s0 * M : s1 * M]
                 e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else ((uc @ R) - m_hat[yc])
                 glob_sq_sum += float(phi_c.pow(2).sum().item())
                 if residual_fallback in ("argmax", "norm") and fb_mask_all is not None:
@@ -2232,7 +2346,7 @@ def extract_imagenet_sketches(
                 dc = f_flat - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
                 phi_c = uc @ R_global
-                yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
+                yc = states_all[s0 * M : s1 * M]
                 e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else ((uc @ R) - m_hat[yc])
                 pk_r = _pack_2bit_lloyd_nd(e_c, sigma_r)
                 if fb_mask_all is not None:
@@ -2669,6 +2783,10 @@ def train_imagenet_student(
                 "pre_pca_global_basis": sk["pre_pca_global_basis"].to(device=device, dtype=torch.float32) if "pre_pca_global_basis" in sk else None,
                 "fallback_bits": sk["fallback_bits"].to(device) if "fallback_bits" in sk else None,
                 "fallback_sigma_g": float(sk["fallback_sigma_g"].item()) if "fallback_sigma_g" in sk else 0.0,
+                "state_override": (
+                    _unpack_exception_index(sk, int(np.prod(sk["packed_bits"].shape[:-1])), num_classes).to(device)
+                    if "exception_flags" in sk else None
+                ),
                 "W_proj": dequantize_fingerprints(sk["classifier_readout"]["W_proj"], device=device) if "classifier_readout" in sk else None,
                 "W_proj_global": dequantize_fingerprints(sk["classifier_readout"]["W_proj_global"], device=device) if ("classifier_readout" in sk and "W_proj_global" in sk["classifier_readout"]) else None,
                 "class_logits_res": dequantize_fingerprints(sk["classifier_readout"]["class_logits_res"], device=device) if ("classifier_readout" in sk and "class_logits_res" in sk["classifier_readout"]) else None,
@@ -3163,8 +3281,13 @@ def _estimated_full_imagenet_sketch_mb(
     residual_pca_mode: str = "post_pca",
     feat_dim: int = 512,
     n_img: int = 1281167,
+    exception_rate: float = 0.30,
 ) -> float:
-    """Exact full-ImageNet (1,281,167 images) tensor-payload estimate in MiB matching extract_imagenet_sketches."""
+    """Full-ImageNet (1,281,167 images) tensor-payload estimate in MiB matching extract_imagenet_sketches.
+
+    Exact for every mode except ``exception``, whose size depends on the share of rows that leave
+    their label's cluster; ``exception_rate`` is the planning value.
+    """
     m = num_crops if crop_mode == "fkd_kcrop" else 1
     if save_classifier_readout is None:
         save_classifier_readout = (residual_mode == "class_residual")
@@ -3183,7 +3306,11 @@ def _estimated_full_imagenet_sketch_mb(
             total_b += num_classes * (r + 4)
             if residual_mode == "class_residual" and residual_pca_mode == "pre_pca":
                 total_b += num_classes * (num_classes + 2)
-        if residual_fallback != "none":
+        if residual_fallback == "exception":
+            n_rows = n_img * m
+            state_bits = max(1, math.ceil(math.log2(num_classes)))
+            total_b += (n_rows + 7) // 8 + (math.ceil(exception_rate * n_rows) * state_bits + 7) // 8
+        elif residual_fallback != "none":
             total_b += (n_img * m + 7) // 8 + 4
             if residual_mode == "class_residual" and residual_pca_mode == "pre_pca" and r < feat_dim:
                 total_b += 2 * feat_dim * r
@@ -3302,12 +3429,13 @@ def run_heldout_pilot(
             if gain_fkd >= gain_1x[best_cm] + fkd_tiebreak_pp:
                 best_cm, best_r = "fkd_kcrop", fkd_r
 
-        # Phase 2: Codec control (Global vs Post-PCA vs Pre-PCA vs Pre-PCA+min_kl — any can legitimately win!)
+        # Phase 2: Codec control (Global vs Post-PCA vs Pre-PCA vs Pre-PCA+min_kl vs Pre-PCA+exception index: any can legitimately win!)
         p2_specs = [
             ("codec_glob_ro", "global_readout_zkd", "none", "post_pca", "none"),
             ("codec_post_ro", "residual_readout_zkd", "class_residual", "post_pca", "none"),
             ("codec_pre_ro", "residual_readout_zkd", "class_residual", "pre_pca", "none"),
             ("codec_pre_fb_minkl", "residual_readout_zkd", "class_residual", "pre_pca", "min_kl"),
+            ("codec_pre_exception", "residual_readout_zkd", "class_residual", "pre_pca", "exception"),
         ]
         for k2, meth2, rm2, pm2, fb2 in p2_specs:
             _run_4p(k2, meth2, best_cm, best_r, res_m=rm2, pca_m=pm2, fb_m=fb2)
@@ -3700,7 +3828,7 @@ def main() -> None:
     p.add_argument("--quant-mode", default="2bit_lloyd", choices=["1bit", "2bit_lloyd"])
     p.add_argument("--residual-mode", default="class_residual", choices=["none", "class_residual"])
     p.add_argument("--residual-pca-mode", default="pre_pca", choices=["post_pca", "pre_pca"])
-    p.add_argument("--residual-fallback", default="min_kl", choices=["none", "argmax", "norm", "min_kl"])
+    p.add_argument("--residual-fallback", default="min_kl", choices=["none", "argmax", "norm", "min_kl", "exception"])
     p.add_argument("--logit-loss", default="zkd", choices=["zkd", "dkd"])
     p.add_argument("--sparse-top-m", type=int, default=0, help="0 = auto-matched to exact locked codec bytes")
     p.add_argument("--target-total-bytes", type=int, default=0)
