@@ -332,13 +332,13 @@
     "PR2": {
       "seed42": {
         "holds": false,
-        "n_arms": 3
+        "n_arms": 4
       }
     },
     "PR3": {
       "seed42": {
         "holds": false,
-        "n_arms": 3
+        "n_arms": 4
       }
     }
   }

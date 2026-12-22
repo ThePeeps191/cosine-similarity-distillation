@@ -88,6 +88,27 @@
       "storage_bytes": 203812,
       "storage_str": "199.04 KB",
       "sec_per_epoch": 19.03
+    },
+    "bt_r8x4_mid_pca_r16_ro": {
+      "cfg_hash": "17704e8ef765",
+      "n_seeds": 1,
+      "seeds": [
+        42
+      ],
+      "seed_map": {
+        "42": 75.08
+      },
+      "sec_map": {
+        "42": 19.12
+      },
+      "val_last_mean": 75.08,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        75.08
+      ],
+      "storage_bytes": 212208,
+      "storage_str": "207.23 KB",
+      "sec_per_epoch": 19.12
     }
   }
 }
