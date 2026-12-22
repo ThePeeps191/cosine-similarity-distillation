@@ -17,7 +17,7 @@ On the centroid-fitting index set $\mathcal{I}$, for any class-indexed vectors $
 Let $\mathcal{I}_c = \{i \in \mathcal{I} : y_i = c\}$ and $N_c = |\mathcal{I}_c|$. By definition of $\mu_c$, $\sum_{i\in \mathcal{I}_c} u_i = \sum_{i\in \mathcal{I}_c} h_i - N_c \mu_c = 0$ for every nonempty class $c$. Summing over classes gives $\mathbb{E}_N\langle u_i, w_{y_i}\rangle = \frac{1}{N}\sum_c \langle \sum_{i\in \mathcal{I}_c} u_i, w_c\rangle = 0$. (Note: on held-out rows $i \notin \mathcal{I}$, class means differ from training centroids, so exact orthogonality holds strictly on $\mathcal{I}$.)
 \end{proof}
 
-\begin{restate}[Proposition~\ref{prop:cond_dist} --- Exact Class-Conditional Distortion Identity]
+\begin{restate}[Proposition~\ref{prop:cond_dist}: Exact Class-Conditional Distortion Identity]
 Let $D_G = D(\{h_i\}, Q_G)$ and $D_R = D(\{v_i\}, Q_R)$ be the empirical normalized distortions of global quantization $\hat{h}_i^G = Q_G(h_i)$ and residual quantization $\hat{h}_i^R = \tilde{\mu}_{y_i} + Q_R(v_i)$. Then on $\mathcal{I}$, the projected-space MSEs $\mathcal{E}_G = \mathbb{E}_N\|\hat{h}_i^G - h_i\|_2^2$ and $\mathcal{E}_R = \mathbb{E}_N\|\hat{h}_i^R - h_i\|_2^2$ satisfy
 \begin{equation}
     \mathcal{E}_G = \eta_r D_G, \qquad \mathcal{E}_R = \eta_r(\rho_r + \varepsilon_\mu) D_R, \qquad G_{\mathrm{proj}} = \frac{\mathcal{E}_G}{\mathcal{E}_R} = \frac{D_G}{(\rho_r + \varepsilon_\mu)D_R},
@@ -37,15 +37,46 @@ Because the encoder subtracts the identical decoded centroid $\tilde{\mu}_{y_i}$
 For full-space reconstruction in $\mathbb{R}^d$, $P = RR^\top$ is an orthogonal projector satisfying $R^\top(I_d - P) = 0$. By Pythagoras, $\|x_i - R\hat{h}_i\|_2^2 = \|(I_d - P)x_i\|_2^2 + \|h_i - \hat{h}_i\|_2^2$. Since $\mathbb{E}_N\|x_i\|_2^2 = 1$, $\mathbb{E}_N\|(I_d - P)x_i\|_2^2 = 1 - \eta_r$, giving $\mathcal{E}_G^{\mathrm{full}} = 1 - \eta_r + \mathcal{E}_G$, $\mathcal{E}_R^{\mathrm{full}} = 1 - \eta_r + \mathcal{E}_R$, and the attenuation identity for $G_{\mathrm{full}} - 1$. Neither identity assumes Gaussian coordinates or independent quantization noise.
 \end{proof}
 
-\subsection{Pre-PCA Residual Subspace Corollary and Centroid Scaling}
+\subsection{Pre-PCA Residual Subspaces: Proof of Theorem~\ref{thm:prepca}}
+\label{app:prepca}
 
-When $r < \min(d, K-1)$, total-feature PCA spends its leading singular vectors representing between-class centroids rather than within-class structure. Subtracting full-$d$ INT8 centroids $\tilde{M}_{y_i} \in \mathbb{R}^d$ \emph{before} fitting an orthonormal residual basis $R_u \in \mathbb{R}^{d\times r}$ on $u_i^{\mathrm{full}} = x_i - \tilde{M}_{y_i}$ (with full-space residual energy $\rho_{\mathrm{full}} = \mathbb{E}_N\|u_i^{\mathrm{full}}\|_2^2$ and residual retained variance $\eta_r^{\mathrm{res}} = \mathbb{E}_N\|R_u^\top u_i^{\mathrm{full}}\|_2^2 / \rho_{\mathrm{full}}$) yields
+Let $\Sigma_B = \mathbb{E}_N[M_{y_i}M_{y_i}^\top]$ and $\Sigma_W = \mathbb{E}_N[(x_i - M_{y_i})(x_i - M_{y_i})^\top]$ with exact full-dimensional class means $M_c = \mathbb{E}_N[x_i \mid y_i = c]$. Lemma~\ref{lem:emp_orth} in $\mathbb{R}^d$ gives $\Sigma_T = \mathbb{E}_N[x_i x_i^\top] = \Sigma_B + \Sigma_W$.
+
+\begin{restate}[Theorem~\ref{thm:prepca}: Pre-PCA Advantage Decomposition]
+Let $P_T$ and $P_W$ be top-$r$ principal projectors of $\Sigma_T$ and $\Sigma_W$. Without quantization, coding class residuals in the total-feature basis with projected centroids (Post-PCA) and coding them in the residual basis with full-dimensional centroids (Pre-PCA) have truncation errors satisfying
+\begin{equation}
+    E_{\mathrm{Post}} - E_{\mathrm{Pre}} = \operatorname{tr}[(I-P_T)\Sigma_B] + \operatorname{tr}[(P_W - P_T)\Sigma_W],
+\end{equation}
+with both terms nonnegative. The intermediate codec that keeps full-dimensional centroids and the total-feature basis (Mid-PCA) removes exactly the first term.
+\end{restate}
+\begin{proof}
+Post-PCA reconstructs $P_T x_i$, so $E_{\mathrm{Post}} = \operatorname{tr}[(I-P_T)\Sigma_T]$. Pre-PCA reconstructs $M_{y_i} + P_W(x_i - M_{y_i})$, so $E_{\mathrm{Pre}} = \operatorname{tr}[(I-P_W)\Sigma_W]$. Substituting $\Sigma_T = \Sigma_B + \Sigma_W$ and adding and subtracting $\operatorname{tr}[P_T\Sigma_W]$ gives the identity. The first term is nonnegative because $I - P_T$ and $\Sigma_B$ are positive semidefinite. The second is nonnegative because $P_W$ maximizes $\operatorname{tr}[P\Sigma_W]$ over rank-$r$ orthogonal projectors (Ky Fan). Mid-PCA reconstructs $M_{y_i} + P_T(x_i - M_{y_i})$ with error $\operatorname{tr}[(I-P_T)\Sigma_W]$, which differs from $E_{\mathrm{Post}}$ by the first term only.
+\end{proof}
+
+The theorem replaces a dimensional rule with a spectral one. The condition $r < K-1$ permits $P_T$ to miss centroid energy but does not force it: the gain is large only when $\Sigma_B$ has energy outside the top-$r$ span of $\Sigma_T$, and it vanishes when that span already contains the centroids and the leading eigenspaces of $\Sigma_W$ and $\Sigma_T$ agree. With INT8 centroids and a 2-bit residual code, the deployed Pre-PCA error is
 \begin{equation}
     \mathcal{E}_{\mathrm{Pre\text{-}PCA}}^{\mathrm{full}} = \rho_{\mathrm{full}}\!\left[(1 - \eta_r^{\mathrm{res}}) + \eta_r^{\mathrm{res}} D_R^{\mathrm{res}}\right],
 \end{equation}
-scaling down \emph{both} truncation and quantization distortion by $\rho_{\mathrm{full}}$. For readout-only deployment, Pre-PCA stores INT8 full-$d$ class logits $Q_8(s_x \tilde{M} W_T^\top)$ ($K(K+2)$\,B) plus $Q_8(s_x W_T R_u)$ ($K(r+2)$\,B); for unified feature+logit deployment, it additionally stores $\tilde{M}$ ($K(d+2)$\,B) and FP16 $R_u$ ($2dr$\,B). On ResNet-32$\times$4 ($d=256, K=100, \rho_{\mathrm{full}}=0.149$), Pre-PCA cuts full-space MSE by $4.65\times$--$5.62\times$ and training Z-KL by $13.1\times$--$22.4\times$ at $r \in \{8, 16, 32\}$ ($2.2$--$8.3$\,B/img readout-only), while converging to Post-PCA ($1.00\times$--$1.02\times$) once $r \ge K$.
+where $\rho_{\mathrm{full}} = \mathbb{E}_N\|x_i - \tilde{M}_{y_i}\|_2^2$ includes the deployed centroid error and $\eta_r^{\mathrm{res}}$ is the residual energy fraction retained by $R_u$. A readout-only cache stores INT8 class logits $Q_8(s_x \tilde{M} W_T^\top)$ ($K(K+2)$\,B) and $Q_8(s_x W_T R_u)$ ($K(r+2)$\,B). Decoding features as well requires $\tilde{M}$ ($K(d+2)$\,B) and FP16 $R_u$ ($2dr$\,B). On ResNet-32$\times$4 ($d=256$, $K=100$, $\rho_{\mathrm{full}}=0.149$), Pre-PCA lowers full-space MSE relative to Post-PCA by $5.62\times$, $4.92\times$ and $4.65\times$ at $r = 16, 28, 32$, and by $1.02\times$ at $r=124$.
 
-For the controlled centroid-scaling family $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} yields $\mathbb{E}_N\|h_i(\alpha)\|_2^2 = \eta_r[\rho_r + \alpha^2(1-\rho_r)]$ and $\rho_r(\alpha) = \rho_r / [\rho_r + \alpha^2(1-\rho_r)]$: exact-centroid residual MSE stays invariant across $\alpha$, while global MSE grows monotonically with $\alpha^2$.
+\subsection{Centroid Scaling}
+For $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} gives $\mathbb{E}_N\|h_i(\alpha)\|_2^2 = \eta_r[\rho_r + \alpha^2(1-\rho_r)]$ and $\rho_r(\alpha) = \rho_r / [\rho_r + \alpha^2(1-\rho_r)]$. With exact centroids, residual MSE does not depend on $\alpha$. Global input energy grows with $\alpha^2$, but global \emph{distortion} need not be monotone for every distribution, because it depends on where coordinates fall relative to the thresholds. The monotone growth in Figure~\ref{fig:mechanism}(b) is a measurement on these features.
+
+\subsection{Value of a Conditioning State: Proof of Proposition~\ref{prop:state_value}}
+\label{app:state_value}
+
+\begin{restate}[Proposition~\ref{prop:state_value}: Value and Price of a Conditioning State]
+Let $D_b$ be the distortion of the $2^b$-level Gaussian Lloyd--Max quantizer and suppose $c_b = 4^b D_b$ is nondecreasing on the bit widths considered. Lowering scalar distortion by a factor $G \ge 1$ at fixed rank $r$ without conditioning costs at least $\frac{r}{2}\log_2 G$ additional bits per row. A state $S$ that achieves the same factor by conditioning can be sent losslessly, given a side variable $Y$ already held by the decoder, with $H(S \mid Y)$ bits per row plus vanishing overhead. Conditioning therefore lowers the rate whenever
+\begin{equation}
+    \tfrac{r}{2}\log_2 G > H(S \mid Y).
+\end{equation}
+\end{restate}
+\begin{proof}
+If $b' > b$ satisfies $D_b / D_{b'} \ge G$, then $G \le (c_b/c_{b'})4^{b'-b} \le 4^{b'-b}$, so $b'-b \ge \frac{1}{2}\log_2 G$ per coordinate and $\frac{r}{2}\log_2 G$ per row. Coding $S$ losslessly with $Y$ available at both encoder and decoder costs $H(S \mid Y)$ bits per row asymptotically.
+\end{proof}
+Numerically $c_1,\dots,c_6 = 1.454, 1.880, 2.211, 2.432, 2.565, 2.639$, increasing toward the high-resolution limit $\pi\sqrt{3}/2 = 2.721$. The proposition bounds fixed-rate \emph{scalar} coding. An ideal vector coder could exploit the cluster structure of $h_i$ without being told $S$, and conditioning would then save at most $I(h_i; S) \le \log_2 K$ bits~\citep{gray1973new}. The gap between $\frac{r}{2}\log_2 G$ and $\log_2 K$ is the inefficiency of scalar quantization on clustered features.
+
+Three regimes follow. With reliable labels, $S = Y$ and $H(S\mid Y) = 0$. With labels that disagree with the teacher's cluster on a fraction $\pi$ of rows, uniformly over the other classes, $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters fitted to the teacher features.
 
 % ============================================================================
 \section{Finite-Rank Spherical Quantization Predictor}
@@ -61,7 +92,7 @@ Let $O$ be Haar-distributed on $\mathcal{O}(r)$ ($r \ge 2$). For any fixed vecto
 By Haar invariance, $Oa/n$ is uniform on $\mathbb{S}^{r-1}$ and equals $G/\|G\|_2$ in law for $G \sim \mathcal{N}(0, I_r)$. Setting $X = G_1^2 \sim \operatorname{Gamma}(\frac{1}{2}, 2)$ and $Y = \sum_{j=2}^r G_j^2 \sim \operatorname{Gamma}(\frac{r-1}{2}, 2)$ independent, $V = X/(X+Y)$ has density $v^{-1/2}(1-v)^{(r-3)/2}/\mathrm{B}(\frac{1}{2}, \frac{r-1}{2})$ on $(0,1)$, and $\operatorname{sign}(G_1)$ is symmetric and independent of $G_1^2$. (In code, \texttt{torch.linalg.qr} without diagonal sign correction differs from exact Haar by column sign flips, which cancel because $Q_2$ is odd.)
 \end{proof}
 
-\begin{restate}[Proposition~\ref{prop:spherical_pred} --- Zero-Parameter Finite-Rank Spherical Distortion Predictor]
+\begin{restate}[Proposition~\ref{prop:spherical_pred}: Zero-Parameter Finite-Rank Spherical Distortion Predictor]
 Under $O \sim \operatorname{Haar}(\mathcal{O}(r))$, the exact expected 2-bit MSE on $X = \{a_i\}_{i\in\mathcal{I}}$ with norms $n_i = \|a_i\|_2$ and rotation-invariant scale $s$ is $\mathcal{D}_r(X) = \frac{1}{N}\sum_{i\in\mathcal{I}} \Psi_r(n_i; s)$, where $\Psi_r(0; s) = r s^2 \ell_1^2$ and for $n > 0$, with $\nu = \frac{r-1}{2}$, $z_n = \min\{1, ts/n\}$, $M_m(z) = \mathrm{B}_{z^2}(\frac{m+1}{2}, \nu)/\mathrm{B}(\frac{1}{2}, \nu)$, and $m_r = M_1(1) = \Gamma(r/2)/[\sqrt{\pi}\Gamma((r+1)/2)]$,
 \begin{equation}
     \Psi_r(n; s) = n^2 + r s^2\!\left[\ell_1^2 M_0(z_n) + \ell_2^2(1 - M_0(z_n))\right] - 2rns\!\left[\ell_1 M_1(z_n) + \ell_2(m_r - M_1(z_n))\right].
@@ -72,7 +103,7 @@ Because $\|Oa_i\|_2 = n_i$ is invariant under $O \in \mathcal{O}(r)$, $s$ is det
 \end{proof}
 
 \paragraph{Qualifications.}
-In Proposition~\ref{prop:cond_dist}, naive $1/\rho_r$ overestimates $G_{\mathrm{proj}}$ iff $D_R > D_G$ (which occurs when residual norms are more heavy-tailed than global norms; early in training the reverse can hold, e.g., R56 epoch~5 has $D_R = 0.1367 < D_G = 0.1413$). When centroids are INT8-quantized after rotation, $v_i(O)$ depends weakly on $O$ ($\varepsilon_\mu \sim 10^{-5}$), and the core codec fits PCA on up to $15{,}000$ rows while the offline predictor uses all training rows. Empirically, $\mathcal{D}_r(H)/\mathcal{D}_r(U)$ predicts observed gains within $0.13\%$--$0.44\%$ across all six primary teacher caches ($1.37\%$ at $r=64$ on R32$\times$4), and with $0.60\%$ median ($0.87\%$ mean, $3.60\%$ max at STL-10 epoch~50) relative error across all $23$ longitudinal training checkpoints.
+In Proposition~\ref{prop:cond_dist}, naive $1/\rho_r$ overestimates $G_{\mathrm{proj}}$ iff $(\rho_r + \varepsilon_\mu) D_R > \rho_r D_G$, which for $\varepsilon_\mu \sim 10^{-5}$ is effectively $D_R > D_G$ (this occurs when residual norms are more heavy-tailed than global norms; early in training the reverse can hold, e.g., R56 epoch~5 has $D_R = 0.1367 < D_G = 0.1413$). The Haar expectation is exact for inputs fixed independently of $O$. INT8 centroids are quantized after rotation, so $v_i(O)$ depends weakly on $O$, and the reported predictions take the measured $\varepsilon_\mu \sim 10^{-5}$ as input. The formula predicts a ratio of expected errors, which we compare with errors averaged over five rotations. Finally, the core codec fits PCA on up to $15{,}000$ rows while the offline predictor uses all training rows. Empirically, $\mathcal{D}_r(H)/\mathcal{D}_r(U)$ predicts observed gains within $0.13\%$--$0.44\%$ across all six primary teacher caches ($1.37\%$ at $r=64$ on R32$\times$4), and with $0.60\%$ median ($0.87\%$ mean, $3.60\%$ max at STL-10 epoch~50) relative error across all $23$ longitudinal training checkpoints.
 
 % ============================================================================
 \section{Affine Readout Spectrum, Standardized KL Bounds, and 1-Bit Routing}
@@ -87,7 +118,8 @@ Let $W_T \in \mathbb{R}^{K\times d}$ and $b_T \in \mathbb{R}^K$ be the teacher's
 \end{equation}
 Let $P_c \in \mathbb{R}^{(K-1)\times K}$ project onto the $(K-1)$ non-target coordinates for class $c$, $J = I_K - \frac{1}{K}\mathbf{1}\mathbf{1}^\top$, $s(\ell) = \|J\ell\|_2/\sqrt{K-1}$, and $Z_\varepsilon(\ell) = J\ell/(s(\ell)+\varepsilon)$ ($\varepsilon = 10^{-7}$). Write $z_i = Z_\varepsilon(\ell_i)$, $\hat{z}_i = Z_\varepsilon(\hat{\ell}_i)$, $\Delta z_i = \hat{z}_i - z_i$, $p_t = \operatorname{softmax}((z_i + t\Delta z_i)/T)$, Fisher covariance $F(p) = \operatorname{diag}(p) - pp^\top$, and scaled KL $\mathcal{K}_T(z_i, \hat{z}_i) = T^2\operatorname{KL}(p_0 \| p_1)$.
 
-\begin{restate}[Proposition~\ref{prop:readout_kl} --- Readout Spectral Bound and Standardized KL Certificate]
+\begin{proposition}[Readout Spectral Bound and Standardized KL Certificate]
+\label{prop:readout_kl}
 Let $H_c = P_c \tilde{A} = U_c \Sigma_c V_c^\top$ and $C_c = \mathbb{E}_N[e_i e_i^\top \mid y_i = c]$. Then:
 \begin{enumerate}\setlength{\itemsep}{2pt}
     \item The quantization-induced non-target logit MSE satisfies $L_q = \mathbb{E}_N\|H_{y_i} e_i\|_2^2 = \sum_{c=1}^K p_c \sum_j \sigma_j^2(H_c)\, v_{cj}^\top C_c v_{cj} \le \|\tilde{A}\|_2^2\,\mathbb{E}_N\|e_i\|_2^2$, and total non-target MSE satisfies $(\sqrt{L_q}-\sqrt{L_0})^2 \le L_{\mathrm{total}} \le (\sqrt{L_q}+\sqrt{L_0})^2$, where $L_0$ aggregates the non-quantization terms in Eq.~\eqref{eq:readout_err}.
@@ -101,28 +133,56 @@ Let $H_c = P_c \tilde{A} = U_c \Sigma_c V_c^\top$ and $C_c = \mathbb{E}_N[e_i e_
         T^2\log\max\!\left\{1,\; 1 + \frac{m_2}{2} + \frac{m_3}{6} + \frac{e^{\xi_{\min}} m_4}{24}\right\} \le \mathcal{K}_T \le T^2\log\!\left(1 + \frac{m_2}{2} + \frac{m_3}{6} + \frac{e^{\xi_{\max}} m_4}{24}\right).
     \end{equation}
 \end{enumerate}
-\end{restate}
+\end{proposition}
 \begin{proof}
 Part~(1) follows from conditioning on $y_i = c$ and applying the cyclic trace property and Cauchy--Schwarz. Part~(2) is direct algebra from $J\mathbf{1}=0$. For Part~(3), let $\psi(t) = T^2\log\sum_j \exp((z_j + t\Delta z_j)/T)$, so $\psi'(t) = T p_t^\top \Delta z$, $\psi''(t) = \Delta z^\top F(p_t)\Delta z = \operatorname{Var}_{p_t}(\Delta z)$, and $\psi'''(t) = \frac{1}{T}\mathbb{E}_{p_t}[(\Delta z - \mathbb{E}_{p_t}\Delta z)^3]$. Because $\mathcal{K}_T = \psi(1) - \psi(0) - \psi'(0)$, Taylor's integral remainder gives the integral identity and $\mathcal{R} = \frac{1}{2T}\int_0^1 (1-t)^2 \mathbb{E}_{p_t}[(\Delta z - \mathbb{E}_{p_t}\Delta z)^3]\,dt$. For any random variable supported on an interval of length $L = \operatorname{osc}(\Delta z)$, the maximum absolute third central moment is $\frac{L^3}{6\sqrt{3}}$ (attained at a two-point Bernoulli distribution with $p = \frac{1}{2} \pm \frac{1}{2\sqrt{3}}$); integrating $\frac{1}{2T}\int_0^1 (1-t)^2 dt = \frac{1}{6T}$ yields $|\mathcal{R}| \le \frac{\operatorname{osc}(\Delta z)^3}{36\sqrt{3}T}$. Popoviciu's inequality gives $\operatorname{Var}_{p_t}(\Delta z) \le \frac{1}{4}\operatorname{osc}(\Delta z)^2 \le \frac{1}{2}\|J\Delta z\|_2^2$, whence $\mathcal{K}_T \le \frac{1}{4}\|J\Delta z\|_2^2$. Finally, $\mathcal{K}_T = T^2\log \mathbb{E}_{p_0}[e^\xi]$ and $1 + \xi + \frac{\xi^2}{2} + \frac{\xi^3}{6} + \frac{e^{\xi_{\min}}\xi^4}{24} \le e^\xi \le 1 + \xi + \frac{\xi^2}{2} + \frac{\xi^3}{6} + \frac{e^{\xi_{\max}}\xi^4}{24}$ (with $\mathbb{E}_{p_0}[\xi]=0$) yield the fourth-order certificate, verified with $0/90{,}000$ violations across R56 and R32$\times$4 training caches (\texttt{artifacts/summary\_icml\_spectral\_and\_cert.json}).
 \end{proof}
 
-\subsection{Label-Reliability Failure Condition and Exact 1-Bit Routing}
+\subsection{Label-Reliability Failure Condition, 1-Bit Routing, and Exception Coding}
+\label{app:routing}
 
 Let $\mathcal{M}$ be the subset of mis-conditioned rows with fraction $\pi = \Pr_N(\mathcal{M})$ and clean complement $\mathcal{C} = \mathcal{M}^c$. Writing $a_D(\pi) = D_{G,\mathcal{C}} - D_{R,\mathcal{C}}$, $b_D(\pi) = D_{R,\mathcal{M}} - D_{G,\mathcal{M}}$, $a_L(\pi) = L_{G,\mathcal{C}} - L_{R,\mathcal{C}}$, and $b_L(\pi) = L_{R,\mathcal{M}} - L_{G,\mathcal{M}}$ (which depend implicitly on $\pi$ because centroids and $s_R$ are refitted on the conditioning labels), total expectation gives the implicit failure condition under which residual coding simultaneously lowers average feature MSE yet worsens average predictive Z-KL:
 \begin{equation}
     \frac{a_L(\pi)}{a_L(\pi) + b_L(\pi)} < \pi < \frac{a_D(\pi)}{a_D(\pi) + b_D(\pi)} \qquad (a_D, b_D, a_L, b_L > 0).
 \end{equation}
-Because every 2-bit output satisfies $\|Q_s(v)\|_2 \le \ell_2 s\sqrt{r}$, any row whose conditioning label $c'$ differs from its true cluster $c$ incurs the saturation floor $\|e_i^R\|_2^2 \ge (\|\mu_c^\star - \tilde{\mu}_{c'}\|_2 - \|u_i\|_2 - \ell_2 s_R \sqrt{r})_+^2$. Adding a 1-bit routing flag $g_i \in \{0,1\}$ (+$0.125$\,B/row + 4\,B global scale $s_G$) gives two guarantees:
+Because every 2-bit output satisfies $\|Q_s(v)\|_2 \le \ell_2 s\sqrt{r}$, any row whose conditioning label $c'$ differs from its true cluster $c$ incurs the saturation floor $\|e_i^R\|_2^2 \ge (\|\mu_c^\star - \tilde{\mu}_{c'}\|_2 - \|u_i\|_2 - \ell_2 s_R \sqrt{r})_+^2$. Two repairs are available.
 \begin{enumerate}\setlength{\itemsep}{2pt}
-    \item \textbf{Encoder-optimal fixed-codebook routing ($g_i^L = \mathbf{1}\{\mathcal{K}_{T,i}^G < \mathcal{K}_{T,i}^R\}$):} Merging the already-packed fixed-scale global and residual bitstreams guarantees $\mathcal{K}_{T,i}^{g^L} = \min\{\mathcal{K}_{T,i}^G, \mathcal{K}_{T,i}^R\}$ pointwise on every row $i$ (verified with $0/45{,}000$ violations on both R56 and R32$\times$4 at $T=2$).
-    \item \textbf{Zero-logit Haar-spherical norm routing ($g_i^{\mathrm{norm}} = \mathbf{1}\{\|v_i\|_2 > \|h_i\|_2\}$):} Under $O \sim \operatorname{Haar}(\mathcal{O}(r))$, routing rows with $\|v_i\|_2 > \|h_i\|_2$ to global coding yields exact expected MSE $\frac{1}{N}\sum_{i : g_i=0}\Psi_r(\|v_i\|_2; s_R) + \frac{1}{N}\sum_{i : g_i=1}\Psi_r(\|h_i\|_2; s_G)$, replacing every large-norm mis-conditioned residual input $\|v_i\|_2$ by the strictly smaller norm $\|h_i\|_2$ (when fewer than $64$ training rows trigger fallback, our code fits $s_G$ on all training rows to avoid small-sample scale variance, affecting at most $63/N$ of rows).
+    \item \textbf{Fallback bit.} Store $g_i = \mathbf{1}\{\mathcal{K}_{T,i}^G < \mathcal{K}_{T,i}^R\}$ ($0.125$\,B/row plus a 4\,B global scale) and merge the two already-packed fixed-scale streams. By construction $\mathcal{K}_{T,i}^{g} = \min\{\mathcal{K}_{T,i}^G, \mathcal{K}_{T,i}^R\}$ on every encoded row; the count of $0/45{,}000$ violations on each architecture is an implementation check. The guarantee refers to the fallback stream that is actually stored. A one-basis Pre-PCA router falls back to global coding \emph{in the residual basis} $R_u$, so it can still lose to the separately fitted Global codec: at $r=16$ and $10\%$ corruption this happens on $5.2\%$ of ResNet-32$\times$4 rows and $6.3\%$ of ResNet-56 rows. Storing the total-feature basis and its readout head as well (two-basis router) removes these rows, while mean Z-KL changes little ($0.1341 \to 0.1334$ and $0.0956 \to 0.0944$).
+    \item \textbf{Exception index.} Fit centroids on the given labels, reassign each row to its nearest centroid, refit once, and store the resulting state $S_i$ only where $S_i \ne y_i$: one flag per row and $\lceil\log_2 K\rceil$ bits per flagged row, i.e.\ $1 + \hat{\pi}\lceil\log_2 K\rceil$ bits. This plain fixed-length code sits $0.4$--$0.9$ bits above $H(S \mid Y)$ in the noisy settings of Table~\ref{tab:exception}. The decoder never discards the conditioning, so clean-label fidelity returns.
 \end{enumerate}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Repairing corrupted conditioning labels at $r=16$ (training rows, $T^2$Z-KL at $T=2$).} Global coding without labels gives $0.9504$ (R32$\times$4) and $0.2598$ (R56). Values from \texttt{artifacts/summary\_icml\_unified\_metrics.json}.}
+\label{tab:exception}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & \multicolumn{4}{c}{$T^2$Z-KL} & \multicolumn{2}{c}{WC-Cos} & Exception \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+Label noise $\pi$ & Pre-PCA & 1-basis bit & 2-basis bit & Exception & Pre-PCA & Exception & bits / $H(S|Y)$ \\
+\midrule
+R32$\times$4, $0\%$ & 0.0454 & 0.0454 & 0.0454 & 0.0454 & 0.656 & 0.655 & 1.00 / 0.00 \\
+R32$\times$4, $5\%$ & 0.1750 & 0.0885 & 0.0872 & 0.0454 & 0.607 & 0.655 & 1.35 / 0.50 \\
+R32$\times$4, $10\%$ & 0.2762 & 0.1341 & 0.1334 & 0.0454 & 0.557 & 0.655 & 1.70 / 0.98 \\
+R32$\times$4, $20\%$ & 0.4159 & 0.2336 & 0.2326 & 0.0454 & 0.479 & 0.655 & 2.40 / 1.87 \\
+R32$\times$4, $40\%$ & 0.5981 & 0.4546 & 0.4521 & 0.0454 & 0.393 & 0.655 & 3.80 / 3.44 \\
+\midrule
+R56, $10\%$ & 0.1334 & 0.0956 & 0.0944 & 0.0822 & 0.671 & 0.716 & 1.73 / 1.01 \\
+R56, $40\%$ & 0.1972 & 0.1609 & 0.1607 & 0.0823 & 0.597 & 0.715 & 3.82 / 3.46 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The teacher here was trained on clean labels and only the conditioning labels are corrupted. The exception index therefore repairs disagreement between the label and the teacher's cluster. It does not repair a teacher that has itself fitted noisy labels.
 
 % ============================================================================
 \section{Exact Contiguous-Window Flat-Tail Floor and Storage Ledger}
 \label{app:sparse_bytes}
 
-\begin{restate}[Theorem~\ref{thm:sparse_lower} --- Exact Contiguous-Window $k$-Sparse Flat-Tail Lower Bound]
+\begin{theorem}[Contiguous-Window Floor for Flat-Tail Sparse Codes]
+\label{thm:sparse_lower}
 Fix a teacher distribution $p \in \Delta^{K-1}$ and support size $1 \le k < K$. For any retained support $S \subset \{1,\dots,K\}$ with $|S|=k$, let $\mathcal{Q}_S = \{q \in \Delta^{K-1} : q_j = q_{j'} \text{ for all } j, j' \notin S\}$ be the set of flat-tail distributions on $S^c$, and let $\tau(S) = \sum_{j\notin S} p_j$. Then:
 \begin{equation}
     \min_{q \in \mathcal{Q}_S} \operatorname{KL}(p \| q) = \tau(S)\!\left[\log(K-k) - H(p_{S^c}/\tau(S))\right],
@@ -131,13 +191,13 @@ attained uniquely at $q_j^* = p_j$ ($j \in S$) and $q_j^* = \tau(S)/(K-k)$ ($j \
 \begin{equation}
     \mathcal{B}_k(p) = \min_{|S|=k,\; q\in\mathcal{Q}_S} \operatorname{KL}(p \| q) = \min_{0 \le s \le k} \tau_s\!\left[\log(K-k) - H(p_{(s+1:s+K-k)}/\tau_s)\right].
 \end{equation}
-\end{restate}
+\end{theorem}
 \begin{proof}
 For fixed $S$, let $m = K - k$, $\tau = \tau(S)$, and $\gamma = \sum_{j\notin S} q_j$. Assuming $\operatorname{supp}(p) \subseteq \operatorname{supp}(q)$ (otherwise $\operatorname{KL}=\infty$), expanding $\operatorname{KL}(p\|q)$ gives
 \begin{equation}
     \operatorname{KL}(p \| q) = \underbrace{\sum_{j\in S} p_j \log\frac{p_j}{q_j} + \tau\log\frac{\tau}{\gamma}}_{\operatorname{KL}(p^\sharp \| q^\sharp) \ge 0} + \tau\sum_{j\notin S}\frac{p_j}{\tau}\log\!\left(m\frac{p_j}{\tau}\right) = \operatorname{KL}(p^\sharp \| q^\sharp) + \tau\!\left[\log m - H(p_{S^c}/\tau)\right],
 \end{equation}
-with equality iff $q_j = p_j$ ($j\in S$) and $\gamma = \tau$. For minimizing over all $|S|=k$, note that $\operatorname{KL}(p \| q^*) = \sum_{j\notin S} [p_j \log(p_j/\bar{p}_{S^c}) - (p_j - \bar{p}_{S^c})]$ is a sum of scalar Bregman divergences $d_\phi(p_j, c)$ ($\phi(u) = u\log u$) around the mean $c = \bar{p}_{S^c} = \tau(S)/m$. For any fixed $c > 0$, $u \mapsto d_\phi(u, c)$ is strictly convex on $[0,1]$, so its sublevel sets are intervals; therefore the $m$ points $p_j$ minimizing $\sum_{j\in T} d_\phi(p_j, c)$ for optimal $c = \bar{p}_T$ must form a contiguous block $T = \{s+1, \dots, s+m\}$ in sorted order. Evaluating the exact contiguous-window minimum over all $k+1$ windows on CIFAR-100 yields $k^* = 52/100$ on R56 training rows ($38/100$ val) and $k^* = 54/100$ on R32$\times$4 training rows ($6/100$ val; repaired by 1-bit fallback).
+with equality iff $q_j = p_j$ ($j\in S$) and $\gamma = \tau$. For minimizing over all $|S|=k$, note that $\operatorname{KL}(p \| q^*) = \sum_{j\notin S} [p_j \log(p_j/\bar{p}_{S^c}) - (p_j - \bar{p}_{S^c})]$ is a sum of scalar Bregman divergences $d_\phi(p_j, c)$ ($\phi(u) = u\log u$) around the mean $c = \bar{p}_{S^c} = \tau(S)/m$. For any fixed $c > 0$, $u \mapsto d_\phi(u, c)$ is strictly convex on $[0,1]$, so its sublevel sets are intervals; therefore the $m$ points $p_j$ minimizing $\sum_{j\in T} d_\phi(p_j, c)$ for optimal $c = \bar{p}_T$ must form a contiguous block $T = \{s+1, \dots, s+m\}$ in sorted order. Evaluating the exact contiguous-window minimum over all $k+1$ windows on CIFAR-100 yields $k^* = 52/100$ on R56 training rows ($38/100$ val) and $k^* = 54/100$ on R32$\times$4 training rows ($6/100$ val; repaired by the fallback bit). The crossover compares mean KL over rows. The bound concerns flat omitted tails and does not cover sparse codecs with structured tail priors, and its optimizer need not be attainable after logit standardization.
 \end{proof}
 
 \subsection{Exact Tensor-Payload Byte Formulas}
@@ -151,22 +211,29 @@ Let $L = N M$ be the stored row count ($M=1$ for single/averaged views, $M=K_{\m
 \end{align}
 
 % ============================================================================
-\section{Exact Spectral Rate-Distortion Law for Equal-Byte Bit Allocation}
+\section{Spectral Rate-Distortion Law for Equal-Byte Bit Allocation}
 \label{app:spectral_rd}
 
-Consider encoding globally centered unit-norm representations $x_i \in \mathbb{R}^d$ under a fixed per-sample bit budget $\beta = r b$ (so rank $r = \beta / b$ trades directly against bit-width $b \in \{1, 2, 4, 8\}$), using top-$r$ PCA followed by a Haar rotation $R \in \mathbb{R}^{d\times r}$ ($r \le d$) and an odd scalar quantizer with gain-optimal normalized distortion $D_b$. Define the effective squared cosine $\Gamma(b) = \eta_{\beta/b}(1 - D_b)$.
+Consider a fixed per-sample budget $\beta = r b$, so rank $r = \beta / b$ trades against bit width $b \in \{1, 2, 4, 8\}$, using top-$r$ PCA, a Haar rotation, and an odd scalar quantizer. Two distortions must be kept apart. The ordinary NMSE $D_b$ of Proposition~\ref{prop:cond_dist} compares $\hat{h}_i$ with $h_i$ at the decoder's own scale. The gain-optimal distortion compares directions only:
+\begin{equation}
+    1 - D_{\mathrm{gain},b} = \frac{(\mathbb{E}_N\langle h_i, \hat{h}_i\rangle)^2}{\mathbb{E}_N\|h_i\|_2^2\;\mathbb{E}_N\|\hat{h}_i\|_2^2}.
+\end{equation}
+They coincide for a centroid-condition (Lloyd--Max) quantizer on its design distribution, where $\mathbb{E}[h\hat{h}] = \mathbb{E}[\hat{h}^2]$ gives $1 - D_{\mathrm{gain},b} = 1 - D_b$, and differ in general. Define $\Gamma(b) = \eta_{\beta/b}(1 - D_{\mathrm{gain},b})$.
 
-\begin{restate}[Theorem~\ref{thm:spectral_rd} --- Exact Spectral Rate-Distortion and Bit-Doubling Laws]
-For any orthonormal $R \in \mathbb{R}^{d\times r}$ ($r \le d$) with retained variance $\eta_r$ and any decoder $\hat{h}_i$ with gain-optimal normalized distortion $1 - D_b = (\mathbb{E}_N\langle h_i, \hat{h}_i\rangle)^2 / (\mathbb{E}_N\|h_i\|_2^2\,\mathbb{E}_N\|\hat{h}_i\|_2^2)$:
+\begin{restate}[Theorem~\ref{thm:spectral_rd}: Spectral Rate-Distortion, Bit Doubling, and Collapse Floor]
+For orthonormal $R \in \mathbb{R}^{d\times r}$ ($r \le d$) with retained variance $\eta_r$ and any decoder $\hat{h}_i$:
 \begin{enumerate}\setlength{\itemsep}{2pt}
-    \item \textbf{Exact reconstruction law:} $\min_{\gamma \in \mathbb{R}} \mathbb{E}_N\|x_i - \gamma R\hat{h}_i\|_2^2 = 1 - \Gamma(b)$, and $\sqrt{\Gamma(b)}$ is the aggregate cosine between $x_i$ and $R\hat{h}_i$.
-    \item \textbf{Bit-doubling rule:} Doubling $b \to 2b$ (halving rank $r \to r/2$) strictly improves $\Gamma$ iff $\bar{\varepsilon}(r) = \log_2(\eta_r / \eta_{r/2}) < q_b = \log_2((1 - D_{2b})/(1 - D_b))$. For Gaussian Lloyd-Max, $q_1 = 0.471$, $q_2 = 0.164$, and $q_4 = 0.017$; whenever $\bar{\varepsilon}(r)$ is nondecreasing as $r$ halves, $\Gamma(b)$ is unimodal (inverted-U).
-    \item \textbf{Overcomplete 1-bit blocks ($r = md$):} With $m$ independent Haar blocks and $\alpha_1^2 = 1 - D_1 = 2/\pi$, the expected squared cosine satisfies $\cos^2 = m\alpha_1^2 / (1 + (m-1)\alpha_1^2)$.
-    \item \textbf{Collapse-induced spectral floor ($K-1 \le r \le d$):} For globally centered features with within-class energy fraction $\rho$, $\eta_r \ge 1 - \rho\frac{d - r}{d - K + 1}$.
+    \item $\min_{\gamma \in \mathbb{R}} \mathbb{E}_N\|x_i - \gamma R\hat{h}_i\|_2^2 = 1 - \Gamma(b)$, and $\sqrt{\Gamma(b)}$ is the aggregate cosine between $\{x_i\}$ and $\{R\hat{h}_i\}$.
+    \item Doubling $b \to 2b$ (halving $r$) improves $\Gamma$ iff $\bar{\varepsilon}(r) = \log_2(\eta_r / \eta_{r/2}) < q_b = \log_2((1 - D_{\mathrm{gain},2b})/(1 - D_{\mathrm{gain},b}))$. If $\bar{\varepsilon}(r)$ is nondecreasing as $r$ halves and $q_b$ decreases in $b$, $\Gamma$ is unimodal in $b$.
+    \item For top-$r$ PCA with $K-1 \le r \le d$, $K-1 < d$, and within-class energy fraction $\rho$ of globally centered features, $\eta_r \ge 1 - \rho\frac{d - r}{d - K + 1}$.
 \end{enumerate}
 \end{restate}
 \begin{proof}
-(1) Because $R^\top R = I_r$, $\langle x_i, R\hat{h}_i\rangle = \langle h_i, \hat{h}_i\rangle$ and $\|R\hat{h}_i\|_2 = \|\hat{h}_i\|_2$; minimizing $\mathbb{E}_N\|x_i\|_2^2 - 2\gamma\mathbb{E}_N\langle h_i, \hat{h}_i\rangle + \gamma^2\mathbb{E}_N\|\hat{h}_i\|_2^2$ over $\gamma$ yields $1 - \eta_r(1 - D_b) = 1 - \Gamma(b)$. (2) Taking $\log_2$ gives $\log_2\Gamma(2b) - \log_2\Gamma(b) = q_b - \bar{\varepsilon}(r)$; since $q_b$ strictly decreases in $b$, a nondecreasing $\bar{\varepsilon}(r)$ yields at most one sign change. (3) By Haar rotational invariance, each block decoder satisfies $\mathbb{E}[\hat{x}_k \mid x] = c x$ with $c^2 / \mathbb{E}\|\hat{x}_k\|_2^2 = \alpha_1^2$, so averaging $m$ independent blocks scales signal by $m^2 c^2$ and variance by $m(1 - \alpha_1^2) + m^2\alpha_1^2$, giving $m\alpha_1^2 / (1 + (m-1)\alpha_1^2)$. (4) The class-centroid span has dimension at most $K-1$ and captures all $(1-\rho)$ between-class energy; the top $r - (K-1)$ remaining PCA eigenvectors capture at least a $\frac{r-(K-1)}{d-(K-1)}$ fraction of the remaining $\rho$ within-class energy, leaving truncation at most $\rho\frac{d-r}{d-K+1}$.
+(1) Because $R^\top R = I_r$, $\langle x_i, R\hat{h}_i\rangle = \langle h_i, \hat{h}_i\rangle$ and $\|R\hat{h}_i\|_2 = \|\hat{h}_i\|_2$. Minimizing $1 - 2\gamma\mathbb{E}_N\langle h_i, \hat{h}_i\rangle + \gamma^2\mathbb{E}_N\|\hat{h}_i\|_2^2$ over $\gamma$ yields $1 - \eta_r(1 - D_{\mathrm{gain},b})$. (2) Taking logarithms gives $\log_2\Gamma(2b) - \log_2\Gamma(b) = q_b - \bar{\varepsilon}(r)$, which changes sign at most once under the stated monotonicity. (3) The centroid span has dimension at most $K-1$ and contains all $(1-\rho)$ between-class energy. A rank-$r$ projector that covers this span and the best $r-K+1$ remaining directions retains at least a $\frac{r-K+1}{d-K+1}$ fraction of the residual energy outside it, and PCA retains at least as much.
 \end{proof}
 
-Verified with zero fitted parameters across $16$ equal-byte configurations spanning 1,024-d BGE-large, 64-d STL-10, 64-d CIFAR-100 R56, and 256-d CIFAR-100 R32$\times$4 (\texttt{artifacts/summary\_icml\_spectral\_and\_cert.json}), $\sqrt{\Gamma(b)}$ matches empirical full-space reconstruction cosine within $0.0001$--$0.0090$ across all $16$ settings, explaining both BGE-large's sharp 2-bit optimum ($0.767 / \mathbf{0.846} / 0.809 / 0.711$) and STL-10's collapse-bounded high-fidelity plateau ($\eta_{16}=0.964$, cosines $0.880$--$0.992$).
+\paragraph{Constants.} Gaussian Lloyd--Max codebooks give $D_1, D_2, D_4 = 0.3634, 0.1175, 0.0095$, and our per-row max-abs INT8 quantizer is assigned the diagnostic value $D_8 \approx 2.5\times 10^{-4}$. The resulting doubling thresholds are $q_1 = 0.4712$, $q_2 = 0.1665$, and $q_4 = 0.0134$.
+
+\paragraph{Overcomplete 1-bit blocks.} When $r = md > d$, averaging $m$ independent Haar sign blocks gives, for large $d$, $\cos^2 \approx m\alpha_1^2 / (1 + (m-1)\alpha_1^2)$ with $\alpha_1^2 = 2/\pi$. This is an approximation: a single block has $\mathbb{E}[\cos^2] = \frac{1}{d} + \frac{d-1}{d}\frac{2}{\pi}$ exactly, and the multi-block expression replaces an expected ratio by a ratio of expectations. At $d=64$, $m=2$ it predicts a cosine of $0.8820$ against a measured $0.8800$.
+
+\paragraph{What the experiments measure.} Part~(1) is exact for the aggregate cosine. Figure~\ref{fig:headless}(a) reports the mean per-row cosine, for which $\sqrt{\Gamma(b)}$ is an approximation. Across $16$ configurations (four bit widths on each of four caches: BGE-large, STL-10 R56, CIFAR-100 R56, CIFAR-100 R32$\times$4) the two differ by $0.0001$--$0.0090$ (\texttt{artifacts/summary\_icml\_spectral\_and\_cert.json}). Part~(3) is a floor and can be loose: for STL-10 R56 with $\rho \approx 0.263$ it guarantees $\eta_{16} \ge 0.77$, and the measured value is $0.964$.

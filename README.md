@@ -2,19 +2,21 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](paper/template.pdf)
-[![Tests](https://img.shields.io/badge/pytest-69%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-70%20passed-brightgreen.svg)](tests/)
 
-Offline knowledge distillation replaces a live teacher with a stored target table, turning distillation into a rate-distortion problem: **where do standard quantizers spend their bits, and what does the student actually use?**
+Offline knowledge distillation runs the teacher once, stores its outputs, and trains students from the stored table. This repository studies where a quantizer should spend the bits of that table, and which part of the stored signal a student uses.
 
-We establish one unifying geometric law covering both supervised classifiers and headless foundation models:
+The codec subtracts the centroid of a conditioning state (the class label, a corrected label, or a cluster), projects the residual with PCA, rotates it at random, and stores 2 bits per coordinate.
 
-$$\mathcal{E} = \underbrace{(1 - \eta_r)}_{\text{PCA truncation}} + \underbrace{\eta_r (\rho_r + \varepsilon_\mu) D_b}_{\text{conditioned quantization}}, \qquad \Gamma(b) = \eta_{\beta/b}(1 - D_b)$$
+**What we find** (numbers are generated from [`artifacts/`](artifacts/) and checked by `scripts/check_paper_parity.py`):
 
-- **Class-Conditional Bit & Subspace Allocation (P1–P2):** Trained classifiers concentrate $65\%$--$86\%$ of penultimate feature energy in between-class centroids already identified by the training label. Subtracting INT8 centroids before 2-bit Lloyd--Max quantization scales MSE by the within-class energy fraction $\rho_r$ and finite-rank Haar norm geometry—predicting measured 2-bit gains within **$0.13\%$--$0.44\%$** across 6 teacher caches (including ViT-B/16) and **$0.60\%$ median ($3.60\%$ max)** across **23 longitudinal training checkpoints** with **zero fitted parameters** (including non-monotone drops where classical $\mathrm{NC}_1$ falls while compression gain shrinks).
-- **Low-Rate Pre-PCA Breakaway ($r < \min(d, K-1)$):** Subtracting full-$d$ INT8 centroids *before* fitting the residual PCA basis scales down both truncation and quantization by $\rho_{\mathrm{full}}$, cutting CIFAR-100 ResNet-32$\times$4 standardized readout KL by **$20.9\times$--$22.4\times$** over global 2-bit coding at $2.2$--$4.2$\,B/img ($r \in \{8, 16\}$) and scaling ImageNet-1K ($K=1000$) to **$39.8$\,MiB (1-view)** / **$75.5$\,MiB (4-crop)** vs.\ $2.44$--$9.77$\,GiB for FP16 logits.
-- **Label-Reliability Failure & Exact 1-Bit Routing (P3):** Stronger collapse raises both clean gain and sensitivity to conditioning label error—on ResNet-32$\times$4, $5\%$ label noise still gives $2.19\times$ lower feature MSE while making predictive Z-KL $2.1\times$ *worse*. Appending a single `min_kl` routing bit per row ($+0.125$\,B/row) guarantees pointwise dominance ($0/45{,}000$ violations), cutting noisy Z-KL $9.8\times$ and dominating every held-out teacher-confidence quartile.
-- **Headless Spectral Rate-Distortion Law (P4):** For label-free teachers ($\rho_r = 1$), $\sqrt{\Gamma(b)} = \sqrt{\eta_{\beta/b}(1 - D_b)}$ predicts full-space cosine within **$0.0001$--$0.0090$** across 16 equal-byte configs with zero fitted parameters—explaining both BGE-large's sharp 2-bit optimum ($70.52$ STS-B Test Spearman at $1.53$\,MiB, matching $8\times$ larger FP16 PCA-128 at $7.0\times$ live speed) and STL-10's collapse-bounded plateau ($81.80\%$--$82.45\%$ across all codecs).
-- **What Students Actually Use (P5–P6):** Instance-level within-class residuals are essential (destroying them via centroids, class means, or within-class shuffling drops accuracy $2.0$--$3.8$\,pp below intact caches). Above the fidelity threshold, consumer geometry (unified feature + readout decoding from one sketch) drives larger student gains than further reducing training KL.
+- **The gain from conditioning is predictable.** It depends on the within-class energy fraction and the distribution of feature norms. With no fitted parameters the median error is 0.60% (maximum 3.60%) over 23 training checkpoints, against 1.95% (16.03%) for the simple estimate $1/\rho_r$. The gain can shrink while neural collapse deepens, and the predictor follows that too.
+- **At low rates, condition before PCA.** On ResNet-32×4 at ranks 8 to 32 this lowers training KL by 17 to 22× relative to a global code. At least 97% of the reduction in truncation error over post-PCA conditioning is class-centroid energy that PCA would have dropped.
+- **A conditioning state has a value and a price.** It pays when the scalar bits it saves, $\frac{r}{2}\log_2 G$, exceed $H(S\mid Y)$. For corrupted labels this leads to an exception index that keeps clean-label fidelity at up to 40% corruption (1.7 bits per row at 10%).
+- **Lower KL does not guarantee better students.** Targets with only class means train worse than no distillation. Over eight codecs, a within-class logit cosine correlates 0.98 (Spearman) with student accuracy, against 0.76 for total KL. The metric was chosen on those runs. Predictions for new runs were locked in [`artifacts/prereg_student_ranking.json`](artifacts/prereg_student_ranking.json) before any of them finished.
+- **Without labels, bit width trades against rank.** For BGE-large at 32 bytes per sentence the theory selects 2 bits at rank 128. The students match those trained on an 8× larger FP16 cache.
+
+Limits: CIFAR-100 codec comparisons currently use one seed on a 5k validation split, the largest KL ratios come from teachers that nearly interpolate their training set, and ImageNet-1K has not been run.
 
 ---
 
@@ -54,15 +56,15 @@ uv venv .venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
 
-# 1. Verify all 69 unit tests and 23 active module imports (CPU, ~25s)
+# 1. Verify the unit tests and active module imports (CPU, ~25s)
 pytest tests/ -v
 python scripts/check_imports.py
 
-# 2. Verify zero-parameter theory, certificates, and regenerate all 8 paper figures (CPU)
+# 2. Verify zero-parameter theory, certificates, and regenerate the paper figures (CPU)
 python main.py
 
-# 3. Run breakthrough causal probes (BGE equal-MSE, R32x4 low-rate Pre-PCA, R56 breakthroughs)
-python scripts/run_breakthrough_probes.py --stage all
+# 3. Low-rate student arms, then score the locked predictions (predict_student_ranking.py --score)
+python scripts/run_breakthrough_probes.py --stage r32x4_lowrate_prepca --seeds 42
 
 # 4. Run confirmatory 3-seed unified Z-KD matrices (leak-free FINAL-epoch teachers)
 python scripts/run_icml_confirmatory.py --stage teachers
@@ -76,7 +78,7 @@ python scripts/run_imagenet_colab.py --stage diagnose --data-dir /data/imagenet 
 python scripts/run_imagenet_colab.py --stage pilot --data-dir /data/imagenet --work-dir /out/imagenet --pilot-mode icml_4phase
 python scripts/run_imagenet_colab.py --stage suite --data-dir /data/imagenet --work-dir /out/imagenet
 
-# 6. Compile the LaTeX paper (9 main pages + Appendices A–H, zero warnings)
+# 6. Compile the LaTeX paper
 tectonic paper/template.tex
 ```
 
@@ -102,20 +104,24 @@ cosine-similarity-distillation/
 │   ├── run_breakthrough_probes.py        # BGE equal-MSE causal probe, R32x4/R56 low-rate Pre-PCA & U_from_M
 │   ├── run_icml_confirmatory.py          # Fresh FINAL teachers, longitudinal NC1, 3-seed unified Z-KD matrices
 │   ├── eval_student_linear_probe.py      # Held-out student->teacher linear, Procrustes, Gram & norm probes
-│   ├── generate_icml_figures.py          # Generates all 8 300-dpi paper & appendix figures from artifacts/*.json
+│   ├── generate_icml_figures.py          # Generates the vector figures from artifacts/*.json
 │   ├── run_cifar_cuda_port_check.py      # Cloud-GPU pre-flight FP32/BF16 port check
 │   ├── run_imagenet_colab.py             # Memory-safe streaming ImageNet-1K suite (Pre-PCA + min_kl + mixed-bit)
-│   ├── check_imports.py                  # Verifies all 23 active library and script imports
+│   ├── predict_student_ranking.py        # Locks and scores predictions of student accuracy
+│   ├── verify_external_teachers.py       # Predictor test on third-party CIFAR-100 networks
+│   ├── verify_icml_unified_metrics.py    # WC-Cos, Pre-PCA terms, label-noise repairs, phase diagram
+│   ├── check_paper_parity.py             # Compares paper numbers with artifacts/*.json
+│   ├── check_imports.py                  # Verifies all active library and script imports
 │   └── archive/                          # Archived Phase-1/2 exploration scripts
 ├── artifacts/                            # Tracked summary JSONs & auditable 74.5 KiB STL-10 sketch
 ├── docs/CLOUD_GPU_RUNBOOK.md             # Preregistered cloud GPU runbook (CIFAR port check + ImageNet-1K)
 ├── paper/
-│   ├── template.tex                      # Main manuscript (9 main pages + Appendices F–H; \ifanonymous toggle)
+│   ├── template.tex                      # Main manuscript and Appendices F–H (\ifanonymous toggle)
 │   ├── appendices_theory.tex             # Complete proofs & byte ledger (Appendices A–E)
-│   ├── references.bib                    # Bibliography (55 references)
-│   ├── template.pdf                      # Compiled 18-page PDF (0 errors, 0 warnings)
-│   └── fig*.png                          # 8 generated 300-dpi publication figures
-└── tests/                                # 69 unit tests covering codecs, Pre-PCA, min_kl, streaming mixed-bit & parity
+│   ├── references.bib                    # Bibliography
+│   ├── template.pdf                      # Compiled PDF
+│   └── fig*.pdf                          # Generated vector figures
+└── tests/                                # Unit tests covering codecs, Pre-PCA, min_kl, streaming mixed-bit & parity
 ```
 
 ## License

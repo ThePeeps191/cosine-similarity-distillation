@@ -149,11 +149,13 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     # 4. Strict post-rewrite parity gates (Opus #5, Opus #6, Astra #8 audit list)
     check("Wyner--Ziv" not in tex_all and "Wyner-Ziv" not in tex_all, "Replace Wyner-Ziv with Gray conditional rate-distortion", strict_only=True)
     check("0.4712" in tex_all or "0.1665" in tex_all, "Theorem 2 bit-doubling constants harmonized (0.4712/0.1665/0.0134)", strict_only=True)
-    check("16 configurations" in tex_all, "Clarify '16 configurations across 4 caches' instead of '16 caches'", strict_only=True)
+    check("16$ configurations" in tex_all, "Clarify '16 configurations across 4 caches' instead of '16 caches'", strict_only=True)
     check("3\\times 10^{-4}" in tex_all or "3e-4" in tex_all, "Appendix F NLP LR 3e-4 & 5 epochs match run_nlp_bge_bench.py", strict_only=True)
     check("2.5" in tex_all and "5.0" in tex_all, "Appendix F Unified feature weights (lam_rel=2.5, lam_pt=5.0) match code", strict_only=True)
     check("1.55\\times" in tex_all, "R56 timing 1.55x (6.92 vs 10.72 s/ep) accurately reported", strict_only=True)
-    check("fig_phase_and_prepca_decomp" in tex_main, "2D Causal Phase Diagram + Pre-PCA Theorem figure cited in main TeX", strict_only=True)
+    for fig in ("fig1_mechanism", "fig2_predictor", "fig3_lowrate", "fig4_state", "fig5_students", "fig6_headless"):
+        check(f"{fig}.pdf" in tex_main, f"{fig}.pdf cited in main TeX", strict_only=True)
+    check("---" not in re.sub(r"%.*", "", tex_main) and "\u2014" not in tex_all, "No em dashes in the paper", strict_only=True)
     check("Within-Class" in tex_main or "WC-Cos" in tex_main, "WC-Cos predictor metric discussed in main TeX", strict_only=True)
     check("k$-means" in tex_main or "k-means" in tex_main, "Unsupervised BGE k-means Pre-PCA result reported in main TeX", strict_only=True)
 
