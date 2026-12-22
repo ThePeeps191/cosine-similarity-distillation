@@ -2,13 +2,18 @@
 
 \documentclass{article}
 
+% Single-line double-blind anonymization toggle
+\newif\ifanonymous
+\anonymousfalse
+% \anonymoustrue
+
 \usepackage{arxiv}
-\usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{url}
 \usepackage{booktabs}
 \usepackage{amsfonts}
 \usepackage{amsmath}
+\usepackage{amssymb}
 \usepackage{amsthm}
 \usepackage{nicefrac}
 \usepackage{microtype}
@@ -24,838 +29,450 @@
 \newtheorem{lemma}{Lemma}
 \newtheorem{theorem}{Theorem}
 \newtheorem{corollary}{Corollary}
-\newcounter{algorithm}
+\newtheorem*{restate}{Restatement}
 
-\title{SimHash-CSD: Teacher-Free Knowledge Distillation via 1-Bit Relational Sketches and Bussgang-Procrustes Recovery}
+\title{Condition, Then Quantize: Geometric Laws of Bit Allocation in Offline Distillation}
 
 \date{December 2026}
 
+\ifanonymous
+\author{Anonymous Author(s) \\
+	Affiliation \\
+	\texttt{anonymous@submission}
+}
+\renewcommand{\headeright}{Under Review}
+\renewcommand{\undertitle}{Anonymous Submission}
+\else
 \author{Danny Wang \\
 	Independent Research \\
 	Calgary, Canada \\
 	\href{mailto:dannywang930@gmail.com}{\texttt{dannywang930@gmail.com}} \\
-	\href{https://dannywang.dev}{\texttt{dannywang.dev}} \\
+	\href{https://dannywang.dev}{\texttt{dannywang.dev}}
 }
-
 \renewcommand{\headeright}{Preprint}
 \renewcommand{\undertitle}{Preprint}
-\renewcommand{\shorttitle}{SimHash-CSD: 1-Bit Relational Sketches and Bussgang-Procrustes Recovery}
+\fi
+
+\renewcommand{\shorttitle}{Condition, Then Quantize: Geometric Laws of Bit Allocation in Offline Distillation}
 
 \hypersetup{
-pdftitle={SimHash-CSD: Teacher-Free Knowledge Distillation via 1-Bit Relational Sketches and Bussgang-Procrustes Recovery},
+pdftitle={Condition, Then Quantize: Geometric Laws of Bit Allocation in Offline Distillation},
 pdfsubject={cs.LG, cs.CV},
-pdfauthor={Danny Wang},
-pdfkeywords={knowledge distillation, SimHash, Bussgang theorem, Procrustes alignment, 1-bit random projections, relational distillation, teacher-free},
+pdfkeywords={offline knowledge distillation, rate-distortion, neural collapse, side-information coding, quantization},
 }
+\ifanonymous
+\hypersetup{pdfauthor={Anonymous}}
+\else
+\hypersetup{pdfauthor={Danny Wang}}
+\fi
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Online knowledge distillation keeps the teacher resident in accelerator memory on every training step, adding compute and memory overhead while coupling students to teacher weights and classification heads. Dense offline caches scale poorly, and naive pointwise random projections lock coordinates to $C_S = C_T$. We introduce \textbf{SimHash-CSD}, an offline, logit-free distillation framework (requiring no live teacher during student training) that compresses centered teacher representations into \emph{1-bit orthonormal SimHash sketches} ($8$--$32$\,bytes/sample, using variance-preserving \texttt{PCA+RandOrth} when $r < C_T$) in a single offline pass, after which the teacher and dense projection matrix are discarded. During student training, the same 1-bit table drives Charikar relational Gram alignment alongside a training-only Stiefel-regularized Bussgang-Procrustes linear head (discarded at inference, adding zero storage or test parameters) that recovers continuous teacher subspaces across arbitrary $C_S \neq C_T$. Analytically, we establish a pairwise angular dominance threshold against normalized multi-bit projections (Proposition~\ref{prop:bitbudget}, covering $99.4\%$ of KL softmax weight on CIFAR-100 and $96.9\%$ on BGE-large), a non-asymptotic uniform MSE sufficient condition against unnormalized projections (Theorem~\ref{thm:unnorm}), and a subspace-recovery motivation (Proposition~\ref{prop:bussgang}). With hyperparameters locked on held-out validation splits and evaluated on final-epoch Top-1 accuracy, dual SimHash-CSD ($390.6$\,KB) reaches \textbf{$70.91\%$} across five matched fresh CIFAR-100 seeds, significantly surpassing matched Online SP ($+0.71$\,pp, $1.9\times$ faster), Online KD ($+0.52$\,pp), and relational-only SimHash ($+0.98$\,pp), while trailing online logit-based DIST by $0.23$--$0.43$\,pp ($0.43$\,pp matched-seed) and tying DKD at 200 epochs (trailing it by $0.26$\,pp at 240 epochs) within our Apple MPS \texttt{bfloat16} pipeline. Distilling a headless 335M \texttt{BGE-large} Transformer into 11M \texttt{BERT-mini} on unlabeled sentences, $1.53$\,MB ($838\times$ smaller) dual sketches reach \textbf{$70.51$ Test Spearman / $70.62$ Pearson}, surpassing live Online SP on Spearman ($+2.08$, $p=0.0015$, $7.5\times$ faster) and larger INT8 caches on both metrics while recovering $92\%$ of the FP32 ceiling.
+Offline knowledge distillation replaces a live teacher with a stored table, turning distillation into a rate-distortion question: where do quantizers spend their bits, and what does the student use? We show that trained classifiers make most feature energy redundant: between-class centroids already specified by the label consume $65\%$--$86\%$ of penultimate variance. Subtracting quantized centroids scales distortion by the within-class energy fraction and feature-norm geometry, predicting measured 2-bit MSE gains within $0.60\%$ median ($3.60\%$ max) error across $23$ teacher checkpoints with zero fitted parameters, including non-monotone intervals where $\mathrm{NC}_1$ drops while gain shrinks. When $r < \min(d, K-1)$, pre-PCA conditioning cuts predictive KL by $13\times$--$22\times$. The same law governs label-free bit-versus-rank allocation within $0.009$ cosine across $16$ vision and text caches, exposes a label-noise failure repaired by one routing bit per example, and separates instance signal from distortion insensitivity in student training.
 \end{abstract}
 
-\keywords{knowledge distillation \and SimHash \and Bussgang theorem \and Procrustes alignment \and 1-bit random projections \and teacher-free}
+\keywords{offline knowledge distillation \and side-information coding \and neural collapse \and scalar quantization \and rate-distortion}
 
 % ============================================================================
 \section{Introduction}
+\label{sec:intro}
 % ============================================================================
 
-Knowledge Distillation (KD)~\citep{hinton2015distilling} transfers representational and predictive knowledge from a high-capacity teacher network $T$ into a compact student $S$. Whether aligning softened logits~\citep{hinton2015distilling,zhao2022dkd,huang2022dist}, intermediate features~\citep{romero2015fitnets,zagoruyko2017paying}, or pairwise sample relations~\citep{park2019relational,tian2020crd}, conventional distillation is \emph{online}: the teacher must remain loaded in accelerator memory and execute a forward pass on every training mini-batch. This coupling creates three practical bottlenecks: (1)~\textbf{training compute and memory overhead} (on Apple M6 hardware, forwarding ResNet-32$\times$4 alongside ResNet-20 increases per-step latency by $3.25\times$ and peak driver memory by $4.36\times$; forwarding a 335M-parameter BGE-large text encoder increases per-step latency by $5.18\times$, full-epoch wall time by $7.47\times$, and driver memory by $>1$\,GB; forwarding ViT-B/16 increases latency by $6.61\times$); (2)~\textbf{deployment coupling}, requiring teacher weights to be distributed to downstream training environments and re-run for every student architecture or hyperparameter sweep; and (3)~\textbf{logit dependence}, which prevents logit-based KD (including DKD and DIST) from distilling headless encoders such as dense text-embedding or self-supervised models.
+Online knowledge distillation~\citep{hinton2015distilling,zhao2022dkd,huang2022dist} keeps the teacher resident in accelerator memory on every training step. For large teachers or multi-student sweeps, teacher inference dominates step time and memory: running a 335M BGE-large text encoder alongside 11.2M BERT-mini slows epochs by $7.0\times$, and forwarding ResNet-32$\times$4 alongside ResNet-8$\times$4 doubles training time. Offline distillation~\citep{shen2022fkd,wu2022tinyvit,xiao2024lpld} removes the live teacher by precomputing a compact target table once, then discarding the teacher.
 
-Offline distillation~\citep{shen2022fkd,wu2022tinyvit} eliminates live teacher inference during student training by precomputing targets once and discarding the teacher (distinct from no-teacher label-smoothing self-regularization~\citep{yuan2020tfkd}). However, dense offline caches scale poorly: storing float32 logits for 50k CIFAR-100 images requires $19.07$\,MB, uncompressed intermediate features require $12.21$--$48.83$\,MB, and caching 1024-d float32 embeddings for 50k sentences requires $195.3$\,MB (growing to multiple gigabytes at million-sample scale). Conversely, collapsing targets into class-averaged prototypes removes instance-level structure, and sparse top-$m$ logit compression can over-specialize features to source-dataset class boundaries ($-2.19$\,pp below baseline on out-of-distribution transfer probing).
+This shift raises a sharp geometric question: \emph{when the teacher is replaced by a fixed-byte table, where do standard quantizers waste their bits, and which compressed signals actually drive student accuracy?} Dense FP16 caches scale linearly in class count $K$ or feature dimension $d$: storing $K=1000$ ImageNet logits takes $2{,}000$\,B/crop ($2.44$\,GiB per view; $28$--$113$\,GiB across multi-crop augmentation caches), and storing 1,024-d FP16 embeddings for 50k sentences takes $97.7$\,MiB. Yet naive compression fails in two distinct ways. Sparse top-$k$ logit caches discard the non-target probability tail, hitting an information-theoretic KL floor. Global feature quantizers spread their thresholds across the entire representation span, even though in a trained classifier most feature energy sits in between-class centroids~\citep{papyan2020prevalence} that the training label already specifies for free.
 
-A straightforward offline feature baseline is \emph{Direct Pointwise Random-Projection Distillation} (\textbf{Direct-RP}): projecting student and teacher features with a shared frozen Gaussian matrix $\mathbf{R}\in\mathbb{R}^{C\times r}$ ($r \ge C$) and minimizing pointwise cosine distance. As shown in Section~\ref{sec:method}, this formulation has three structural limitations: (i)~when $r \ge C$, $\operatorname{rank}(\mathbf{R})=C$ almost surely, making $f \mapsto f\mathbf{R}$ injective so exact alignment holds only when $\hat{f}_S = \hat{f}_T$, forcing $C_S = C_T$ and leaving $(\phi_T, \mathbf{R})$ $100\%$ linearly invertible via the right pseudoinverse; (ii)~post-ReLU pooled activations occupy the positive orthant $\mathbb{R}_{\ge 0}^C$ with high anisotropy (mean pairwise cosine $0.5316$ on ResNet-56), compressing angular contrast; and (iii)~class-averaging pointwise targets underperforms a student-only baseline across seeds on both CIFAR-100 ($-0.22$\,pp matched 3-seed Final / $-0.17$\,pp Best) and STL-10 ($-0.78$\,pp Best). Conversely, pure relational distillation (such as Online SP or relational-only SimHash) removes coordinate locking and tracks full-precision Online SP within $0.0$--$0.42$\,pp across schedules, but discards per-sample global coordinate alignment and remains capped by the batch-local SP ceiling ($70.20\%$--$70.35\%$ final-epoch on CIFAR-100).
+We unify supervised and label-free offline teacher compression under one geometric decomposition. For globally centered, RMS-normalized teacher features $x_i \in \mathbb{R}^d$ projected onto an orthonormal $r$-dimensional basis $R \in \mathbb{R}^{d\times r}$ with retained energy fraction $\eta_r$, within-class projected energy fraction $\rho_r$, centroid quantization error $\varepsilon_\mu \sim 10^{-5}$, and $b$-bit quantizer normalized distortion $D_b$:
+\begin{equation}
+\label{eq:one_law}
+    \mathcal{E} = \underbrace{(1 - \eta_r)}_{\text{PCA truncation}} + \underbrace{\eta_r (\rho_r + \varepsilon_\mu) D_b}_{\text{conditioned quantization}},
+    \qquad
+    \Gamma(b) = \eta_{\beta/b}(1 - D_b).
+\end{equation}
+In supervised settings ($y_i$ known in the data loader), conditioning on class centroids acts as Wyner--Ziv side-information coding~\citep{wyner1976rate} and residual vector quantization~\citep{jegou2011pq,gao2024rabitq} with the label as a zero-bit coarse code, shrinking quantization error by $\approx 1/\rho_r$ (and, when centroids are subtracted before PCA in the low-rate regime $r < \min(d, K-1)$, shrinking truncation error as well). In headless settings without labels ($\rho_r = 1$), $\Gamma(b)$ governs the exact equal-byte tradeoff between rank $r = \beta/b$ and precision $b$, unifying dense text encoders and vision features under one equation.
 
-We address both limitations with \textbf{SimHash-CSD}, a two-phase offline distillation framework with logit-free distillation terms built around 1-bit orthogonal relational sketching and a zero-extra-storage Bussgang-Procrustes recovery branch (Figure~\ref{fig:overview}):
-\begin{enumerate}
-    \item \textbf{Feature centering and 1-bit orthogonal sketching:} Subtracting the global feature mean shifts ResNet-56's pairwise cosine distribution from $(\mu=0.5316, \sigma=0.0938)$ to $(\mu=0.0000, \sigma=0.1713)$, trending $+0.57$\,pp Best / $+0.64$\,pp Final higher over 3 seeds (paired $p=0.096$). Each centered teacher representation is compressed to $r$ sign bits $b_i = \operatorname{sign}(\tilde{f}_T(x_i)\mathbf{R}) \in \{-1,+1\}^r$ using a QR-orthogonal matrix~\citep{ji2012superbit,choromanski2017unreasonable} (when $r \ge C_T$) or a top-$r$ PCA basis followed by an isotropic random orthogonal rotation (\texttt{PCA+RandOrth}, when $r < C_T$, raising linear variance capture to $81\%$--$92\%$ and lowering full-space pairwise estimation error by $18.4\%$ MAE on ResNet-32$\times$4 and $32.8\%$ MSE on BGE-large at zero extra storage bytes). This shrinks caches by $32\times$--$256\times$ vs.\ dense FP32 targets ($390.6$\,KB for CIFAR-100 at $r=64$; $1.53$\,MB vs.\ $195.3$\,MB for 50k 1024-d BGE-large embeddings at $r=256$). Both $T$ and the dense matrix $\mathbf{R}$ are discarded after Phase~1 (only a 4-byte PRNG seed is retained in artifact metadata for reproducibility and is unused during student training).
-    \item \textbf{Core Charikar relational cosine alignment ($\mathcal{L}_{\text{rel}}$):} During student training, intra-batch teacher cosines are reconstructed via Charikar's angular estimator~\citep{charikar2002similarity} $\hat{G}_T(i,j)=\sin(\frac{\pi}{2}\frac{b_i^\top b_j}{r})$ and matched against the student's centered cosine Gram matrix $\mathbf{G}_S = \tilde{\mathbf{F}}_S\tilde{\mathbf{F}}_S^\top$ via temperature-calibrated row-wise KL divergence plus off-diagonal MSE. Alone, this minimal relational branch tracks full-precision live Online SP within $0.0$--$0.42$\,pp on vision and matches it on language at $8.6\times$--$838\times$ less storage.
-    \item \textbf{Zero-extra-storage Bussgang-Procrustes recovery head ($\mathcal{L}_{\text{BP}}$):} Operating on the \emph{exact same} 1-bit sketch table (zero extra storage bytes), a training-only linear head $\mathbf{W}\in\mathbb{R}^{C_S\times r}$ regularized toward the Stiefel manifold aligns centered student features onto $b_i/\sqrt{r}$ (either via scale-free cosine loss $1 - \cos(\tilde{f}_S\mathbf{W}, b_i)$ selected on CIFAR-100 5k validation, or $\alpha^*$-calibrated MSE). Discarded after training (zero inference parameters, arbitrary $C_S \neq C_T$), this pointwise branch provides most of the global representation gain while the relational branch adds complementary pairwise structure and reduces variance, pushing past live Online SP and Online KD on CIFAR-100 and past live Online SP on headless 335M BGE-large NLP.
-\end{enumerate}
+Rather than pitching a single accuracy leaderboard entry, we treat Eq.~\eqref{eq:one_law} and its readout corollaries as a set of six falsifiable predictions (\textbf{P1}--\textbf{P6}, Table~\ref{tab:predictions}) tested across static caches, longitudinal training trajectories, controlled interventions, label-noise stress tests, and matched student distillation matrices.
 
-\begin{figure}[tbp]
+\begin{table}[t]
 \centering
-\includegraphics[width=\linewidth]{fig_method_overview.png}
-\caption{\textbf{Overview of SimHash-CSD with Bussgang-Procrustes Recovery.} In Phase~1 (one-time offline), teacher features are mean-centered, projected onto orthogonal hyperplanes (QR-Orth, or \texttt{PCA+RandOrth} when $r < C_T$), and bit-packed into 1-bit sign sketches ($8$\,B/image at $r=64$; $16$--$32$\,B/sentence at $r=128$--$256$), after which both $T$ and $\mathbf{R}$ are discarded. In Phase~2 (teacher-free student training), the exact same 1-bit table drives two complementary branches: Charikar relational Gram alignment ($\mathcal{L}_{\text{rel}}$) and a training-only Stiefel-regularized Bussgang-Procrustes linear head ($\mathcal{L}_{\text{BP}}$, discarded at test time), achieving zero online teacher forwards, zero extra inference parameters, and arbitrary $C_S \neq C_T$.}
-\label{fig:overview}
+\caption{\textbf{Six falsifiable predictions derived from Eq.~\eqref{eq:one_law} and their empirical status.} Predictions span representation geometry (P1--P4) and downstream student learning (P5--P6).}
+\label{tab:predictions}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}cp{4.9cm}p{7.6cm}l@{}}
+\toprule
+ID & Prediction & Test and Key Quantitative Outcome & Status \\
+\midrule
+P1 & Scaling centroids changes global MSE, not residual MSE & Residual MSE flat at $0.0202$; gain $1.0\times \to 20.7\times$ (Fig.~\ref{fig:mechanism}b) & Confirmed \\
+P2 & $\rho_r$ and norm geometry set gain, not $\mathrm{NC}_1$ & 23 checkpoints: $0.60\%$ median, $3.60\%$ max err (Fig.~\ref{fig:longit}) & Confirmed \\
+P3 & Stronger collapse raises both clean gain and label risk & R32$\times$4 KL inverts at $2\%$ noise; 1-bit routing repairs (Fig.~\ref{fig:reliability}) & Confirmed \\
+P4 & Without labels, $\sqrt{\Gamma(b)}$ sets optimal bit width & $0.0001$--$0.0090$ cos err across 16 caches; 2-bit peaks on BGE (Fig.~\ref{fig:rd_student}a) & Confirmed \\
+P5 & Students rely on instance-level within-class residuals & Shuffling or zeroing residuals drops R56$\to$R20 by $2.0$--$3.8$\,pp (Fig.~\ref{fig:rd_student}b) & Confirmed \\
+P6 & Lower distortion linearly improves student accuracy & Flat above fidelity threshold; consumer choice dominates (Sec.~\ref{sec:students}) & Refuted (nuanced) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{The Geometric Law of Conditional Bit Allocation}
+\label{sec:law}
+% ============================================================================
+
+Let $f_i \in \mathbb{R}^d$ ($i \in \mathcal{I}$, $|\mathcal{I}| = N$) denote cached teacher penultimate representations fitted strictly on training indices $\mathcal{I}$, with empirical mean $\bar{f} = \mathbb{E}_N[f_i]$, RMS scale $s_x = (\mathbb{E}_N\|f_i - \bar{f}\|_2^2)^{1/2}$, and normalized vectors $x_i = (f_i - \bar{f})/s_x$ satisfying $\mathbb{E}_N\|x_i\|_2^2 = 1$. Given an orthonormal projection $R \in \mathbb{R}^{d\times r}$ ($R^\top R = I_r$, built via top-$r$ PCA followed by a Haar-random orthogonal rotation), write $h_i = R^\top x_i$ with retained variance $\eta_r = \mathbb{E}_N\|h_i\|_2^2$. When labels $y_i \in \{1,\dots,K\}$ are available, define exact projected centroids $\mu_c = \mathbb{E}_N[h_i \mid y_i = c]$, residuals $u_i = h_i - \mu_{y_i}$, within-class energy fraction $\rho_r = \mathbb{E}_N\|u_i\|_2^2 / \eta_r$, INT8-quantized centroids $\tilde{\mu}_c$ with relative error $\varepsilon_\mu = \mathbb{E}_N\|\tilde{\mu}_{y_i} - \mu_{y_i}\|_2^2 / \eta_r$, and deployed residual inputs $v_i = h_i - \tilde{\mu}_{y_i}$.
+
+We quantize each rotated vector with a single global scale $s = (\frac{1}{Nr}\sum_{i\in\mathcal{I}} \|a_i\|_2^2)^{1/2}$ (zero per-sample scale bytes) using the symmetric 4-level Gaussian Lloyd--Max quantizer $Q_2$~\citep{max1960quantizing,lloyd1982least} (threshold $t = 0.9816$, levels $\pm 0.4528, \pm 1.5104$, Gaussian distortion $D_2 = 0.1175$ vs.\ $D_1 = 0.3634$ for 1-bit sign coding). Because global coding stores $\hat{h}_i^G = Q_{s_G}(h_i)$ while class-residual coding encodes $v_i$ and reconstructs $\hat{h}_i^R = \tilde{\mu}_{y_i} + Q_{s_R}(v_i)$, the encoder subtracts the identical decoded centroid that the decoder adds back. Writing $D(X, Q) = \sum_i \|Q(a_i) - a_i\|_2^2 / \sum_i \|a_i\|_2^2$ for empirical normalized distortion gives an exact decomposition on $\mathcal{I}$ (proved via Lemma~\ref{lem:emp_orth} in Appendix~\ref{app:cond_distortion}).
+
+\begin{proposition}[Exact Class-Conditional Distortion Identity]
+\label{prop:cond_dist}
+Let $D_G = D(\{h_i\}, Q_{s_G})$ and $D_R = D(\{v_i\}, Q_{s_R})$. On the fitting set $\mathcal{I}$, projected-space MSEs $\mathcal{E}_G = \mathbb{E}_N\|\hat{h}_i^G - h_i\|_2^2$ and $\mathcal{E}_R = \mathbb{E}_N\|\hat{h}_i^R - h_i\|_2^2$ satisfy
+\begin{equation}
+    \mathcal{E}_G = \eta_r D_G, \qquad \mathcal{E}_R = \eta_r(\rho_r + \varepsilon_\mu)D_R, \qquad G_{\mathrm{proj}} = \frac{\mathcal{E}_G}{\mathcal{E}_R} = \frac{D_G}{(\rho_r + \varepsilon_\mu)D_R},
+\end{equation}
+and full-space MSEs $\mathcal{E}^{\mathrm{full}} = \mathbb{E}_N\|x_i - R\hat{h}_i\|_2^2$ satisfy $G_{\mathrm{full}} = (1 - \eta_r + \mathcal{E}_G)/(1 - \eta_r + \mathcal{E}_R)$ and $G_{\mathrm{full}} - 1 = (G_{\mathrm{proj}} - 1)\mathcal{E}_R / (1 - \eta_r + \mathcal{E}_R)$.
+\end{proposition}
+
+\paragraph{Identity versus prediction.}
+Proposition~\ref{prop:cond_dist} is an exact finite-sample algebraic identity on $\mathcal{I}$ requiring no Gaussian or independence assumptions. Its predictive content arises when combined with a zero-parameter formula for $D_G$ and $D_R$. Naive Gaussian approximations assume $D_G \approx D_R \approx D_2$, predicting $G_{\mathrm{proj}} \approx 1/\rho_r$. In real networks, residual norms $\|u_i\|_2$ are often more heavy-tailed than global norms $\|h_i\|_2$, making $D_R > D_G$ and causing $1/\rho_r$ to overestimate gain by $15\%$--$20\%$ on collapsed teachers. Exploiting the exact Beta coordinate marginal of a Haar-rotated vector~\citep{vargaftik2022eden,zandieh2025turboquant} (Lemma~\ref{lem:haar_beta}) yields a closed-form expected distortion depending only on vector norms $n_i = \|a_i\|_2$ (proof in Appendix~\ref{app:spherical}).
+
+\begin{proposition}[Zero-Parameter Finite-Rank Spherical Predictor]
+\label{prop:spherical_pred}
+Under $O \sim \operatorname{Haar}(\mathcal{O}(r))$ ($r \ge 2$), the expected 2-bit MSE on $X = \{a_i\}_{i\in\mathcal{I}}$ with norms $n_i = \|a_i\|_2$ and rotation-invariant scale $s$ is $\mathcal{D}_r(X) = \frac{1}{N}\sum_{i\in\mathcal{I}} \Psi_r(n_i; s)$, where $\Psi_r(0; s) = r s^2 \ell_1^2$ and for $n > 0$, with $\nu = \frac{r-1}{2}$, $z_n = \min\{1, ts/n\}$, $M_m(z) = \mathrm{B}_{z^2}(\frac{m+1}{2}, \nu)/\mathrm{B}(\frac{1}{2}, \nu)$, and $m_r = \Gamma(r/2)/[\sqrt{\pi}\Gamma((r+1)/2)]$,
+\begin{equation}
+    \Psi_r(n; s) = n^2 + r s^2[\ell_1^2 M_0(z_n) + \ell_2^2(1 - M_0(z_n))] - 2rns[\ell_1 M_1(z_n) + \ell_2(m_r - M_1(z_n))].
+\end{equation}
+\end{proposition}
+
+\paragraph{Pre-PCA residual subspace when $r < \min(d, K-1)$.}
+Proposition~\ref{prop:cond_dist} shows that full-space gain is attenuated whenever PCA truncation $1 - \eta_r$ is large: fitting PCA on total features $x_i$ spends leading principal components on between-class centroids rather than within-class dark knowledge. Subtracting full-$d$ INT8 centroids $\tilde{M}_{y_i} \in \mathbb{R}^d$ \emph{before} fitting an orthonormal residual basis $R_u \in \mathbb{R}^{d\times r}$ on $u_i^{\mathrm{full}} = x_i - \tilde{M}_{y_i}$ (with residual energy $\rho_{\mathrm{full}}$ and residual retained variance $\eta_r^{\mathrm{res}}$) yields
+\begin{equation}
+\label{eq:pre_pca}
+    \mathcal{E}_{\mathrm{Pre\text{-}PCA}}^{\mathrm{full}} = \rho_{\mathrm{full}}\!\left[(1 - \eta_r^{\mathrm{res}}) + \eta_r^{\mathrm{res}} D_R^{\mathrm{res}}\right],
+\end{equation}
+scaling down \emph{both} truncation and quantization distortion by $\rho_{\mathrm{full}}$ (Appendix~\ref{app:cond_distortion}). This regime is directly relevant to low-byte budgets and large-class datasets such as ImageNet-1K ($K=1000, d=512, r=124$).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.96\linewidth]{fig1_mechanism.png}
+\caption{\textbf{Class-conditional bit allocation and controlled centroid intervention (P1).} (a)~Global 2-bit thresholds waste dynamic range separating class centroids, whereas subtracting quantized centroids focuses all four Lloyd--Max bins on within-class residuals. (b)~Scaling centroids via $h_i(\alpha) = u_i + \alpha\mu_{y_i}$ on CIFAR-100 ResNet-32$\times$4 ($r=124$) leaves residual MSE flat at $0.0202$ while global MSE grows monotonically with $\alpha^2$ ($5.97\times$ at $\alpha=1$; $20.7\times$ at $\alpha=2$).}
+\label{fig:mechanism}
 \end{figure}
 
-\noindent\textbf{Summary of Contributions.}
-\begin{itemize}
-    \item \textbf{Theoretical Analysis of 1-Bit Bit-Budget Dominance and Subspace Recovery:} Alongside analyzing Direct-RP's coordinate locking (Proposition~\ref{prop:direct_rp}) and orthogonal SimHash variance (Lemma~\ref{lem:simhash}), we derive Proposition~\ref{prop:bitbudget}, giving a closed-form pairwise angular threshold $\frac{\theta(\pi-\theta)}{\sin^2\theta} < \kappa(C_T)(b - B/C_T)$ with $\kappa(C_T) = \frac{C_T^2}{(C_T-1)(C_T+2)}$ where 1-bit SimHash lowers first-order variance against normalized multi-bit continuous cosine estimators (covering $99.43\%$ of KL softmax weight on CIFAR-100 and $96.91\%$ on BGE-large; on KL-softmax-weighted Gram MSE across 5 subsets, 1-bit beats all random-orthogonal scalar quantizers at $b\ge 2$, beats 4-bit and INT8 PCA on both modalities, and beats codebook-requiring \texttt{PQ-32x8} by $2.12\times$ on 1,024-d BGE-large, while 4-level 2-bit PCA attains lower Gram MSE when per-row scales are stored), prove a non-asymptotic uniform MSE sufficient condition against unnormalized projections (Theorem~\ref{thm:unnorm}), and motivate our Bussgang-Procrustes head via Proposition~\ref{prop:bussgang} (Appendix~\ref{app:proofs}).
-    \item \textbf{Validation-Locked Evaluation, Matched-Seed Verification, Within-Class Control, and 240-Epoch CRD Protocol:} Locking scale-free Stiefel cosine recovery (\texttt{orth\_cos}) on a held-out 5k CIFAR-100 validation split and evaluating on final-epoch Top-1 across \textbf{5 matched fresh unseen seeds} (\texttt{2025--2029}, $390.6$\,KB), Dual SimHash-CSD reaches $70.91\pm0.18\%$ ($71.00\%$ best), significantly surpassing matched-seed Rel-Only ($69.94\%$, $+0.98$\,pp, $p=0.0012$), live Online SP ($70.20\%$, $+0.71$\,pp, $p=0.0052$, $1.88\times$ faster), and live Online KD ($70.39\%$, $+0.52$\,pp, $p=0.0063$, $1.73\times$ faster). Matched replication on original seeds (\texttt{42--456}) confirms $70.72\pm0.19\%$ final (recovering $82\%$--$84\%$ of matched-seed FP32-Dual Oracle gains, tying Online DKD at 200 epochs, and trailing Online DIST $71.14\%$ by $0.23$--$0.43$\,pp, $0.43$\,pp matched-seed), while a matched within-class-shuffled-sketch control collapses accuracy by $-2.21$\,pp ($68.50\%$, $p=0.0005$), proving instance-level geometric transfer. Under the standard 240-epoch CRD protocol within our unified Apple MPS \texttt{bfloat16} re-implementations (3 seeds, Table~\ref{tab:crd240}), it reaches $70.61\pm0.26\%$ final-epoch ($70.98\%$ best), outperforming Rel-Only ($69.60\%$, $p=0.0068$), our MPS Online KD ($69.82\%$, $p=0.025$), and our shared-negative Online CRD ($69.86\%$, $p=0.041$), edging ahead of Online SP ($70.02\%$, $p=0.0505$), and tracking our MPS Online DIST ($70.88\%$) and calibrated Online DKD ($70.87\%$) within $0.27$\,pp at $1.76\times$--$1.93\times$ higher speed.
-    \item \textbf{Outperforming Online Relational Distillation from a 335M Headless Transformer at $838\times$ Compression:} Distilling 335M BGE-large ($1.25$\,GB, $C_T=1024$) into 11.2M BERT-mini ($C_S=256$, where logit KD/DKD/DIST cannot run) with STS-B dev checkpointing and selection on a unified Apple M6 MPS backend, 1-bit \texttt{PCA+RandOrth} Dual SimHash-CSD ($r=256$, $1.53$\,MB, 5 seeds) reaches $70.51\pm0.59$ Test Spearman and $70.62\pm0.56$ Test Pearson, surpassing live Online BGE-large SP on Spearman ($68.43$ Sp / $70.17$ Pr, $+2.08$ Sp, $p=0.0015$, $+0.45$ Pr, $7.47\times$ faster) and larger iso-storage INT8 ($67.56$ / $68.22$, $p=0.0107$ Sp, $p=0.0151$ Pr) on both metrics, while recovering $92.3\%$--$92.4\%$ of the fair $195.3$\,MB FP32 PCA-Dual ceiling ($71.84$ / $71.78$) and diagnosing why 1024-d Projector-MSE fails ($C_S < C_T$ rank bottleneck).
-    \item \textbf{Cross-Architecture Generalization and Quantitative Audits:} Applying our 5k-val-selected scale-free \texttt{orth\_cos} Dual recipe across CIFAR-scale vision benchmarks lifts cross-architecture transfer where $r < C_S$: on VGG-8-BN ($73.48\pm0.10\%$ final / $73.63\%$ best, leading all logit-free methods by $+0.31$--$0.35$\,pp final while trailing logit-based Online KD $74.08\%$ final), MobileNetV2 ($72.70\pm0.08\%$ final / $72.75\%$ best, surpassing live Online DIST by $+0.46$\,pp final and matching Online KD at $2.23\times$ speed without logits), STL-10 ($82.19\pm0.33\%$ final / $82.54\%$ best in $39.1$\,KB, $+1.64$\,pp over CE at $p=0.023$, matching Online KD and Online SP at $1.89\times$--$1.91\times$ speed), and $27\times$ capacity-gap ResNet-32$\times$4 $\to$ ResNet-20 ($68.48\pm0.32\%$ final / $68.79\%$ best, tying Online DKD $68.48\%$ final while pure relational alignment reaches $68.91\%$ final at $r=128$ and $68.70\%$ final / $69.51\%$ TTA with \texttt{PCA+RandOrth} $r=64$). We also provide Ridge/MLP feature-inversion audits and Apple M6 MPS latency/memory profiles.
+\paragraph{Verification of P1 and static caches.}
+Figure~\ref{fig:mechanism}(b) directly tests \textbf{P1} via the controlled intervention $h_i(\alpha) = u_i + \alpha\mu_{y_i}$ on ResNet-32$\times$4 ($r=124$): residual 2-bit MSE remains invariant at $0.0202$ across $\alpha \in [0, 2]$, while global 2-bit MSE climbs from $0.0202$ to $0.418$ ($20.7\times$). Across six distinct teacher caches spanning CNNs and ViT-B/16 (Table~\ref{tab:law_regimes}), the zero-parameter predictor $\hat{G} = \mathcal{D}_r(H)/\mathcal{D}_r(U)$ matches empirical projected gains within $0.13\%$--$0.44\%$ (and $1.37\%$ at $r=64$ on R32$\times$4), correcting naive $1/\rho_r$'s $15\%$--$20\%$ norm-dispersion overshoot.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Eq.~\eqref{eq:one_law} across vision, transformer, and language regimes (zero fitted parameters).} All metrics come from tracked caches (\texttt{artifacts/summary\_theory\_verification.json}). BGE-large ($K=\varnothing, \rho_r=1$) falls under the same law via $\Gamma(b)$ (Sec.~\ref{sec:headless}).}
+\label{tab:law_regimes}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Teacher Cache & $d$ & $K$ & $r$ & $\eta_r$ & $\rho_r$ & Naive $1/\rho_r$ & Pred $\hat{G}$ & Obs $G_{\mathrm{proj}}$ & Rel.\ Err \\
+\midrule
+STL-10 ViT-B/16 & 768 & 10 & 64 & 0.597 & 0.609 & 1.64$\times$ & 1.53$\times$ & 1.54$\times$ & 0.44\% \\
+CIFAR-100 R56 (45k) & 64 & 100 & 60 & 0.997 & 0.353 & 2.83$\times$ & 2.66$\times$ & 2.67$\times$ & 0.39\% \\
+CIFAR-100 R56 (50k) & 64 & 100 & 60 & 0.998 & 0.345 & 2.89$\times$ & 2.73$\times$ & 2.72$\times$ & 0.32\% \\
+STL-10 R56 (5k) & 64 & 10 & 60 & 1.000 & 0.263 & 3.80$\times$ & 3.57$\times$ & 3.57$\times$ & 0.23\% \\
+CIFAR-100 R32$\times$4 (45k) & 256 & 100 & 124 & 0.993 & 0.143 & 6.98$\times$ & 5.97$\times$ & 5.97$\times$ & 0.13\% \\
+CIFAR-100 R32$\times$4 (50k) & 256 & 100 & 124 & 0.993 & 0.139 & 7.21$\times$ & 6.02$\times$ & 6.01$\times$ & 0.25\% \\
+\midrule
+BGE-large NLI (headless) & 1024 & --- & 128 & 0.814 & 1.000 & 1.00$\times$ & \multicolumn{3}{c}{$\sqrt{\Gamma(2)} = 0.8476$ vs.\ Obs $0.8458$ (err $0.0018$)} \\
+ImageNet-1K R34 (prereg.) & 512 & 1000 & 124 & TBD & TBD & TBD & \multicolumn{3}{c}{Pre-PCA payload $32.6$\,B/crop ($39.8$\,MiB)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Collapse Dynamics During Training}
+\label{sec:dynamics}
+% ============================================================================
+
+Because classical Neural Collapse~\citep{papyan2020prevalence} measures within-class collapse via $\mathrm{NC}_1 = \frac{1}{K}\operatorname{Tr}(\Sigma_W \Sigma_B^+)$, one might expect compression gain to grow monotonically as $\mathrm{NC}_1$ falls during teacher training. Equation~\eqref{eq:one_law} predicts otherwise (\textbf{P2}): $\mathrm{NC}_1$ weights all between-class directions equally via the pseudoinverse $\Sigma_B^+$, whereas scalar quantization depends on the \emph{energy ratio} $\rho_r = \operatorname{Tr}(\Sigma_W^{\mathrm{proj}})/\operatorname{Tr}(\Sigma_T^{\mathrm{proj}})$ and per-sample norm dispersion via Proposition~\ref{prop:spherical_pred}.
+
+To test \textbf{P2}, we logged $23$ training checkpoints across three full teacher trajectories: CIFAR-100 ResNet-56 (8 epochs from 1 to 200), CIFAR-100 ResNet-32$\times$4 (8 epochs from 1 to 120), and STL-10 ResNet-56 (7 epochs from 1 to 150). Figure~\ref{fig:longit} plots the exact same $23$ checkpoints twice. Against $\mathrm{NC}_1$ (left), the relationship is scattered and visibly non-monotone: on STL-10 between epochs $50$ and $75$, $\mathrm{NC}_1$ plunges $3.0\times$ ($2.68 \to 0.90$), yet $\rho_r$ rises ($0.405 \to 0.426$) and observed gain \emph{drops} ($2.56\times \to 2.37\times$); similarly on CIFAR-100 R56 between epochs $10$ and $25$, $\mathrm{NC}_1$ falls $11.7 \to 7.26$ while observed gain drops $1.88\times \to 1.84\times$. Against our zero-parameter predictor $\hat{G}$ (right), all $23$ checkpoints and all $6$ static caches collapse directly onto $y = x$, achieving $0.60\%$ median ($0.87\%$ mean, $3.60\%$ max) relative error without fitting a single parameter (full epoch trajectories appear in Appendix~Fig.~\ref{fig:app_trajectories}). Moreover, final CIFAR-100 R56 stops at $\mathrm{NC}_1 = 1.64$ (far from asymptotic collapse), confirming that strong conditioning gains arise well before terminal collapse whenever $\rho_r$ is small.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{fig2_longitudinal_law.png}
+\caption{\textbf{Dynamical test across 23 teacher checkpoints (P2).} The same 23 snapshots (CIFAR-100 R56, CIFAR-100 R32$\times$4, STL-10 R56) are plotted against (a)~classical $\mathrm{NC}_1$ and (b)~zero-parameter Proposition~\ref{prop:spherical_pred} prediction $\hat{G}$. Conditioning gain tracks $\rho_r$ and norm geometry ($0.60\%$ median error), accurately predicting both non-monotone drops where $\mathrm{NC}_1$ falls yet gain shrinks.}
+\label{fig:longit}
+\end{figure}
+
+% ============================================================================
+\section{Affine Readout, Label-Reliability Failure, and 1-Bit Routing}
+\label{sec:reliability}
+% ============================================================================
+
+Because global RMS normalization preserves relative feature magnitudes, attaching the teacher's INT8-quantized projected classifier $\tilde{A} = Q_8(s_x W_T R)$ and FP16 mean logits $\tilde{b}$ ($0.12$--$0.25$\,B/img amortized on CIFAR-100) turns one 2-bit feature sketch $\hat{h}_i$ into a full-$K$ logit decoder $\hat{\ell}_i = \tilde{A}\hat{h}_i + \tilde{b}$. Following \citet{sun2024logit}, we evaluate and train predictive distillation with scale-invariant Z-score standardized KL divergence $\mathcal{K}_T(z_i, \hat{z}_i) = T^2\operatorname{KL}(\operatorname{softmax}(z_i/T) \| \operatorname{softmax}(\hat{z}_i/T))$, where $z_i = Z_\varepsilon(\ell_i)$ removes any residual scalar shrinkage from quantization.
+
+\begin{proposition}[Readout Spectral Bound and Standardized KL Certificate]
+\label{prop:readout_kl}
+Let $e_i = \hat{h}_i - h_i$, $H_c = P_c \tilde{A}$ (non-target rows for class $c$), $J = I_K - \frac{1}{K}\mathbf{1}\mathbf{1}^\top$, $\Delta z_i = \hat{z}_i - z_i$, $p_t = \operatorname{softmax}((z_i + t\Delta z_i)/T)$, and $F(p) = \operatorname{diag}(p) - pp^\top$. Then:
+\begin{enumerate}\setlength{\itemsep}{2pt}
+    \item Non-target quantization MSE satisfies $L_q = \mathbb{E}_N\|H_{y_i} e_i\|_2^2 \le \|\tilde{A}\|_2^2\,\mathbb{E}_N\|e_i\|_2^2$, and $Z_\varepsilon$ is exactly shift-invariant and asymptotically scale-invariant ($\varepsilon \to 0$).
+    \item $\mathcal{K}_T$ admits the exact Bregman integral $\int_0^1 (1-t)\,\Delta z^\top F(p_t)\Delta z\,dt = \frac{1}{2}\Delta z^\top F(p_0)\Delta z + \mathcal{R}$ with $0 \le \mathcal{K}_T \le \frac{1}{4}\|J\Delta z\|_2^2$ and $|\mathcal{R}| \le \operatorname{osc}(\Delta z)^3 / (36\sqrt{3}\,T)$, plus a deterministic fourth-order Taylor envelope verified with $0/90{,}000$ violations across R56 and R32$\times$4 caches (Appendix~\ref{app:readout_kl}).
+\end{enumerate}
+\end{proposition}
+
+\paragraph{The collapse--reliability tradeoff (P3).}
+Conditioning on $y_i$ introduces a failure mode whenever the conditioning label disagrees with the teacher's cluster (due to label noise, hard augmentations, or held-out teacher errors). Because 2-bit outputs are bounded by $\|Q_s(v)\|_2 \le \ell_2 s\sqrt{r}$, a mis-conditioned row incurs a hard saturation floor whenever $\|\mu_c^\star - \tilde{\mu}_{c'}\|_2$ exceeds the residual dynamic range. Letting $\pi$ be the mis-conditioned fraction and $(a_D, b_D)$ and $(a_L, b_L)$ the clean gains and mis-conditioned penalties on MSE and Z-KL, residual coding lowers average feature MSE yet worsens average predictive KL inside the implicit window (Appendix~\ref{app:readout_kl}):
+\begin{equation}
+\label{eq:failure_window}
+    \frac{a_L(\pi)}{a_L(\pi) + b_L(\pi)} < \pi < \frac{a_D(\pi)}{a_D(\pi) + b_D(\pi)}.
+\end{equation}
+Because stronger collapse shrinks $s_R$ relative to centroid separation, Eq.~\eqref{eq:failure_window} predicts \textbf{P3}: more collapsed teachers gain more on clean rows but invert earlier under label noise.
+
+Figure~\ref{fig:reliability} confirms \textbf{P3} quantitatively. On strongly collapsed ResNet-32$\times$4 ($\rho_r = 0.143$), plain class-residual coding still reduces feature MSE by $2.19\times$ at $5\%$ label noise (panel~a), yet its predictive Z-KL crosses above global 2-bit coding at just $2\%$ noise and becomes $2.1\times$ \emph{worse} at $5\%$ noise (panel~b). On weakly collapsed ResNet-56 ($\rho_r = 0.353$), plain residual Z-KL never crosses global coding. On unseen held-out validation rows of R32$\times$4 (where teacher error is $21.8\%$), plain residual Z-KL spikes to $0.171$ vs.\ $0.032$ for global coding, driven by the lowest-confidence quartile Q1 (panel~c).
+
+\paragraph{Exact 1-bit routing repair (+0.125 B/row) and label-free 7-bit indexing.}
+Appending one routing bit $g_i = \mathbf{1}\{\mathcal{K}_{T,i}^G < \mathcal{K}_{T,i}^R\}$ per row (+$0.125$\,B/row plus $4$\,B for $s_G$) merges fixed-scale global and residual bitstreams, guaranteeing $\mathcal{K}_{T,i}^{\mathrm{fb}} = \min\{\mathcal{K}_{T,i}^G, \mathcal{K}_{T,i}^R\}$ pointwise ($0/45{,}000$ violations on both R56 and R32$\times$4). As Figure~\ref{fig:reliability}(b,c) shows, 1-bit \texttt{min\_kl} routing cuts noisy R32$\times$4 Z-KL by $9.8\times$ at $5\%$ noise and dominates every held-out confidence quartile ($11.6\times$ lower than plain residual L and $4.2\times$ lower than mixed-bit M in Q1). When labels are absent or untrusted at decode time, storing the 7-bit nearest-centroid index instead ($+0.875$\,B/row, zero labels) matches clean-label Pre-PCA on training rows ($0.0454$ Z-KL at $r=16$ on R32$\times$4), beats clean-label conditioning on unseen validation ($0.292$ vs.\ $0.416$), and is $100\%$ immune to label noise. In downstream ResNet-32$\times$4$\to$ResNet-8$\times$4 student training under $10\%$ label noise, plain class-residual readout drops $-0.78$\,pp ($75.40\% \to 74.62\%$); [1-bit \texttt{min\_kl} student confirmation running].
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig3_label_reliability.png}
+\caption{\textbf{Label-reliability failure window and exact 1-bit routing repair (P3).} (a)~Under conditioning label noise, plain residual coding maintains $>2\times$ lower feature MSE at $5\%$ noise on R32$\times$4. (b)~Simultaneously, R32$\times$4 predictive Z-KL inverts above global coding at $2\%$ noise ($2.1\times$ worse at $5\%$), whereas less-collapsed R56 never inverts; 1-bit \texttt{min\_kl} routing (+$0.125$\,B/row) eliminates failure on both. (c)~On unseen R32$\times$4 validation rows ($21.8\%$ teacher error), 1-bit \texttt{min\_kl} routing dominates all four teacher-confidence quartiles.}
+\label{fig:reliability}
+\end{figure}
+
+% ============================================================================
+\section{Logit Storage Costs, Flat-Tail Floor, and Low-Rate Pre-PCA}
+\label{sec:sparse_prepca}
+% ============================================================================
+
+To understand when feature-space coding beats direct logit compression, we analyze both sparse soft-label caches~\citep{shen2022fkd,wu2022tinyvit} and dense residual logit coding.
+
+\begin{theorem}[Exact Contiguous-Window $k$-Sparse Flat-Tail Lower Bound]
+\label{thm:sparse_lower}
+Fix $p \in \Delta^{K-1}$ and support size $1 \le k < K$. For any support $|S| = k$, let $\mathcal{Q}_S = \{q \in \Delta^{K-1} : q_j = q_{j'}\;\forall j,j' \notin S\}$ denote all flat-tail decoders on $S^c$. Then $\min_{q \in \mathcal{Q}_S}\operatorname{KL}(p\|q) = \tau(S)[\log(K-k) - H(p_{S^c}/\tau(S))]$, where $\tau(S) = \sum_{j\notin S} p_j$, independent of retained-value precision or logit standardization. Minimizing over all $\binom{K}{k}$ supports reduces exactly to checking the $k+1$ contiguous omitted windows in descending probability order $p_{(1)} \ge \dots \ge p_{(K)}$ (proof in Appendix~\ref{app:sparse_bytes}).
+\end{theorem}
+
+Theorem~\ref{thm:sparse_lower} isolates the exact flat-tail bottleneck of FKD-style top-$k$ caches: on CIFAR-100, matching class-residual 2-bit readout's training Z-KL requires an infinite-precision flat-tail oracle to retain at least $k^* = 52/100$ classes on R56 ($15.25$\,B/img budget, where iso-byte INT8 sparse stores only $k=6$) and $k^* = 54/100$ on R32$\times$4 ($31.51$\,B/img, iso-byte $k=14$; Figure~\ref{fig:sparse_prepca}a). Importantly, the ``condition, then quantize'' principle helps \emph{across code families}: subtracting class-mean logits before sparse coding (Class-Residual Sparse) cuts flat sparse Z-KL by $7.5\times$ on R32$\times$4 ($0.166 \to 0.0222$) and $5.1\times$ on R56 ($0.601 \to 0.1175$), and Mixed-Bit Residual Logit PCA (M) attains the lowest pure-logit training Z-KL ($0.0014$ on R32$\times$4; $0.0089$ on R56), though M cannot decode teacher feature geometry directly.
+
+\paragraph{Low-rate Pre-PCA breakaway ($r < \min(d, K-1)$).}
+Figure~\ref{fig:sparse_prepca}(b) tests Eq.~\eqref{eq:pre_pca} on R32$\times$4 across payload budgets from $2.2$ to $31.5$\,B/img ($r \in \{8, 16, 32, 124\}$). Once $r < K - 1 = 99$, global and post-PCA codecs waste nearly all $r$ principal components encoding the $K=100$ centroids: at $r=16$ ($4.24$\,B/img), global Z-KL degrades to $0.950$ (within-class $R^2 = -0.253$) and post-PCA to $0.854$. Subtracting full-$d$ centroids before PCA collapses Z-KL by \textbf{$20.9\times$} to $0.0454$ (within-class $R^2 = +0.455$; $22.4\times$ at $r=8$, $2.23$\,B/img), tracking mixed-bit logit PCA ($0.0419$) while keeping full feature-space geometry (companion R56 curves in Appendix~Fig.~\ref{fig:app_sparse_r56}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{fig4_sparse_and_prepca.png}
+\caption{\textbf{Flat-tail floor, conditioning across code families, and low-rate Pre-PCA breakaway (R32$\times$4).} (a)~Any flat-tail $k$-sparse decoder requires $k^*=54/100$ classes to match 2-bit class-residual readout ($31.5$\,B/img); class-conditioning also cuts sparse Z-KL $7.5\times$ ($k=14$ star). (b)~In the low-rate regime $r < K-1$, Pre-PCA residual coding cuts Z-KL by $20.9\times$--$22.4\times$ over global coding and matches mixed-bit logit PCA; the 7-bit label-free index matches clean-label Pre-PCA without labels.}
+\label{fig:sparse_prepca}
+\end{figure}
+
+% ============================================================================
+\section{Headless Teachers and the Spectral Rate-Distortion Law}
+\label{sec:headless}
+% ============================================================================
+
+For headless foundation models (dense retrieval encoders or self-supervised backbones), no class labels or logits exist ($\rho_r = 1$). Given a fixed per-sample bit budget $\beta = r b$, choosing bit width $b \in \{1, 2, 4, 8\}$ sets rank $r = \beta/b$. Let $\Gamma(b) = \eta_{\beta/b}(1 - D_b)$, where $1 - D_b$ is the gain-optimal squared cosine of the $b$-bit odd scalar quantizer (proof in Appendix~\ref{app:spectral_rd}).
+
+\begin{theorem}[Exact Spectral Rate-Distortion, Bit-Doubling, and Collapse Floor]
+\label{thm:spectral_rd}
+For orthonormal $R \in \mathbb{R}^{d\times r}$ ($r \le d$) and odd scalar quantizer distortion $D_b$:
+\begin{enumerate}\setlength{\itemsep}{2pt}
+    \item $\min_{\gamma \in \mathbb{R}} \mathbb{E}_N\|x_i - \gamma R\hat{h}_i\|_2^2 = 1 - \Gamma(b)$, and $\sqrt{\Gamma(b)}$ is the aggregate full-space cosine.
+    \item Doubling $b \to 2b$ (halving $r \to r/2$) strictly improves $\Gamma$ iff $\log_2(\eta_r/\eta_{r/2}) < q_b = \log_2((1-D_{2b})/(1-D_b))$, where $q_1 = 0.471$, $q_2 = 0.164$, and $q_4 = 0.017$ for Gaussian Lloyd--Max.
+    \item For overcomplete 1-bit blocks ($r = md$, $\alpha_1^2 = 2/\pi$), $\cos^2 = m\alpha_1^2 / (1 + (m-1)\alpha_1^2)$.
+    \item For labeled features with within-class energy $\rho$ and $K-1 \le r \le d$, $\eta_r \ge 1 - \rho\frac{d-r}{d-K+1}$.
+\end{enumerate}
+\end{theorem}
+
+Figure~\ref{fig:rd_student}(a) verifies \textbf{P4} with zero fitted parameters across two contrasting spectra (all $16$ tested caches in \texttt{artifacts/summary\_icml\_spectral\_and\_cert.json} match $\sqrt{\Gamma(b)}$ within $0.0001$--$0.0090$). On high-rank 1,024-d BGE-large ($32$\,B/sentence), $\eta_r$ decays gradually ($0.925 \to 0.814 \to 0.667 \to 0.515$ across $r = 256, 128, 64, 32$), so $q_1 = 0.471 > \log_2(\eta_{256}/\eta_{128}) = 0.184$ favors 2-bit over 1-bit, whereas $q_2 = 0.164 < \log_2(\eta_{128}/\eta_{64}) = 0.288$ rejects 4-bit, predicting a sharp inverted-U peaking at \textbf{2-bit $r=128$} (predicted $0.8476$ vs.\ observed $0.8458$; vs.\ $0.7665$ 1-bit, $0.8085$ 4-bit, $0.7108$ INT8). Conversely, on low-class STL-10 R56 ($K=10, d=64, 16$\,B/img), Part~(4)'s collapse floor forces $\eta_{16} = 0.964$ and $\eta_{32} = 0.992$, keeping every bit width in a high-fidelity plateau ($0.880$--$0.992$, including overcomplete 1-bit $r=128$: predicted $0.8820$ vs.\ observed $0.8800$).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\linewidth]{fig5_spectral_rd_and_student.png}
+\caption{\textbf{Spectral rate-distortion law (P4) and student rate-utility dissection (P5, P6).} (a)~Theorem~\ref{thm:spectral_rd} predicts full-space cosine with zero fitted parameters, explaining both BGE-large's sharp 2-bit peak and STL-10's collapse-bounded high-fidelity plateau. (b)~On CIFAR-100 R56$\to$R20, destroying within-class instance identity (hollow controls) collapses accuracy below plain CE ($-2.0$ to $-3.8$\,pp, confirming P5), whereas among instance-intact caches above the fidelity threshold, adding the feature/relational consumer ($\triangle, \star$) drives larger gains than reducing KL further (refining P6).}
+\label{fig:rd_student}
+\end{figure}
+
+% ============================================================================
+\section{What Students Actually Use: Codecs, Consumers, and Boundary Regimes}
+\label{sec:students}
+% ============================================================================
+
+We evaluate downstream distillation across three domains under strict zero-test-peeking validation protocols (all design choices locked on 45k/5k validation splits or STS-B dev before touching final test sets; Final-Epoch Top-1 reported for vision). Every feature-branch consumer pairs batch-local cosine Gram alignment ($\mathcal{L}_{\mathrm{rel}}$) with a training-only exact orthogonal projector~\citep{miles2024vkd} (\texttt{matrix\_exp}, zero weight decay, zero inference parameters; standalone reference in \texttt{simhash\_csd\_reference.py}). Every predictive vision arm uses identical scale-invariant Z-KD ($T=2, w=9$)~\citep{sun2024logit} so codec comparisons are unconfounded by loss choice.
+
+\subsection{Codec and Consumer Dissection with Instance Controls (CIFAR-100)}
+\label{sec:cifar}
+
+Table~\ref{tab:r56_factorial} and Figure~\ref{fig:rd_student}(b) disentangle two questions on CIFAR-100 ResNet-56$\to$ResNet-20 (240-epoch CRD schedule, $745$\,KiB / $15.25$\,B/img budget; leak-free 45k/5k dissection shown alongside slots for the running 3-seed 50k confirmation): \emph{which codec} stores the teacher, and \emph{which consumer} trains the student.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{CIFAR-100 ResNet-56$\to$ResNet-20 Codec $\times$ Consumer factorial and instance-identity controls.} Leak-free 45k/5k held-out Final-Epoch Top-1 (matched seed 42; 3-seed 50k FINAL-teacher confirmation in progress). Every predictive arm uses unified Z-KD ($T=2$).}
+\label{tab:r56_factorial}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Codec (Payload) & Tr.\ $T^2\mathrm{KL}$ & Logits Only (L) & + Rel.\ Gram & + Dual Feat.\ (U) \\
+\midrule
+Global 2-bit ($r=60$, 738\,KiB) & 0.0382 & 69.48\% & --- & 70.50\% \\
+Class-Residual 2-bit ($r=60$, 745\,KiB) & 0.0160 & 69.50\% & --- & 70.78\% (2-seed: 70.55) \\
+Mixed-Bit Resid.\ Logits (M, 741\,KiB) & 0.0089 & 69.90\% & 70.28\% & \textit{requires $\hat{h}_i$} \\
+FP16 Logits Oracle (9.54\,MiB, $13\times$ larger) & 0.0000 & 70.62\% & --- & --- \\
+Live Online Teacher (3.3\,MiB, $1.8\times$ slower) & 0.0000 & 70.20\% & --- & --- \\
+\midrule
+\multicolumn{5}{@{}p{0.96\linewidth}@{}}{%
+\emph{Controls (matched seed 42, same 45k/5k split):} Plain CE $67.92\%$; Flat Sparse-$6$ $68.20\%$; Shuffled-Resid $67.42\%$; Class-Mean $67.20\%$; Centroid-Only $67.00\%$; U with shuffled feat.\ $68.80\%$; U with shuffled logits $68.70\%$.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two sharp conclusions emerge directly from Table~\ref{tab:r56_factorial} and Figure~\ref{fig:rd_student}(b):
+\begin{enumerate}\setlength{\itemsep}{2pt}
+    \item \textbf{Instance-level residuals are essential (P5 confirmed):} Replacing instance residuals with class centroids ($67.00\%$), class-mean logits ($67.20\%$), or within-class shuffled residuals ($67.42\%$) drops accuracy $0.5$--$0.9$\,pp \emph{below} plain CE ($67.92\%$) and $2.1$--$3.8$\,pp below intact caches. Shuffling either the feature branch ($68.80\%$) or readout branch ($68.70\%$) of Unified U degrades accuracy by $\approx 2.0$\,pp, confirming both consumers use genuine per-example dark knowledge.
+    \item \textbf{Distortion insensitivity above threshold vs.\ consumer geometry (P6 refined):} Among intact codecs at $15.25$\,B/img, cutting training Z-KL by $2.4\times$ (Global $0.0382 \to$ Residual $0.0160$) leaves logit-only accuracy unchanged ($69.48\%$ vs.\ $69.50\%$), and even mixed-bit M ($0.0089$ KL) adds only $+0.40$\,pp. By contrast, adding the dual feature consumer (+$0$ extra bytes on the same 2-bit sketch!) lifts Global from $69.48\% \to 70.50\%$ ($+1.02$\,pp) and Residual from $69.50\% \to 70.78\%$ (2-seed $70.55\%$), matching the $13\times$ larger FP16 logit oracle ($70.62\%$) and outperforming live online Z-KD ($70.20\%$). Because ResNet-56 has $d=64 < K=100$ (zero classifier nullspace), this dual gain reflects optimization geometry rather than nullspace information, and is architecture-dependent (on ResNet-32$\times$4$\to$ResNet-8$\times$4, readout-only L reaches $75.30\%$ vs.\ $75.20\%$ for U under Z-KD, both matching or exceeding live DKD $75.02\%$ at $2.1\times$ speed). Where Eq.~\eqref{eq:pre_pca} predicts a genuine codec separation is the low-rate $r=16$ ($4.2$\,B/img) regime, where global Z-KL crosses the cliff ($0.950$ vs.\ $0.045$ Pre-PCA; confirmatory student probes running).
+\end{enumerate}
+
+\subsection{Boundary Regimes: Headless 335M NLP and Small-Class Vision}
+\label{sec:boundaries}
+
+Table~\ref{tab:boundaries} tests the two boundary regimes predicted by Eq.~\eqref{eq:one_law}: (a)~a headless 335M text encoder (\texttt{BGE-large} $\to$ 11.2M \texttt{BERT-mini}, 50k unlabeled NLI sentences, $1.53$\,MiB budget, symmetrically dev-swept on STS-B dev and evaluated on both full and decontaminated STS-B test), and (b)~small-$K$ vision (STL-10, $K=10$, fresh final-epoch R56 teacher $80.96\%$, $74.5$--$78.1$\,KiB budget, 3 seeds).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Boundary regimes predicted by Eq.~\eqref{eq:one_law} (3 matched seeds each).} Left: Headless 335M BGE-large $\to$ 11.2M BERT-mini on STS-B test ($N=1{,}379$; Decontam $N=1{,}288$; $1.53$\,MiB = $64\times$ smaller than FP16 cache, $838\times$ smaller than teacher). Right: STL-10 ($K=10$, $N=5{,}000$), where Theorem~\ref{thm:spectral_rd}'s collapse floor predicts flat accuracy across bit widths and small $K$ makes raw FP16 logits only $20$\,B/img.}
+\label{tab:boundaries}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\multicolumn{5}{@{}l@{}}{\textbf{(a) Headless NLP: BGE-large $\to$ BERT-mini (3 seeds)}} \\
+Method (Storage) & Test Sp & Test Pr & Dec.\ Sp & s/ep \\
+\midrule
+1-bit $r=256$ (1.53\,MB) & $70.00_{\pm 0.86}$ & $69.02_{\pm 1.22}$ & $68.17_{\pm 0.88}$ & 19.1 \\
+2-bit $r=128$ (1.53\,MB) & $\mathbf{70.52}_{\pm 0.42}$ & $69.79_{\pm 0.41}$ & $\mathbf{68.72}_{\pm 0.39}$ & 19.2 \\
+4-bit $r=64$ (1.53\,MB) & $69.28_{\pm 0.29}$ & $67.85_{\pm 0.26}$ & $67.62_{\pm 0.36}$ & 19.2 \\
+INT8 $r=32$ (1.53\,MB) & $68.45_{\pm 0.33}$ & $65.70_{\pm 0.19}$ & $67.29_{\pm 0.37}$ & 19.1 \\
+\midrule
+FP16 PCA-128 (12.2\,MB) & $70.56_{\pm 0.44}$ & $69.92_{\pm 0.23}$ & $68.72_{\pm 0.45}$ & 19.2 \\
+Online Rel.\ (1.28\,GB) & $69.06_{\pm 0.42}$ & $\mathbf{70.26}_{\pm 0.12}$ & $67.05_{\pm 0.47}$ & 134.5 \\
+\bottomrule
+\end{tabular}
+\hfill
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\multicolumn{4}{@{}l@{}}{\textbf{(b) Small-$K$ STL-10 ($K=10$, 3 seeds)}} \\
+Method (Storage) & Final Top-1 & s/ep \\
+\midrule
+Plain CE (0\,B) & $80.05_{\pm 0.19}$ & 3.36 \\
+1-bit $r=128$ (78.1\,KB) & $82.16_{\pm 0.34}$ & 3.82 \\
+2-bit $r=64$ (78.1\,KB) & $82.35_{\pm 0.54}$ & 3.79 \\
+4-bit $r=32$ (78.1\,KB) & $82.26_{\pm 0.26}$ & 3.79 \\
+INT8 $r=16$ (78.1\,KB) & $\mathbf{82.45}_{\pm 0.32}$ & 3.79 \\
+\midrule
+FP16 $r=64$ (625\,KB) & $82.05_{\pm 0.45}$ & 3.79 \\
+FP16 Logits (97.7\,KB) & $81.99_{\pm 0.35}$ & 3.34 \\
+Res.\ $r=60$ L / U (74.5\,KB) & $81.92$ / $81.80$ & 3.34 / 3.80 \\
+Online Rel.\ (3.26\,MB) & $82.41_{\pm 0.49}$ & 5.78 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Both boundary tables behave exactly as Theorem~\ref{thm:spectral_rd} predicts. On BGE-large, equal-byte accuracy follows the exact inverted-U predicted by $\sqrt{\Gamma(b)}$: 2-bit $r=128$ ($70.52$ Sp / $68.72$ Decontam) matches the $8\times$ larger FP16 PCA-128 cache ($70.56$ / $68.72$) within $0.08$ Spearman on every seed while running $7.0\times$ faster than live BGE-large ($19.2$ vs.\ $134.5$\,s/ep; note that 1-bit wins two of three seeds individually while trailing on mean due to seed-42 variance, and Online Rel.\ leads on Pearson $70.26$ vs.\ $69.79$). On STL-10 ($K=10$), all nine distilled arms cluster tightly within $81.80\%$--$82.45\%$ ($+1.75$ to $+2.40$\,pp over CE) with no meaningful codec separation: at $K=10$, Theorem~\ref{thm:spectral_rd}(4) places every bit width on a high-fidelity plateau ($\eta_{16} = 0.964$), and raw FP16 logits cost only $20$\,B/img, confirming STL-10 as a transparent boundary regime where logit compression is unnecessary.
+
+% ============================================================================
+\section{Preregistered ImageNet-1K Scaling and Limitations}
+\label{sec:scaling}
+% ============================================================================
+
+CIFAR-100 caches fit in $0.75$--$1.5$\,MiB; the operational payoff of Eq.~\eqref{eq:one_law} appears at ImageNet-1K scale ($N=1.28$\,M, $K=1000$, $d=512$ for ResNet-34$\to$ResNet-18) and especially under multi-crop FKD caching~\citep{shen2022fkd}, where $M=4$ views/image push dense FP16 logits to $9.77$\,GiB ($28$--$113$\,GiB at 100--400 epochs). Because $r=124 < \min(d, K-1) = 512$, our theory explicitly selects \textbf{Pre-PCA class-residual coding} with 1-bit \texttt{min\_kl} routing before running any ImageNet GPU training:
+\begin{itemize}\setlength{\itemsep}{2pt}
+    \item \textbf{Exact payload budgets:} $39.84$\,MiB for 1-view ($32.6$\,B/img, $63\times$ smaller than FP16 logits), $77.87$\,MiB for 2-crop ($r=124$), and $75.54$\,MiB for 4-crop ($r=60$, $15.5$\,B/crop, $132\times$ smaller than FP16 logits).
+    \item \textbf{Preregistered falsifiable checks:} (i)~$\mathcal{D}_r(H)/\mathcal{D}_r(U)$ predicts observed projected MSE gain on ImageNet-1K ResNet-34 within $<2\%$ with zero fitted parameters; (ii)~Pre-PCA cuts held-out/training Z-KL substantially over Post-PCA and Global coding at $r=60$--$124$; and (iii)~1-bit \texttt{min\_kl} routing repairs mis-conditioned hard crops (where ImageNet teacher top-1 error is $\sim 26\%$) with zero pointwise KL regressions.
 \end{itemize}
+
+\paragraph{Limitations.}
+First, our offline sketches target storage and compute efficiency, not cryptographic privacy: an MLP attacker trained on paired representations recovers unit feature directions to $\approx 0.88$ cosine on CIFAR-100. Second, single-view offline caches experience crop mismatch relative to strong online augmentations~\citep{beyer2022consistent}, motivating multi-crop storage where our $<33$\,B/crop payload matters most. Third, class-residual coding assumes training labels are reasonably accurate or paired with the 1-bit routing flag (or 7-bit label-free index); when $K$ is very small (e.g., STL-10 $K=10$), plain INT8/FP16 logits already cost $10$--$20$\,B/img. Finally, ImageNet-1K student results are preregistered in code (\texttt{scripts/run\_imagenet\_colab.py}) and awaiting dedicated cloud GPU execution.
 
 % ============================================================================
 \section{Related Work}
 \label{sec:related}
 % ============================================================================
 
-\paragraph{Online Logit and Feature Distillation.}
-\citet{hinton2015distilling} align temperature-scaled output distributions via KL divergence, while DKD~\citep{zhao2022dkd} decouples target and non-target class transfer and DIST~\citep{huang2022dist} replaces KL with correlation-based matching to mitigate teacher-student capacity gaps. FitNet~\citep{romero2015fitnets}, Attention Transfer~\citep{zagoruyko2017paying}, and CosPress~\citep{mannix2024preserving} transfer intermediate feature maps or angular representations, typically requiring learned projectors when $C_S \neq C_T$. \citet{beyer2022consistent} further showed that online distillation benefits strongly from consistent augmentations between teacher and student views, highlighting crop mismatch as a key design consideration whenever precomputed offline targets are used on large-scale datasets. All online methods require keeping the teacher live during every student training batch.
+\paragraph{Online and Offline Knowledge Distillation.}
+Logit distillation~\citep{hinton2015distilling,zhao2022dkd,huang2022dist,sun2024logit} and feature or relational distillation~\citep{romero2015fitnets,zagoruyko2017paying,park2019relational,tung2019sp,tian2020crd} typically run the teacher online. VkD~\citep{miles2024vkd} introduced exact orthogonal training-only projectors for feature KD (which we directly adopt in our feature consumer), and SimKD~\citep{chen2022simkd} reuses the teacher's classifier head at inference (whereas we use an INT8 projected head strictly offline to decode training logits, adding zero student inference parameters). Offline KD methods~\citep{shen2022fkd,wu2022tinyvit,xiao2024lpld,xiao2026lpqld} compress soft labels via top-$k$ sparsity or pruning; Theorem~\ref{thm:sparse_lower} establishes their exact flat-tail floor, while \citet{wang2022lshkd} explored 1-bit LSH feature mimicking without class conditioning or unified logit readout.
 
-\paragraph{Relational Knowledge Distillation.}
-RKD~\citep{park2019relational}, Similarity-Preserving KD (SP)~\citep{tung2019sp}, Probabilistic Knowledge Transfer (PKT)~\citep{passalis2018pkt}, and CRD~\citep{tian2020crd} transfer pairwise distances, cosine Gram matrices, row-wise similarity distributions, or contrastive mutual information across samples within a batch or memory bank. Because relational geometry is invariant to feature dimensionality and orthogonal basis rotations, it naturally supports heterogeneous architectures, but pure relational losses omit global per-sample coordinate grounding and remain online. SimHash-CSD brings relational similarity matching offline via 1-bit binary sketching and pairs it with a training-only linear head on the same 1-bit table.
-
-\paragraph{Offline and Teacher-Free Distillation.}
-Fast Knowledge Distillation (FKD)~\citep{shen2022fkd} and TinyViT~\citep{wu2022tinyvit} store sparse soft logit labels for fixed augmentation sequences offline, trading storage ($19+$ MB for dense CIFAR-100 logits, or gigabytes for multi-crop ImageNet caches) for training speed, while still requiring classification heads. Tailored Coordinate System (TCS)~\citep{zhou2024tcs} computes a data-dependent PCA basis of teacher features to reduce alignment overhead. Separately, ``teacher-free'' self-regularization (Tf-KD)~\citep{yuan2020tfkd} eliminates the teacher altogether via label smoothing; in contrast, SimHash-CSD uses a real teacher once offline to build 1-bit sign sketches ($8$--$32$ bytes/sample) and then trains students with zero live teacher forwards and zero logit dependence.
-
-\paragraph{Random Projections, Binary Coding, and 1-Bit Compressed Sensing.}
-The Johnson--Lindenstrauss (JL) lemma~\citep{johnson1984extensions,ghojogh2021johnson} guarantees approximate pairwise inner-product preservation under random projections, and Super-Bit LSH~\citep{ji2012superbit} together with orthogonal random features~\citep{choromanski2017unreasonable} proved that orthogonalizing projection blocks lowers estimation variance relative to i.i.d.\ Gaussian projections. \citet{charikar2002similarity} introduced SimHash, encoding pairwise angles in 1-bit sign collisions, and \citet{li2014coding} analyzed low-bit coding of random projections at fixed bit budgets; alternative vector-compression lines include Iterative Quantization (ITQ)~\citep{gong2011itq} and Product Quantization (PQ)~\citep{jegou2011pq}. Separately, Bussgang's theorem~\citep{bussgang1952crosscorrelation} and 1-bit compressed sensing~\citep{plan2013onebit} establish that linear estimators can recover continuous directions from 1-bit linear measurements up to a known proportionality factor. SimHash-CSD unifies centered 1-bit orthogonal SimHash sketching, Charikar relational Gram matching, and Stiefel-regularized continuous subspace recovery on a single compact 1-bit table.
+\paragraph{Side-Information Coding, Rotated Quantization, and Neural Collapse.}
+Subtracting class centroids before quantization is a supervised instance of Wyner--Ziv side-information coding~\citep{wyner1976rate} and coarse-to-fine residual quantization (IVFADC~\citep{jegou2011pq} and RaBitQ~\citep{gao2024rabitq}), where the training label supplies the coarse code at zero bits. Random orthogonal rotation before scalar quantization~\citep{charikar2002similarity,ji2012superbit,li2014coding,choromanski2017unreasonable,vargaftik2022eden,zandieh2025turboquant} yields the exact Beta coordinate marginal of Lemma~\ref{lem:haar_beta}; our contribution connects this rotated scalar quantizer to class-conditional Neural Collapse geometry~\citep{papyan2020prevalence}, Pre-PCA residual subspaces, affine logit readout bounds, and label-noise routing in offline distillation.
 
 % ============================================================================
-\section{Method and Theoretical Analysis}
-\label{sec:method}
-% ============================================================================
-
-\subsection{Why Naive Pointwise Random-Projection Distillation Fails}
-
-Consider a teacher $T$ producing pooled penultimate features $f_T(x)\in\mathbb{R}^{C_T}$ and a student $S$ producing $f_S(x)\in\mathbb{R}^{C_S}$. A direct pointwise random-projection baseline (\textbf{Direct-RP}) draws a shared Gaussian matrix $\mathbf{R}\in\mathbb{R}^{C\times r}$ with unit-norm columns, stores $\phi_T = \hat{f}_T \mathbf{R}$ (with $\hat{f}=f/\|f\|_2$), and trains $S$ to minimize $1-\cos(\hat{f}_S\mathbf{R}, \phi_T)$.
-
-\begin{proposition}[Coordinate Locking and Exact Invertibility of Overcomplete Direct-RP]
-\label{prop:direct_rp}
-Let $\mathbf{R}\in\mathbb{R}^{C\times r}$ have i.i.d.\ isotropic unit-norm columns with $r \ge C$. Then:
-\begin{enumerate}
-    \item \textbf{Coordinate locking:} With probability $1$, $\operatorname{rank}(\mathbf{R})=C$, making the linear map $f \mapsto f\mathbf{R}$ injective so exact alignment $\cos(\hat{f}_S\mathbf{R}, \hat{f}_T\mathbf{R}) = 1$ holds if and only if $\hat{f}_S = \hat{f}_T$ (moreover, $\mathbb{E}[\mathbf{R}\mathbf{R}^\top] = \frac{r}{C}\mathbf{I}_C$, so $\mathbb{E}[\langle \hat{f}_S\mathbf{R}, \hat{f}_T\mathbf{R}\rangle] = \frac{r}{C}\langle \hat{f}_S, \hat{f}_T\rangle$). The objective locks the student to the teacher's coordinate basis, forcing $C_S = C_T$ and prohibiting cross-architecture transfer.
-    \item \textbf{Zero directional privacy:} Because $\operatorname{rank}(\mathbf{R}) = C$ almost surely, $\hat{f}_T$ is recovered with zero error from $(\phi_T, \mathbf{R})$ via the right pseudoinverse $\hat{f}_T = \phi_T \mathbf{R}^\top (\mathbf{R}\mathbf{R}^\top)^{-1}$.
-\end{enumerate}
-\end{proposition}
-
-Moreover, in ReLU networks, $f(x) \in \mathbb{R}_{\ge 0}^C$ occupies the positive orthant, inducing representation anisotropy analogous to the shared-mean cone effect analyzed by~\citet{mu2018all} for word embeddings. On our ResNet-56 CIFAR-100 teacher, random pairs of uncentered unit features exhibit mean cosine similarity $\mu = 0.5316$ ($\sigma = 0.0938$, 5th--95th percentile $[0.392, 0.694]$), wasting angular dynamic range on a shared positive cone vector.
-
-\subsection{SimHash-CSD: 1-Bit Orthogonal Sketching and Bussgang-Procrustes Recovery}
-
-SimHash-CSD operates in two completely decoupled phases: a one-time offline sketching phase and a teacher-free dual-geometry student training phase.
-
-\paragraph{Phase 1: One-Time Offline Sketching (Teacher and $\mathbf{R}$ Discarded).}
-For each training sample $x_i$ ($i=1,\dots,N$), we average pooled teacher penultimate features over $N_a=8$ views (1 clean + 7 randomly cropped/flipped views matching student augmentations; $N_a=1$ for deterministic NLP sentences): $\bar{f}_{T,i} = \frac{1}{N_a}\sum_{k=1}^{N_a} f_T(x_i^{(k)})$. We remove positive-orthant anisotropy by global mean centering and L2 normalization:
-\begin{equation}
-    \mu_T = \frac{1}{N}\sum_{i=1}^N \bar{f}_{T,i}, \qquad \tilde{f}_T(x_i) = \frac{\bar{f}_{T,i} - \mu_T}{\|\bar{f}_{T,i} - \mu_T\|_2} \in \mathbb{S}^{C_T - 1}.
-\end{equation}
-On ResNet-56, centering shifts pairwise cosine statistics from $(\mu=0.5316, \sigma=0.0938)$ to $(\mu=0.0000, \sigma=0.1713)$, nearly doubling angular contrast. Next, we construct an orthonormal projection matrix $\mathbf{R}\in\mathbb{R}^{C_T\times r}$:
-\begin{itemize}\setlength{\itemsep}{1pt}
-    \item \textbf{Isotropic QR-Orthogonal ($r \ge C_T$):} Generate $\mathbf{R}$ by stacking independent QR-orthogonalized Gaussian blocks of width $\min(C_T, r)$~\citep{ji2012superbit,choromanski2017unreasonable} (each block has orthonormal columns when $r \le C_T$; stacked blocks for $r > C_T$ retain intra-block orthogonality), capturing $\eta_r = 100\%$ of teacher variance.
-    \item \textbf{Variance-Preserving PCA+RandOrth ($r < C_T$):} When compressing a wide teacher (e.g., ResNet-32$\times$4 $C_T=256 \to r=64$ or BGE-large $C_T=1024 \to r=128$), isotropic random hyperplanes yield an asymptotically unbiased Charikar estimator of the full $C_T$-dimensional cosine regardless of $r$, but the linear projection $u^\top\mathbf{R}$ retains only $\eta_r = r/C_T$ ($12.5\%$--$25\%$) of feature energy for Bussgang subspace recovery. Computing the top-$r$ PCA basis $\mathbf{P}_{\text{PCA}}\in\mathbb{R}^{C_T\times r}$ on $\tilde{\mathbf{F}}_T$ (fitted on up to $15{,}000$ subsampled rows for speed) followed by an isotropic random orthogonal rotation $\mathbf{Q}_{\text{rand}}\in\mathcal{O}(r)$ gives $\mathbf{R} = \mathbf{P}_{\text{PCA}}\mathbf{Q}_{\text{rand}}$, raising linear variance capture $\eta_r$ from $25\% \to 92.0\%$ on ResNet-32$\times$4 ($r=64$) and $12.5\% \to 81.3\%$ on BGE-large ($r=128$) at \textbf{zero extra storage bytes}. Because hyperplanes are restricted to the top-$r$ PCA subspace, Charikar's estimator targets the projected-subspace cosine rather than the full $C_T$-dimensional cosine; empirically, this bias-variance trade-off introduces only a minor subspace shift ($0.0142$ MAE on ResNet-32$\times$4; $0.0236$ MAE on BGE-large) while reducing full-space pairwise cosine error by $18.4\%$ MAE on ResNet-32$\times$4 ($0.1457 \to 0.1189$) and $32.8\%$ MSE on BGE-large ($0.0176 \to 0.0118$), without the over-clustering observed when combining Iterative Quantization (ITQ)~\citep{gong2011itq} with Hamming kNN denoising (Section~\ref{sec:ablations}).
-\end{itemize}
-Each training sample is compressed to an $r$-bit binary SimHash sketch:
-\begin{equation}
-    b_i = \operatorname{sign}\!\big(\tilde{f}_T(x_i)\mathbf{R}\big) \in \{-1, +1\}^r,
-\end{equation}
-bit-packed into $\lceil r/8 \rceil$ bytes per sample (e.g., $8$\,bytes/image at $r=64$, totaling \textbf{390.63\,KB} for all 50,000 CIFAR-100 images, \textbf{39.07\,KB} for STL-10, and \textbf{1.53\,MB} for 50,000 BGE-large sentences at $r=256$ or \textbf{781.25\,KB} at $r=128$). \textbf{The teacher model $T$, $\mu_T$, and the dense matrix $\mathbf{R}$ are discarded after Phase~1} (only a 4-byte PRNG seed is kept in artifact metadata for reproducibility and is never used during student training).
-
-\paragraph{Phase 2: Teacher-Free Dual-Geometry Student Training.}
-Given a mini-batch $\mathcal{B} = \{(x_i, y_i)\}_{i=1}^B$, the student computes pooled penultimate features $f_S(x_i)\in\mathbb{R}^{C_S}$, tracks an exponential moving average (EMA, momentum $0.9$) of its feature mean $\hat{\mu}_S$, and forms centered unit features $\tilde{f}_S(x_i) = (f_S(x_i)-\hat{\mu}_S)/\|f_S(x_i)-\hat{\mu}_S\|_2$. We unpack the batch's 1-bit sketches $\mathbf{B}\in\{-1,+1\}^{B\times r}$ from RAM and supervise the student through two complementary objectives built from the \emph{exact same} 1-bit table:
-
-\noindent\textit{Branch A: Charikar Relational Gram Alignment ($\mathcal{L}_{\text{rel}}$).}
-We form the student's intra-batch cosine Gram matrix $\mathbf{G}_S = \tilde{\mathbf{F}}_S \tilde{\mathbf{F}}_S^\top \in [-1,1]^{B\times B}$ and reconstruct teacher cosines via Charikar's angular estimator~\citep{charikar2002similarity},
-\begin{equation}
-    \hat{\mathbf{G}}_T(i, j) = \sin\!\left(\frac{\pi}{2}\cdot\frac{b_i^\top b_j}{r}\right) \in [-1, 1],
-\end{equation}
-aligning off-diagonal entries $\mathbf{G}^{\text{off}}$ ($i\neq j$) via temperature-calibrated row-wise KL divergence plus MSE:
-\begin{equation}
-    \mathcal{L}_{\text{rel}}(\mathbf{G}_S, \hat{\mathbf{G}}_T) = \frac{\tau}{B}\sum_{i=1}^B \operatorname{KL}\!\Big(\sigma(\hat{\mathbf{G}}_T[i, -i]/\tau) \,\big\|\, \sigma(\mathbf{G}_S[i, -i]/\tau)\Big) + \operatorname{MSE}\!\big(\mathbf{G}_S^{\text{off}}, \hat{\mathbf{G}}_T^{\text{off}}\big),
-\label{eq:rel_loss}
-\end{equation}
-where $\tau = 0.15$ (vision) or $0.07$ (NLP) keeps $\nabla_{\mathbf{G}_S}[\tau\,\operatorname{KL}] = p_S - p_T$ scale-invariant to $\tau$.
-
-\noindent\textit{Branch B: Stiefel-Regularized Bussgang-Procrustes Recovery ($\mathcal{L}_{\text{BP}}$).}
-While $\mathcal{L}_{\text{rel}}$ aligns batch-local pairwise angles, it discards global per-sample coordinate grounding and suffers $O(1/\sqrt{r})$ pairwise Charikar noise. Conversely, naive Direct-RP locks $\mathbf{W}$ to a frozen $\mathbf{R}$, breaking when $C_S \neq C_T$. We add a lightweight \textbf{training-only} linear matrix $\mathbf{W}\in\mathbb{R}^{C_S\times r}$ (orthogonally initialized and \textbf{discarded after training}, adding zero inference parameters and supporting any $C_S \neq C_T$) that aligns centered student features onto the 1-bit sketch vectors $b_i \in \{-1,+1\}^r$ under soft Stiefel orthonormality regularization $\mathcal{R}_{\text{Stiefel}}(\mathbf{W})$ ($\frac{1}{C_S^2}\|\mathbf{W}\mathbf{W}^\top - \mathbf{I}_{C_S}\|_F^2$ if $r\ge C_S$, or $\frac{1}{r^2}\|\mathbf{W}^\top\mathbf{W} - \mathbf{I}_r\|_F^2$ if $r < C_S$, with default $\gamma = 1.0$) so $\mathbf{W}$ cannot warp student angles. Our primary vision formulation uses the scale-free Stiefel cosine objective (\texttt{orth\_cos}):
-\begin{equation}
-    \mathcal{L}_{\text{BP}}^{\text{cos}}(\tilde{\mathbf{F}}_S, \mathbf{B}; \mathbf{W})
-    = \frac{1}{B}\sum_{i=1}^B \Big(1 - \cos\!\big(\tilde{f}_S(x_i)\mathbf{W},\, b_i\big)\Big)
-    + \gamma\,\mathcal{R}_{\text{Stiefel}}(\mathbf{W}),
-    \label{eq:bp_cos}
-\end{equation}
-which requires zero scale hyperparameters and handles arbitrary compression ratios $r < C_S$ (such as VGG-8 $512\to 64$ or MobileNetV2 $160\to 64$, where the projected norm $\|\tilde{f}_S\mathbf{W}\|_2$ shrinks below $1$). As a closely related alternative (used in our NLP benchmark where $r \le C_S = 256$ and compared on CIFAR-100 validation in Section~\ref{sec:ablations}), we also evaluate the $\alpha^*$-calibrated MSE variant (\texttt{orth\_mse}):
-\begin{equation}
-    \mathcal{L}_{\text{BP}}^{\text{mse}}(\tilde{\mathbf{F}}_S, \mathbf{B}; \mathbf{W})
-    = \frac{1}{B}\sum_{i=1}^B \left\| \alpha^*\,\tilde{f}_S(x_i)\mathbf{W} - \frac{b_i}{\sqrt{r}} \right\|_2^2
-    + \gamma\,\mathcal{R}_{\text{Stiefel}}(\mathbf{W}),
-    \label{eq:bp_loss}
-\end{equation}
-with $\alpha^* = \sqrt{2/\pi} \approx 0.7979$ matching the soft-Stiefel singular-value equilibrium derived in Appendix~\ref{app:proofs}. When $r = C_S$ on CIFAR-100, Eqs.~\eqref{eq:bp_cos} and~\eqref{eq:bp_loss} perform closely, while scale-free Eq.~\eqref{eq:bp_cos} eliminates the $\alpha^*$ constant, avoids radial norm mismatch when $r < C_S$, and serves as our single unified vision recipe across all benchmarks. The complete training objective is
-\begin{equation}
-    \mathcal{L}_{\text{SimHash-CSD}} = \operatorname{CE}(S(x), y) + \lambda_{\text{rel}}(t)\,\mathcal{L}_{\text{rel}}(\mathbf{G}_S, \hat{\mathbf{G}}_T) + \lambda_{\text{BP}}(t)\,\mathcal{L}_{\text{BP}}(\tilde{\mathbf{F}}_S, \mathbf{B}; \mathbf{W}),
-\label{eq:total_loss}
-\end{equation}
-with linear warmup over the first $10\%$ of epochs (supervised $\operatorname{CE}$ uses labels on vision benchmarks; both distillation terms $\mathcal{L}_{\text{rel}}$ and $\mathcal{L}_{\text{BP}}$ are completely logit-free and label-free, and $\operatorname{CE}=0$ on unlabeled headless NLP). Algorithm~\ref{alg:simhash} summarizes the complete procedure.
-
-\begin{figure}[htbp]
-\refstepcounter{algorithm}\label{alg:simhash}
-\centering
-\small
-\begin{minipage}{0.96\linewidth}
-\hrule height 1.0pt
-\vspace{3pt}
-\noindent\textbf{Algorithm~\thealgorithm: SimHash-CSD (1-Bit Relational Sketching + Bussgang-Procrustes Recovery)}
-\vspace{3pt}
-\hrule height 0.5pt
-\vspace{4pt}
-\noindent\textbf{Input:} Training set $\{x_i\}_{i=1}^N$ (with labels $\{y_i\}$ for vision; unlabeled for headless NLP), frozen teacher $T$, student $S$, bit budget $r$ (default $64$ vision / $128$--$256$ NLP), views $N_a=8$ (vision) or $1$ (NLP), $\tau=0.15$ (vision) or $0.07$ (NLP), $\lambda_{\text{rel}}=\lambda_{\text{BP}}=5.0$ (vision) or $(1.0, 0.5)$ (NLP), $\gamma=1.0$, PRNG seed $s$.\\[3pt]
-\noindent\textit{Phase 1: One-Time Offline Sketching (Executed Once)}\par\vspace{-4pt}
-\begin{enumerate}\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
-    \item Extract $N_a$-view averaged penultimate features $\bar{f}_{T,i} \leftarrow \frac{1}{N_a}\sum_{k=1}^{N_a} f_T(x_i^{(k)})$ for $i=1,\dots,N$.
-    \item Center and normalize: $\mu_T \leftarrow \frac{1}{N}\sum_{i=1}^N \bar{f}_{T,i}$; $\tilde{f}_{T,i} \leftarrow (\bar{f}_{T,i}-\mu_T)/\|\bar{f}_{T,i}-\mu_T\|_2$.
-    \item Build $\mathbf{R}\in\mathbb{R}^{C_T\times r}$: stacked QR-orthogonal blocks if $r\ge C_T$, or PCA+RandOrth $\mathbf{P}_{\text{PCA}}\mathbf{Q}_{\text{rand}}$ (PCA fit on up to $15{,}000$ rows) for wide teachers ($r<C_T$).
-    \item Bit-pack 1-bit sketches $\mathcal{B}_{\text{pack}}[i] \leftarrow \operatorname{packbits}(\tilde{f}_{T,i}\mathbf{R} \ge 0) \in \{0,1\}^r$ ($\lceil r/8\rceil$ bytes/sample).
-    \item \textbf{Discard $T$, $\mu_T$, and dense $\mathbf{R}$.} Retain only $\mathcal{B}_{\text{pack}}$ ($390.6$\,KB CIFAR-100; $1.53$\,MB BGE-large at $r=256$).
-\end{enumerate}
-\vspace{2pt}
-\noindent\textit{Phase 2: Offline Dual-Geometry Student Training (Zero Live Teacher Forwards, Arbitrary $C_S \neq C_T$)}\par\vspace{-4pt}
-\begin{enumerate}\setcounter{enumi}{5}\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
-    \item Initialize training-only orthogonally initialized linear head $\mathbf{W}\in\mathbb{R}^{C_S\times r}$ (EMA mean $\hat{\mu}_S$ initialized from first batch).
-    \item \textbf{for} epoch $t = 1, \dots, E$ \textbf{and} mini-batch $\{(x_i, i)\}_{i\in\mathcal{I}}$ \textbf{do}
-    \item \quad Compute student pooled features $f_S$ (and logits $z_S$ if supervised); update $\hat{\mu}_S \leftarrow 0.9\,\hat{\mu}_S + 0.1\,\operatorname{stopgrad}(\operatorname{mean}(f_S))$.
-    \item \quad Form centered features $\tilde{f}_S = (f_S - \hat{\mu}_S)/\|f_S - \hat{\mu}_S\|_2$ and Gram matrix $\mathbf{G}_S \leftarrow \tilde{\mathbf{F}}_S\tilde{\mathbf{F}}_S^\top$.
-    \item \quad Unpack batch signs $\mathbf{B} \in \{-1,+1\}^{B\times r}$ from $\mathcal{B}_{\text{pack}}[\mathcal{I}]$; compute $\hat{\mathbf{G}}_T \leftarrow \sin\!\big(\frac{\pi}{2r}\mathbf{B}\mathbf{B}^\top\big)$.
-    \item \quad Update $(S, \mathbf{W})$ via Eq.~\eqref{eq:total_loss} (with $\operatorname{CE}=0$ on unlabeled NLP), using scale-free Eq.~\eqref{eq:bp_cos} (vision) or $\alpha^*$-calibrated Eq.~\eqref{eq:bp_loss} (NLP).
-    \item \textbf{end for}; \textbf{discard $\mathbf{W}$} (0 extra inference parameters).
-\end{enumerate}
-\vspace{2pt}
-\hrule height 1.0pt
-\end{minipage}
-\end{figure}
-
-\subsection{Theoretical Analysis: Pairwise Bit-Budget Dominance and Bussgang-Procrustes Motivation}
-
-We present three analytical results: (1)~angular variance properties of orthogonal 1-bit SimHash (Lemma~\ref{lem:simhash}), (2)~a first-order pairwise bit-budget variance comparison against the practical \emph{normalized} multi-bit continuous cosine estimator (Proposition~\ref{prop:bitbudget}) paired with an exact non-asymptotic uniform MSE theorem against unnormalized orthogonal projections (Theorem~\ref{thm:unnorm}), and (3)~a Bussgang-Procrustes motivation for recovering continuous teacher subspaces from 1-bit signs (Proposition~\ref{prop:bussgang}).
-
-\begin{lemma}[Charikar Variance, Positive-Pair SNR, and Orthogonal Reduction; adapted from~\citet{charikar2002similarity,ji2012superbit,choromanski2017unreasonable}]
-\label{lem:simhash}
-Let $\tilde{f}_i, \tilde{f}_j \in \mathbb{S}^{C_T-1}$ have angle $\theta_{ij} = \arccos(\tilde{f}_i^\top \tilde{f}_j)\in[0,\pi]$, and let $\hat{\rho}_{ij} = \frac{1}{r}b_i^\top b_j$.
-\begin{enumerate}
-    \item \textbf{Consistency and positive-pair SNR:} $\hat{\rho}_{ij}$ is unbiased ($\mathbb{E}[\hat{\rho}_{ij}] = 1 - \frac{2\theta_{ij}}{\pi}$), and $\hat{G}_{ij} = \sin(\frac{\pi}{2}\hat{\rho}_{ij})$ is consistent and asymptotically unbiased (with $O(1/r)$ finite-sample bias). By the first-order delta method for i.i.d.\ Gaussian hyperplanes:
-    \begin{equation}
-        \operatorname{Var}(\hat{G}_{ij}) \approx \frac{\theta_{ij}(\pi - \theta_{ij})}{r}\sin^2\theta_{ij} \le \frac{\pi^2}{4r}\sin^2\theta_{ij}.
-    \end{equation}
-    In the intermediate small-angle regime $\frac{\pi}{2r} \ll \theta_{ij} \ll 1$, variance scales cubically ($\propto \theta_{ij}^3$, i.e., standard deviation $\propto \theta_{ij}^{3/2}$): similar pairs are estimated with much higher signal-to-noise ratio than near-orthogonal negatives.
-    \item \textbf{Orthogonal variance reduction:} Drawing $\mathbf{R}$ in QR-orthogonal blocks ($\mathbf{R}^\top\mathbf{R}=\mathbf{I}_r$ for $r\le C_T$) induces negative pairwise covariance among hyperplane sign indicators~\citep{ji2012superbit,choromanski2017unreasonable}, strictly lowering $\operatorname{Var}(\hat{\rho}_{ij})$ (and hence first-order $\operatorname{Var}(\hat{G}_{ij})$) for all $\theta_{ij}\in(0,\pi)$.
-\end{enumerate}
-\end{lemma}
-
-\noindent\textit{Empirical check on ResNet-56 (10 random seeds):} QR-orthogonal hyperplanes reduce pairwise cosine MAE by $22.5\%$ at $r=64$ ($0.1175$ vs.\ $0.1516$ for i.i.d.\ Gaussian) and $23.0\%$ at $r=128$ ($0.0834$ vs.\ $0.1083$). On semantically similar pairs ($\cos > 0.5$), MAE is $26.0\%$ lower than on near-orthogonal pairs ($0.0878$ vs.\ $0.1187$ at $r=64$; $0.0625$ vs.\ $0.0843$ at $r=128$).
-
-\begin{proposition}[First-Order Pairwise Bit-Budget Dominance Against Normalized Continuous Orthogonal Sketches]
-\label{prop:bitbudget}
-Fix feature dimension $C_T \ge 3$, a per-sample storage budget of $B$ bits, and continuous bit precision $b$ bits/coordinate (e.g., INT4, INT8, FP16) with $2 \le r_b = \lfloor B/b \rfloor < C_T$. Compare isotropic $B$-bit SimHash ($\hat{G}_{\mathrm{1bit}}$) against the practical \emph{normalized} continuous cosine estimator $\hat{c}_{\mathrm{norm}} = \frac{u^\top \mathbf{Q}\mathbf{Q}^\top v}{\|\mathbf{Q}^\top u\|_2 \|\mathbf{Q}^\top v\|_2}$ built from a noiseless Haar-random orthogonal projection $\mathbf{Q}\in\mathbb{R}^{C_T\times r_b}$ (ignoring rounding error and scale storage). Define the finite-dimensional constant $\kappa(C_T) := \frac{C_T^2}{(C_T - 1)(C_T + 2)} < 1$, and assume $\kappa(C_T)(b - B/C_T) > \pi^2/4$ so the dominance interval is non-empty. For any pair of unit vectors $u, v \in \mathbb{S}^{C_T-1}$ with $c = u^\top v = \cos\theta$ ($\theta \in (0, \pi)$):
-\begin{enumerate}
-    \item To first order in the projection-norm fluctuations (Eq.~\eqref{eq:norm_var}), the variance of the normalized continuous cosine estimator is
-    \begin{equation}
-        \operatorname{Var}(\hat{c}_{\mathrm{norm}}; u, v) \approx \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\kappa(C_T)\sin^4\theta \;\ge\; \left(\frac{b}{B} - \frac{1}{C_T}\right)\kappa(C_T)\sin^4\theta.
-        \label{eq:norm_var}
-    \end{equation}
-    \item Consequently, 1-bit SimHash achieves strictly lower first-order pairwise variance than noiseless $b$-bit normalized continuous projection, $\operatorname{Var}(\hat{G}_{\mathrm{1bit}}; u, v) < \operatorname{Var}(\hat{c}_{\mathrm{norm}}; u, v)$, for every pair $(u, v)$ whose angle satisfies
-    \begin{equation}
-        \frac{\theta(\pi - \theta)}{\sin^2\theta} \;<\; \kappa(C_T)\left(b - \frac{B}{C_T}\right).
-        \label{eq:bitbudget_thresh}
-    \end{equation}
-    In the near-collinear limit ($\theta \to 0$), normalized continuous projection eventually attains lower first-order variance ($O(\theta^4)$ vs.\ 1-bit SimHash's $O(\theta^3)$ for $\frac{\pi}{2B} \ll \theta \ll 1$), whereas for all bulk and moderately similar pairs satisfying Eq.~\eqref{eq:bitbudget_thresh}, 1-bit SimHash dominates.
-\end{enumerate}
-\end{proposition}
-
-\begin{theorem}[Non-Asymptotic Uniform MSE Sufficient Condition Against Unnormalized Orthogonal Sketches]
-\label{thm:unnorm}
-Under the same budget $(B, b)$ with $r_b = \lfloor B/b \rfloor < C_T$, if the continuous baseline instead uses the unbiased unnormalized estimator $\hat{c}_{\mathrm{unnorm}} = \frac{C_T}{r_b} u^\top\mathbf{Q}\mathbf{Q}^\top v$, then combining its exact Haar variance with the deterministic $\frac{\pi}{2}$-Lipschitz bound on $g(\rho)=\sin(\frac{\pi}{2}\rho)$ yields a \emph{non-asymptotic, uniform} MSE guarantee $\sup_{u,v}\operatorname{MSE}_{\mathrm{1bit}}(B;u,v) < \inf_{u,v}\operatorname{MSE}_{\mathrm{unnorm}}(B,b;u,v)$ over all pairs (for both i.i.d.\ Gaussian and QR-orthogonal 1-bit hyperplanes) whenever $B \le \big[b - \frac{\pi^2}{4}(1 + \frac{2}{C_T})\big] C_T$.
-\end{theorem}
-
-\noindent\textit{Empirical check of Proposition~\ref{prop:bitbudget} (unweighted, KL softmax-weighted, and non-strawman PCA / PQ baselines):} Because Eq.~\eqref{eq:rel_loss} places higher row-wise softmax weight $w_{ij} = \operatorname{softmax}_j(G_{ij}/\tau)$ on each sample's nearest neighbors, we evaluate both unweighted and mini-batch ($B_{\text{batch}}=128$) KL softmax-weighted Gram MSE averaged across 5 held-out 2,048-sample subsets (with PCA and PQ codebooks fit strictly on the remaining 47,952 rows). For INT8 ($b=8$), Eq.~\eqref{eq:bitbudget_thresh} predicts strict 1-bit dominance for $|\cos\theta| < 0.9136$ ($\theta > 24.0^\circ$) on CIFAR-100 ResNet-56 ($C_T=64, B=64, \kappa=0.9851$), covering \textbf{$99.99\%$} of unweighted pairs and \textbf{$99.43\%$} of KL softmax weight at $\tau=0.15$. At $8$\,bytes/image on ResNet-56 (ignoring per-row scale storage bytes for multi-bit), codebook-free 1-bit QR-Orth ($0.01695\pm0.00021$ KL-weighted / $0.02140\pm0.00009$ unweighted MSE) outperforms every random-orthogonal scalar quantizer on KL-weighted MSE (2-bit Rand $0.01854$, 4-bit Rand $0.03528$, INT8 Rand $0.08001$, $4.72\times$ worse) as well as 4-bit PCA $r=16$ ($0.01977$ KL-weighted / $0.01996$ unweighted) and INT8 PCA $r=8$ ($0.05966$ / $0.06852$), while true 4-level 2-bit PCA $r=32$ ($0.00787$ / $0.00824$) and Product Quantization~\citep{jegou2011pq} (\texttt{PQ-8x8}: $0.00589$ / $0.00536$, requiring an extra $65.5$\,KB k-means codebook) attain lower Gram MSE on low-dimensional $C_T=64$. On high-dimensional 1,024-d BGE-large ($B=128$--$256, \kappa=0.9990$), Eq.~\eqref{eq:bitbudget_thresh} holds for $|\cos\theta| < 0.9307$--$0.9327$, covering \textbf{$99.996\%$} of unweighted pairs and \textbf{$96.91\%$} of KL softmax weight at $\tau=0.07$; at $32$\,bytes/sentence across 5 subsets, 1-bit RandOrth ($0.00720$ KL-weighted / $0.00840$ unweighted) beats all random-orthogonal scalar quantizers on KL-weighted MSE (2-bit Rand $0.00885$, 4-bit Rand $0.01147$, INT8 Rand $0.02416$, $3.36\times$ worse), and 1-bit \texttt{PCA+RandOrth} ($r=256$, $0.00532\pm0.00006$ KL-weighted / $0.00569\pm0.00001$ unweighted) beats 4-bit PCA ($0.01289$ KL-weighted, $2.42\times$ worse), INT8 PCA ($0.03645$, $6.85\times$ worse), and \texttt{PQ-32x8} ($0.01129$, $2.12\times$ worse, plus an extra $1.0$\,MB codebook) on KL-weighted MSE because PQ's 32-d subspaces blur nearest neighbors whereas Charikar variance vanishes as $\theta \to 0$. Disclosing the full tradeoff, on \emph{unweighted} Gram MSE at 32\,B on BGE-large, 4-bit PCA ($0.00430$) and \texttt{PQ-32x8} ($0.00485$) edge ahead of 1-bit \texttt{PCA+RandOrth} ($0.00569$), and 4-level 2-bit PCA $r=128$ achieves the lowest Gram MSE on both metrics ($0.00271$ KL-weighted / $0.00237$ unweighted, before per-row scale storage and without 1-bit sign/XNOR simplicity). Monte Carlo checks (4,000 Haar trials at $C_T=64, B=64, b=8$) further confirm that finite-$r_b$ higher-order terms inflate normalized JL MSE, so QR-orthogonal 1-bit SimHash wins empirically even at $\cos = 0.96$ ($0.00110$ vs.\ $0.00149$).
-
-\begin{proposition}[Bussgang-Procrustes Motivation for 1-Bit Subspace Recovery; combining~\citet{bussgang1952crosscorrelation,plan2013onebit}]
-\label{prop:bussgang}
-Let $u \in \mathbb{S}^{C_T-1}$ have second-moment matrix $\mathbf{\Sigma} = \mathbb{E}[u u^\top]$ ($\operatorname{Tr}(\mathbf{\Sigma})=1$), projected by orthonormal $\mathbf{R}\in\mathbb{R}^{C_T\times r}$ ($r \le C_T$) with energy $\eta_r = \mathbb{E}[\|u^\top\mathbf{R}\|_2^2] \in (0, 1]$ into 1-bit sketches $b = \operatorname{sign}(u^\top \mathbf{R})\in\{-1,+1\}^r$ and $\tilde{b} = b / \sqrt{r}$. Under an idealized isotropic Gaussian margin model $z = u^\top \mathbf{R} \sim \mathcal{N}(\mathbf{0}, \frac{\eta_r}{r}\mathbf{I}_r)$:
-\begin{enumerate}
-    \item \textbf{Bussgang linear correlation and PCA+RandOrth energy:} Setting $\hat{z} = z / \sqrt{\eta_r}$ ($\mathbb{E}[\|\hat{z}\|_2^2]=1$), Bussgang's theorem~\citep{bussgang1952crosscorrelation} gives the orthogonal decomposition
-    \begin{equation}
-        \tilde{b} = \sqrt{\frac{2}{\pi\eta_r}}\,z + \xi = \sqrt{\frac{2}{\pi}}\,\hat{z} + \xi, \qquad \mathbb{E}[z\xi^\top] = \mathbf{0}, \quad \mathbb{E}[\|\xi\|_2^2] = 1 - \frac{2}{\pi}.
-        \label{eq:bussgang_alpha}
-    \end{equation}
-    The teacher variance linearly recoverable from $\tilde{b}$ is $\frac{2}{\pi}\eta_r$, maximized over $\mathbf{R}^\top\mathbf{R}=\mathbf{I}_r$ by the top-$r$ PCA subspace (Ky Fan's maximum principle), while post-multiplying by $\mathbf{Q}_{\text{rand}} \in \mathcal{O}(r)$ equalizes coordinate variances to $\eta_r/r$ in expectation over $\mathbf{Q}_{\text{rand}}$ (PCA+RandOrth). Under scale-free Stiefel cosine alignment (Eq.~\eqref{eq:bp_cos}), maximizing $\mathbb{E}[\cos(s^\top\mathbf{W}, \tilde{b})]$ directly aligns $s^\top\mathbf{W}$ with the linear component $\hat{z}$ without needing a scale constant (Appendix~\ref{app:proofs} derives the corresponding $\alpha^* = \sqrt{2/\pi}$ soft-Stiefel equilibrium for Eq.~\eqref{eq:bp_loss} in the one-parameter $W=\sigma U$ model).
-    \item \textbf{Multi-sample 1-bit denoising:} Under the idealized linear model $\tilde{\mathbf{B}} = \mathbf{S}\mathbf{M}^* + \mathbf{\Xi}$ with conditionally zero-mean, uncorrelated residuals $\mathbb{E}[\xi_i \mid \mathbf{S}]=\mathbf{0}$, fitting an empirical linear predictor $\hat{\mathbf{M}}\in\mathbb{R}^{C_S\times r}$ across $N$ i.i.d.\ 1-bit targets averages out $\xi_i$ at the OLS rate $O(\sqrt{C_S/N})$, motivating why joint multi-sample regression can recover cleaner continuous subspaces than single-pair Charikar estimation ($O(1/\sqrt{r})$).
-\end{enumerate}
-\end{proposition}
-
-\noindent\textit{Empirical check of Proposition~\ref{prop:bussgang}:} Although unit-norm neural features depart from exact Gaussianity, fitting linear Ridge regression from held-out teacher features $u$ onto their 1-bit sketches $b/\sqrt{r}$ recovers the continuous projection $u^\top\mathbf{R}$ with cosine similarity \textbf{$0.9835$} on ResNet-56 ($r=64$, $390.6$\,KB; cutting pairwise Gram MAE by $4.5\times$ vs.\ raw Charikar, $0.1173 \to 0.0261$, row Pearson $0.7507 \to 0.9812$) and \textbf{$0.9802$} on 1,024-d BGE-large ($r=256$; cutting Gram MAE from $0.0736 \to 0.0435$). \textit{Derivations of Proposition~\ref{prop:direct_rp}, Lemma~\ref{lem:simhash}, Proposition~\ref{prop:bitbudget}, Theorem~\ref{thm:unnorm}, and Proposition~\ref{prop:bussgang} are given in Appendix~\ref{app:proofs}.}
-
-\paragraph{Zero-Overhead Multi-Teacher Extension.}
-Because $\hat{\mathbf{G}}_T^{(m)} \in [-1,1]^{B\times B}$ is normalized and architecture-independent, fusing $M$ heterogeneous teachers (e.g., different channel widths or CNN + Transformer backbones) requires only averaging their Charikar Gram matrices: $\hat{\mathbf{G}}_T^{\text{ens}} = \frac{1}{M}\sum_{m=1}^M \hat{\mathbf{G}}_T^{(m)}$, with zero inter-teacher projectors and zero extra GPU memory.
-
-% ============================================================================
-\section{Experimental Setup}
-\label{sec:setup}
-% ============================================================================
-
-\paragraph{Datasets and Architectures.}
-We evaluate across five benchmarks spanning vision and language:
-\begin{enumerate}
-    \item \textbf{CIFAR-100 Homogeneous} ($32\times32$, 100 classes, 50k train / 10k test)~\citep{krizhevsky2009learning}: ResNet-56 ($861.6\text{k}$ params, $3.29$\,MB, $C_T=64$, $72.50\%$ Top-1) $\to$ ResNet-20 ($278.3\text{k}$ params, $1.06$\,MB, $C_S=64$)~\citep{he2016deep}.
-    \item \textbf{CIFAR-100 Cross-Architecture}: (i)~ResNet-56 ($C_T=64$) $\to$ VGG-8-BN ($6.91\text{M}$ params, $C_S=512$, non-residual architecture with an $8\times$ channel mismatch)~\citep{simonyan2015vgg}; and (ii)~ResNet-32$\times$4 ($7.45\text{M}$ params, $28.42$\,MB, $C_T=256$) $\to$ MobileNetV2-CIFAR~\citep{sandler2018mobilenetv2} ($239.0\text{k}$ params, $0.91$\,MB, $C_S=160$, $31\times$ parameter ratio; note that our compact CIFAR-adapted stem uses stride~1 with width multiplier $0.5$, two spatial downsamples $32\to 16\to 8$, and a 160-d final pointwise conv, yielding a $70.73\%$ Final / $71.15\%$ Best student-only baseline).
-    \item \textbf{CIFAR-100 High-Capacity-Gap Cross-Width}: ResNet-32$\times$4 ($7.45\text{M}$ params, $28.42$\,MB, $C_T=256$, $78.58\%$ Top-1) $\to$ ResNet-20 ($1.06$\,MB, $C_S=64$, $27\times$ parameter ratio and $4\times$ channel mismatch).
-    \item \textbf{STL-10 Natural Images} (downsampled from native $96\times96$ to $64\times64$, 10 classes, 5k train / 8k test): ResNet-56 ($3.26$\,MB, $81.30\%$ Top-1) $\to$ ResNet-20, plus ImageNet-1K pretrained headless ViT-B/16 ($86.6\text{M}$ params, $330.23$\,MB, $C_T=768$) $\to$ ResNet-20 (both zero-shot and lightly task-adapted), and CRD-style linear transfer probing from CIFAR-100 $\to$ STL-10 (1 seed)~\citep{tian2020crd}.
-    \item \textbf{Headless NLP Embedding Distillation (AllNLI $\to$ Zero-Shot STS-B)}: A 335M-parameter, $1.25$\,GB headless Transformer encoder (\texttt{BAAI/bge-large-en-v1.5}, $C_T=1024$, zero classification head)~\citep{xiao2023bge} distilled into an 11.2M-parameter \texttt{BERT-mini} student ($42.6$\,MB, $C_S=256$, $30\times$ smaller, $4\times$ channel mismatch) on 50k unlabeled NLI sentences and evaluated zero-shot on the STS-Benchmark test split (1,379 sentence pairs)~\citep{cer2017semeval}.
-\end{enumerate}
-
-\paragraph{Training Protocol and Exact Accounting.}
-All vision experiments run on an Apple M6 Mac Mini (24\,GB unified memory, PyTorch 2.15 MPS with \texttt{bfloat16} autocast and \texttt{torch.compile}) with SGD (momentum $0.9$, weight decay $5\times 10^{-4}$, cosine learning-rate decay; $\text{lr}=0.1$ for ResNets, $\text{lr}=0.05$ for VGG-8 and MobileNetV2; plus a full 3-seed replication under the standard 240-epoch CRD MultiStepLR protocol in Table~\ref{tab:crd240}) using standard RandomCrop + RandomHorizontalFlip augmentations. For our dual-geometry SimHash-CSD objective, the training-only \texttt{BussgangProjector} ($\mathbf{W}\in\mathbb{R}^{C_S\times r}$, orthogonally initialized, $\gamma=1.0$, with $\lambda_{\text{rel}}=\lambda_{\text{BP}}=5.0$ and scale-free \texttt{orth\_cos} selected on a 45k/5k CIFAR-100 validation split for vision, and $\lambda_{\text{rel}}=1.0, \lambda_{\text{BP}}=0.5$ at $r=256$ with \texttt{orth\_mse} selected on STS-B dev for NLP) is jointly optimized with the student and discarded at inference; when $r < C_T$, \texttt{PCA+RandOrth} ($\mathbf{R} = \mathbf{P}_{\text{PCA}}\mathbf{Q}_{\text{rand}}$) is computed offline before discarding $\mathbf{R}$. For our primary CIFAR-100 comparisons, we run \textbf{5 random student seeds} (\texttt{42, 123, 456, 789, 1024}) plus \textbf{5 completely fresh unseen student seeds} (\texttt{2025--2029}) conditioned on one shared ResNet-56 teacher checkpoint (selected on test accuracy at $72.50\%$, affecting all methods equally), reporting 95\% confidence intervals on mean differences, two-sided Welch's $t$-tests (uncorrected across exploratory comparisons), and Two One-Sided Tests (TOST) at $\Delta=\pm 0.50$\,pp. Secondary baselines, cross-architecture, large-teacher, STL-10, NLP, and core Bit-Budget tests use \textbf{3--5 seeds}, while Table~\ref{tab:ablation}B / NLP dev selection use 2 seeds and auxiliary single-component ablations in Table~\ref{tab:ablation}A use 1 seed as marked. We report \textbf{final-epoch single-crop Top-1 accuracy} (no test-epoch checkpoint selection for students) as our primary metric on CIFAR-100 Tables~\ref{tab:main}--\ref{tab:cross_large} and~\ref{tab:ablation}A, with best-epoch Top-1 and 10-crop TTA (evaluated on each run's best-epoch checkpoint) reported alongside for comparability with prior work. Every storage figure accounts for \emph{all} transferred payload bytes (bit-packed sketches, quantization scales, and 4-byte PRNG seed metadata) in binary KB/MB/GB units ($1\,\text{KB}=1{,}024$\,B, $1\,\text{MB}=1{,}024^2$\,B).
-
-\paragraph{Baselines.}
-We compare against: \textbf{Student-only} (CE); \textbf{Label Smoothing} ($\epsilon=0.1$)~\citep{szegedy2016rethinking}; \textbf{Direct-RP} (pointwise Gaussian $r=128$ multi-layer per-class baseline, $148.0$\,KB exact storage including $\mathbf{R}_2, \mathbf{R}_3$); \textbf{Offline Sparse-12 Logit KD} (per-sample top-12 teacher logits quantized to \texttt{int8} + residual tail mean, preserving $96.3\%$ of dense NCKD cosine fidelity in $1.34$\,MB); \textbf{Online Hinton KD} (default $\alpha=0.9, T=4$, plus a tuned $\alpha=0.5, T=4$ audit on ResNet-32$\times$4)~\citep{hinton2015distilling}; \textbf{Online RKD} ($\lambda_{\text{dist}}=25, \lambda_{\text{angle}}=50$)~\citep{park2019relational}; \textbf{Online CRD} ($K=16{,}384$ NCE negatives shared per mini-batch, $\beta=0.8, \tau=0.07$, EMA $m=0.5$)~\citep{tian2020crd}; \textbf{Online DKD} ($\alpha=1, \beta=2$ for ResNet-20 and $\beta=8$ for capacity-gap, $T=4$)~\citep{zhao2022dkd}; \textbf{Online DIST} ($\beta=2, \gamma=2, T=4$, $T^2$-scaled in Tables~\ref{tab:main}--\ref{tab:crd240})~\citep{huang2022dist}; \textbf{Online FitNet} (pooled penultimate feature MSE, $\beta=10$)~\citep{romero2015fitnets}; and \textbf{Online SP (Oracle)}~\citep{tung2019sp}, our full-precision live counterpart of SimHash-CSD using live centered fp32 teacher features in Eq.~\eqref{eq:rel_loss}.
-
-% ============================================================================
-\section{Results}
-\label{sec:results}
-% ============================================================================
-
-\subsection{Main CIFAR-100 Benchmark (ResNet-56 $\to$ ResNet-20, 3--5 Seeds)}
-
-Table~\ref{tab:main} and Figures~\ref{fig:main}--\ref{fig:pareto} present our 200-epoch CIFAR-100 benchmark, comparing all online and offline methods under an identical batch-size-128 cosine schedule.
-
-\begin{table}[htbp]
-\centering
-\caption{Main CIFAR-100 benchmark (ResNet-56 [$72.50\%$ Best / $72.71\%$ TTA, $3.29$\,MB] $\to$ ResNet-20, 200 epochs, batch size 128 cosine schedule). \textbf{Final Ep (\%)} is our primary metric (no student test-epoch checkpoint selection), with Best-Epoch and 10-crop TTA (evaluated on each run's best-epoch checkpoint) alongside. Top block ($^\star$) reports our \textbf{matched 5-seed fresh unseen cohort} (\texttt{2025--2029}) evaluated after locking hyperparameters on a 5k validation split; rows marked $^\dagger$ report original 5 seeds (\texttt{42--1024}); all remaining rows report 3 seeds (\texttt{42--456}). Original \texttt{orth\_mse} and fresh \texttt{orth\_cos} Dual variants are reported separately. \textbf{Bold} marks the best compressed ($<1$\,MB) offline method.}
-\label{tab:main}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
-\toprule
-\textbf{Method} & \textbf{Final Ep (\%)} & \textbf{Best Ep (\%)} & \textbf{TTA Top-1 (\%)} & \textbf{Storage} & \textbf{Train T-Fwds} & \textbf{s/ep} \\
-\midrule
-\multicolumn{7}{@{}l}{\textit{Matched Fresh 5-Seed Unseen Cohort (seeds 2025--2029; zero test peeking)$^\star$}} \\
-Student-only (CE)$^\star$ & $68.83 \pm 0.25$ & $69.06 \pm 0.22$ & $69.59 \pm 0.42$ & 0\,B & 0 & 7.03 \\
-Online SP (Full-Precision Oracle)~\citep{tung2019sp}$^\star$ & $70.20 \pm 0.33$ & $70.32 \pm 0.36$ & $70.53 \pm 0.37$ & 3.29\,MB & 78,200 & 15.34 \\
-Online KD (Hinton)~\citep{hinton2015distilling}$^\star$ & $70.39 \pm 0.25$ & $70.56 \pm 0.19$ & $70.34 \pm 0.28$ & 3.29\,MB & 78,200 & 14.18 \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit)$^\star$ & $69.94 \pm 0.34$ & $70.18 \pm 0.32$ & $70.53 \pm 0.26$ & 390.6\,KB & 0 & 8.05 \\
-\textbf{Val-Selected Dual Cos ($r=64$, 1-bit)}$^\star$ & $\mathbf{70.91 \pm 0.18}$ & $71.00 \pm 0.25$ & $\mathbf{70.98 \pm 0.32}$ & \textbf{390.6\,KB} & \textbf{0} & \textbf{8.18} \\
-\midrule
-\multicolumn{7}{@{}l}{\textit{Full Baseline Suite \& Fair FP32-Dual Oracles (original seeds 42--456; $^\dagger$ = 5 seeds 42--1024)}} \\
-Student-only (CE)$^\dagger$ & $68.72 \pm 0.54$ & $69.04 \pm 0.46$ & $69.60 \pm 0.39$ & 0\,B & 0 & 7.00 \\
-Label Smoothing ($\epsilon=0.1$) & $68.81 \pm 0.39$ & $69.23 \pm 0.38$ & $70.02 \pm 0.42$ & 0\,B & 0 & 7.01 \\
-Online RKD~\citep{park2019relational} & $69.27 \pm 0.62$ & $69.33 \pm 0.65$ & $69.44 \pm 0.18$ & 3.29\,MB & 78,200 & 16.25 \\
-Online CRD ($K=16{,}384$)~\citep{tian2020crd} & $69.90 \pm 0.12$ & $70.11 \pm 0.11$ & $69.76 \pm 0.30$ & 3.29\,MB & 78,200 & 17.93 \\
-Online SP (Full-Precision Oracle)~\citep{tung2019sp}$^\dagger$ & $70.35 \pm 0.27$ & $70.56 \pm 0.23$ & $70.69 \pm 0.29$ & 3.29\,MB & 78,200 & 16.23 \\
-Online KD (Hinton)$^\dagger$ & $70.37 \pm 0.25$ & $70.56 \pm 0.29$ & $70.17 \pm 0.40$ & 3.29\,MB & 78,200 & 14.40 \\
-Online DKD ($\alpha=1, \beta=2$)~\citep{zhao2022dkd} & $70.74 \pm 0.34$ & $70.91 \pm 0.20$ & $70.76 \pm 0.17$ & 3.29\,MB & 78,200 & 15.28 \\
-Online FitNet (feature MSE, $C_S=C_T$) & $70.87 \pm 0.10$ & $71.03 \pm 0.13$ & $70.81 \pm 0.14$ & 3.29\,MB & 78,200 & 14.39 \\
-Online FP32-Dual Oracle (SP + Stiefel) & $71.04 \pm 0.14$ & $71.32 \pm 0.15$ & $71.31 \pm 0.23$ & 3.29\,MB & 78,200 & 15.91 \\
-Online DIST ($T^2$-scaled)~\citep{huang2022dist} & $71.14 \pm 0.42$ & $71.39 \pm 0.41$ & $71.18 \pm 0.38$ & 3.29\,MB & 78,200 & 15.32 \\
-\midrule
-\multicolumn{7}{@{}l}{\textit{Offline Baselines \& Original-Seed SimHash-CSD Variants (teacher discarded before training)}} \\
-Offline FP32-Dual Oracle ($r=64$ FP32) & $71.12 \pm 0.42$ & $71.30 \pm 0.32$ & $71.54 \pm 0.24$ & 12.21\,MB & 0 & 8.23 \\
-Direct-RP (pointwise baseline) & $68.73 \pm 0.81$ & $69.02 \pm 0.62$ & $69.66 \pm 0.31$ & 148.0\,KB & 0 & 7.46 \\
-Offline Sparse-12 Logit KD & $69.88 \pm 0.20$ & $70.00 \pm 0.22$ & $70.18 \pm 0.13$ & 1.34\,MB & 0 & 7.14 \\
-SimHash-CSD + Sparse-12 Logits & $69.96 \pm 0.36$ & $70.30 \pm 0.15$ & $70.35 \pm 0.49$ & 1.72\,MB & 0 & 7.71 \\
-SimHash-CSD + Offline DKD & $70.04 \pm 0.22$ & $70.10 \pm 0.20$ & $69.83 \pm 0.30$ & 1.72\,MB & 0 & 7.73 \\
-SimHash-CSD Rel-Only ($r=128$, 1-bit) & $69.95 \pm 0.17$ & $70.19 \pm 0.11$ & $70.71 \pm 0.06$ & 781.3\,KB & 0 & 7.70 \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit)$^\dagger$ & $70.35 \pm 0.26$ & $70.55 \pm 0.23$ & $70.66 \pm 0.34$ & 390.6\,KB & 0 & 7.83 \\
-Bussgang-Procrustes Only (orth\_mse, $r=64$, 1-bit) & $70.41 \pm 0.13$ & $70.47 \pm 0.09$ & $70.58 \pm 0.14$ & 390.6\,KB & 0 & 7.79 \\
-Within-Class-Shuffled Control (Dual Cos, orig-3) & $68.50 \pm 0.26$ & $68.75 \pm 0.25$ & $69.72 \pm 0.09$ & 390.6\,KB & 0 & 7.88 \\
-Val-Selected Dual Cos ($r=64$, orig-3 matched) & $70.72 \pm 0.19$ & $70.87 \pm 0.12$ & $70.71 \pm 0.34$ & 390.6\,KB & 0 & 7.88 \\
-SimHash-CSD + Bussgang MSE ($r=64$)$^\dagger$ & $70.81 \pm 0.14$ & $71.08 \pm 0.20$ & $70.95 \pm 0.46$ & 390.6\,KB & 0 & 8.11 \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
-Five key findings emerge from Tables~\ref{tab:main} and~\ref{tab:crd240}:
-\begin{enumerate}
-    \item \textbf{Matched fresh 5-seed and matched orig-3 confirmation (plus instance-level control):} Locking scale-free Stiefel cosine recovery (\texttt{orth\_cos}, $\lambda_{\text{BP}}=5.0, \gamma=1.0$) on the 5k CIFAR-100 validation split (Section~\ref{sec:ablations}) and evaluating all core methods on the \textbf{exact same 5 fresh unseen seeds} (\texttt{2025--2029}, $390.6$\,KB, 8\,bytes/image), Val-Selected Dual Cos reaches \textbf{$70.91\pm0.18\%$ Final-Epoch Top-1} ($71.00\pm0.25\%$ Best, $70.98\pm0.32\%$ TTA). On matched fresh seeds, it significantly beats Student-only CE ($68.83\pm0.25\%$) by \textbf{$+2.08$\,pp} ($p < 10^{-4}$), Rel-Only SimHash ($69.94\pm0.34\%$) by \textbf{$+0.98$\,pp} (95\% CI $[+0.56, +1.39]$, Welch $p=0.0012$, paired $p=0.0089$), live Online SP ($70.20\pm0.33\%$) by \textbf{$+0.71$\,pp} (95\% CI $[+0.30, +1.13]$, Welch $p=0.0052$, paired $p=0.0080$; Best-Ep $+0.68$\,pp, paired $p=0.0009$) at $1.88\times$ higher speed, and live Online Hinton KD ($70.39\pm0.25\%$) by \textbf{$+0.52$\,pp} (95\% CI $[+0.20, +0.85]$, Welch $p=0.0063$, paired $p=0.0261$) at $1.73\times$ higher speed with zero logits. Evaluating the exact same \texttt{orth\_cos} recipe on the original 3 seeds (\texttt{42, 123, 456}) confirms $70.72\pm0.19\%$ Final ($70.87\pm0.12\%$ Best), statistically matching orig-3 \texttt{orth\_mse} Dual ($70.78\pm0.04\%$, $p=0.61$), surpassing matched orig-3 CE ($+1.76$\,pp, Welch $p=0.030$, paired $p=0.038$) and Rel-Only ($+0.55$\,pp, Welch $p=0.031$, paired $p=0.021$), and trending ahead of matched orig-3 Online SP ($+0.41$\,pp, Welch $p=0.048$, paired $p=0.145$) and Online KD ($+0.38$\,pp, Welch $p=0.053$, paired $p=0.127$). Crucially, a \textbf{within-class-shuffled-sketch control} on the exact same seeds (\texttt{42--456}) that permutes 1-bit sketches strictly within each ground-truth class (preserving $100\%$ of class membership while destroying instance correspondence) collapses accuracy by \textbf{$-2.21$\,pp} to $68.50\pm0.26\%$ Final (Welch $p=0.0005$, paired $p=0.0013$, below CE baseline), demonstrating that the 1-bit table transfers genuine per-sample geometric dark knowledge rather than acting as a class-label surrogate. Meanwhile, Rel-Only tracks matched Online SP within $-0.26$\,pp Final (fresh-5 Welch $p=0.252$, TOST $p=0.147$; orig-5 Best TOST $p=0.0051$).
-    \item \textbf{Matched-seed comparison against FP32-Dual Oracles:} On the exact same original 3 seeds (\texttt{42--456}, where CE is $68.95\%$ Final), Live Online FP32-Dual Oracle ($3.29$\,MB live teacher, $15.91$\,s/ep) reaches $71.04\pm0.14\%$ Final ($71.32\%$ Best) and Offline FP32-Dual Oracle ($12.21$\,MB, $32\times$ larger) reaches $71.12\pm0.42\%$ Final ($71.30\%$ Best). Matched-seed 1-bit Dual Cos ($70.72\%$ Final) recovers \textbf{$84.4\%$ of the Live Online FP32-Dual gain and $81.5\%$ of the Offline FP32-Dual gain} ($82\%$--$84\%$; orig-3 Dual MSE at $70.78\%$ recovers $87.6\%$ / $84.3\%$) while training $2.0\times$ faster and using $32\times$ less cache than Offline FP32-Dual.
-    \item \textbf{Matched-seed efficiency frontier vs.\ Online FitNet, DKD, and DIST without live teachers or logits:} On matched original seeds (\texttt{42--456}), Dual Cos ($70.72\pm0.19\%$ Final; $70.91\%$ fresh-5) surpasses Online RKD ($69.27\%$) and Online CRD ($69.90\%$, $2.19\times$ faster without CRD's memory bank), statistically ties live Online DKD ($\beta=2$: $70.74\pm0.34\%$, $-0.02$\,pp, $p=0.93$) and live Online FitNet ($70.87\pm0.10\%$, $-0.15$\,pp, $p=0.30$, $1.83\times$ faster while supporting arbitrary $C_S \neq C_T$), and trails $T^2$-scaled Online DIST ($71.14\pm0.42\%$) by $0.43$\,pp matched orig-3 ($p=0.21$; $0.23$--$0.34$\,pp cross-cohort) at $1.94\times$ higher speed with no live teacher and no classification head.
-    \item \textbf{Full 3-seed replication under the standard 240-epoch CRD protocol (Table~\ref{tab:crd240}):} Under the standard CRD schedule (240 epochs, batch size 64, $\text{lr}=0.05$, MultiStepLR decay at $[150, 180, 210]$, 3 seeds \texttt{42, 123, 456}), our validation-locked Dual Cos ($r=64$, $390.6$\,KB, $9.38$\,s/ep) reaches \textbf{$70.61\pm0.26\%$ Final-Epoch} ($70.98\pm0.39\%$ Best, $70.65\pm0.33\%$ TTA). On Final-Epoch Top-1, it significantly beats Student-only ($68.84\pm0.54\%$, $+1.77$\,pp, $p=0.016$), Rel-Only SimHash-CSD ($69.60\pm0.18\%$, $+1.01$\,pp, $p=0.0068$), Online Hinton KD ($69.82\pm0.29\%$, $+0.79$\,pp, $p=0.025$, $1.76\times$ faster), and Online CRD ($69.86\pm0.34\%$, $+0.75$\,pp, $p=0.041$, $2.22\times$ faster steady-state), and edges ahead of Online SP ($70.02\pm0.27\%$, $+0.59$\,pp, $p=0.0505$, $1.93\times$ faster). Against live logit-only teachers, offline Dual Cos trails our Online DIST ($70.88\pm0.12\%$ Final / $71.15\%$ Best) and calibrated Online DKD ($\beta=2$: $70.87\pm0.29\%$ Final / $71.25\%$ Best) by $0.26$--$0.27$\,pp Final ($0.17$--$0.28$\,pp Best) at $1.78\times$--$1.93\times$ higher speed and $8.6\times$ less storage. Note that our unified PyTorch MPS \texttt{bfloat16} re-implementations of KD, DIST, DKD, and CRD sit roughly $0.4$--$1.1$\,pp below published FP32 CUDA results (KD $70.66\%$, CRD $71.16\%$, DIST $71.75\%$, DKD $71.97\%$; our CRD implementation also uses shared batch negatives); Table~\ref{tab:crd240} comparisons are therefore strictly within our identical hardware and precision pipeline.
-    \item \textbf{Beating offline logit compression and static logit hybrids (plus neutral multi-teacher fusion):} Dual Cos ($390.6$\,KB) beats Offline Sparse-12 Logit KD ($1.34$\,MB, $69.88\pm0.20\%$ Final / $70.00\%$ Best) by $+1.03$\,pp Final ($p=0.002$, cross-cohort) and Direct-RP ($68.73\%$ Final) by $+2.18$\,pp. Combining Rel-Only SimHash-CSD with static Sparse-12 logits ($69.96\%$ Final) or Offline DKD ($70.04\%$ Final) did not improve over pure 1-bit geometry, whereas Bussgang-Procrustes recovery extracts stronger per-sample supervision from $390.6$\,KB than static compressed logits in $1.34$\,MB. Finally, averaging 1-bit Charikar Gram matrices from ResNet-56 and ResNet-32$\times$4 ($781.3$\,KB, $9.15$\,s/ep) achieves $69.78\pm0.23\%$ Final / $70.06\pm0.08\%$ Best ($70.64\%$ TTA), showing simple Gram averaging is feasible with zero projector overhead but does not outperform the single-teacher ResNet-56 sketch.
-\end{enumerate}
-
-\begin{table}[htbp]
-\centering
-\caption{Full 3-seed standard 240-epoch CRD-protocol benchmark on CIFAR-100 (ResNet-56 $\to$ ResNet-20; batch size $64$, $\text{lr}=0.05$, MultiStepLR $\times 0.1$ at $[150, 180, 210]$, seeds \texttt{42, 123, 456}). \textbf{Final Ep (\%)} is our primary metric; Best-Epoch and TTA (on best-epoch checkpoint) are shown alongside. Dual Cos uses our 5k-val-selected scale-free \texttt{orth\_cos} recipe with zero tuning on this schedule. \textbf{Bold} denotes the best offline method.}
-\label{tab:crd240}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
-\toprule
-\textbf{Method (240-ep CRD Protocol, 3 seeds)} & \textbf{Final Ep (\%)} & \textbf{Best Ep (\%)} & \textbf{TTA (\%)} & \textbf{Storage} & \textbf{T.\ Fwd} & \textbf{s / ep} \\
-\midrule
-Student-only (CE) & $68.84 \pm 0.54$ & $69.31 \pm 0.27$ & $69.19 \pm 0.31$ & 0\,B & 0 & 8.53 \\
-\midrule
-Online CRD~\citep{tian2020crd} & $69.86 \pm 0.34$ & $70.08 \pm 0.29$ & $69.00 \pm 0.17$ & 3.29\,MB & Live & 20.84$^\ddagger$ \\
-Online KD~\citep{hinton2015distilling} & $69.82 \pm 0.29$ & $70.24 \pm 0.07$ & $69.87 \pm 0.28$ & 3.29\,MB & Live & 16.50 \\
-Online SP (Oracle)~\citep{tung2019sp} & $70.02 \pm 0.27$ & $70.41 \pm 0.39$ & $70.04 \pm 0.34$ & 3.29\,MB & Live & 18.08 \\
-Online DIST ($T^2$)~\citep{huang2022dist} & $70.88 \pm 0.12$ & $71.15 \pm 0.20$ & $70.69 \pm 0.16$ & 3.29\,MB & Live & 18.11 \\
-Online DKD ($\beta=2$)~\citep{zhao2022dkd} & $70.87 \pm 0.29$ & $71.25 \pm 0.27$ & $70.68 \pm 0.27$ & 3.29\,MB & Live & 16.71 \\
-\midrule
-SimHash-CSD Rel-Only ($r=64$, 1-bit) & $69.60 \pm 0.18$ & $70.20 \pm 0.13$ & $69.89 \pm 0.48$ & 390.6\,KB & 0 & 9.25 \\
-\textbf{Val-Selected Dual Cos ($r=64$, 1-bit)} & $\mathbf{70.61 \pm 0.26}$ & $\mathbf{70.98 \pm 0.39}$ & $\mathbf{70.65 \pm 0.33}$ & \textbf{390.6\,KB} & \textbf{0} & \textbf{9.38} \\
-\bottomrule
-\multicolumn{7}{@{}l@{}}{\scriptsize $^\ddagger$Steady-state Apple M6 MPS speed on seeds 123/456 ($20.87, 20.80$\,s/ep); seed 42 ran earlier under background load ($57.43$\,s/ep, 3-seed mean $33.03$\,s/ep).}
-\end{tabular}}
-\end{table}
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.95\linewidth]{fig_main_comparison.png}
-\caption{Main CIFAR-100 benchmark on \textbf{Final-Epoch Top-1} accuracy (ResNet-56 $\to$ ResNet-20, 200 epochs, 3--5 seeds). On 5 matched fresh unseen seeds ($390.6$\,KB), Val-Selected Dual Cos ($70.91\pm0.18\%$) significantly surpasses matched Rel-Only SimHash ($69.94\%$), Online SP ($70.20\%$), and Online KD ($70.39\%$), matches Online FitNet ($70.87\%$) and Online DKD ($70.74\%$), and recovers $82\%$--$84\%$ of matched-seed FP32-Dual Oracle gains ($71.04\%$--$71.12\%$).}
-\label{fig:main}
-\end{figure}
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.88\linewidth]{fig_pareto_storage.png}
-\caption{Final-Epoch Top-1 accuracy vs.\ transfer storage Pareto frontier (log KB, CIFAR-100). Val-Selected Dual Cos ($390.6$\,KB, $70.91\%$) dominates all offline baselines, exceeds matched Online SP ($70.20\%$), Online KD ($70.39\%$), Online CRD, and Online RKD, and recovers $82\%$ of the $32\times$-larger Offline FP32-Dual Oracle gain ($12.2$\,MB, $71.12\%$, matched orig-3).}
-\label{fig:pareto}
-\end{figure}
-
-\subsection{Cross-Architecture, High-Capacity-Gap, and Second-Dataset Generalization}
-
-Figure~\ref{fig:gen} and Tables~\ref{tab:cross_large}--\ref{tab:stl10} evaluate SimHash-CSD across four challenging transfer regimes where naive pointwise projection methods either crash or fail.
-
-\begin{table}[htbp]
-\centering
-\caption{Heterogeneous cross-architecture (VGG-8-BN and MobileNetV2-CIFAR) and high-capacity-gap (ResNet-32$\times$4 $\to$ ResNet-20) CIFAR-100 benchmarks (100 epochs, 3 seeds \texttt{42, 123, 456}). \textbf{Final Ep (\%)} is reported as the primary metric alongside Best-Epoch and 10-crop TTA (on best-epoch checkpoints). Direct-RP cannot execute on any pair ($C_S \neq C_T$). \textbf{Bold} highlights the best logit-free offline method on Final Ep (\%).}
-\label{tab:cross_large}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lccccc@{}}
-\toprule
-\textbf{Method} & \textbf{Final Ep (\%)} & \textbf{Best Ep (\%)} & \textbf{TTA (\%)} & \textbf{Storage (Ratio)} & \textbf{s/ep} \\
-\midrule
-\multicolumn{6}{@{}l}{\textbf{(A) Cross-Architecture: ResNet-56 ($C_T=64$, $72.50\%$) $\to$ VGG-8-BN ($C_S=512$, 0 test params)}} \\
-Student-only (VGG-8-BN) & $70.80 \pm 0.15$ & $70.95 \pm 0.13$ & $72.06 \pm 0.30$ & 0\,B & 9.21 \\
-Online KD (Hinton) & $74.08 \pm 0.32$ & $74.18 \pm 0.30$ & $73.75 \pm 0.19$ & 3.29\,MB ($1.0\times$) & 16.74 \\
-Offline Sparse-12 Logit KD & $73.90 \pm 0.19$ & $74.03 \pm 0.26$ & $73.21 \pm 0.15$ & 1.34\,MB ($2.5\times$) & 9.38 \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit) & $73.13 \pm 0.17$ & $73.14 \pm 0.15$ & $73.57 \pm 0.36$ & 390.6\,KB ($8.6\times$) & 9.90 \\
-SimHash-CSD Rel-Only ($r=128$, 1-bit) & $73.17 \pm 0.10$ & $73.29 \pm 0.08$ & $73.49 \pm 0.17$ & 781.3\,KB ($4.3\times$) & 9.87 \\
-SimHash-CSD + Bussgang MSE ($r=64$, 1-bit) & $73.07 \pm 0.23$ & $73.27 \pm 0.22$ & $73.60 \pm 0.29$ & 390.6\,KB ($8.6\times$) & 10.20 \\
-\textbf{Val-Selected Dual Cos ($r=64$, 1-bit)} & $\mathbf{73.48 \pm 0.10}$ & $\mathbf{73.63 \pm 0.09}$ & $\mathbf{73.69 \pm 0.23}$ & \textbf{390.6\,KB} ($8.6\times$) & 10.10 \\
-\midrule
-\multicolumn{6}{@{}l}{\textbf{(B) Cross-Arch + 31$\times$ Gap: ResNet-32$\times$4 ($C_T=256$, $28.42$\,MB) $\to$ MobileNetV2 ($C_S=160$, $0.91$\,MB)}} \\
-Student-only (MobileNetV2) & $70.73 \pm 0.19$ & $71.15 \pm 0.30$ & $70.73 \pm 0.19$ & 0\,B & 18.83 \\
-Online KD (Hinton) & $72.70 \pm 0.16$ & $72.74 \pm 0.20$ & $72.06 \pm 0.46$ & 28.42\,MB ($1.0\times$) & 40.27 \\
-Online DIST~\citep{huang2022dist} & $72.24 \pm 0.10$ & $72.39 \pm 0.12$ & $72.05 \pm 0.26$ & 28.42\,MB ($1.0\times$) & 40.69 \\
-Offline Sparse-12 Logit KD & $71.88 \pm 0.38$ & $72.10 \pm 0.30$ & $71.32 \pm 0.21$ & 1.34\,MB ($21.2\times$) & 17.58 \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit) & $72.29 \pm 0.29$ & $72.39 \pm 0.29$ & $71.53 \pm 0.36$ & 390.6\,KB ($74.5\times$) & 17.87 \\
-SimHash-CSD Rel-Only ($r=128$, 1-bit) & $71.92 \pm 0.47$ & $72.15 \pm 0.25$ & $71.46 \pm 0.24$ & 781.3\,KB ($37.2\times$) & 17.93 \\
-SimHash-CSD + Bussgang MSE ($r=64$, 1-bit) & $72.08 \pm 0.06$ & $72.38 \pm 0.11$ & $72.19 \pm 0.32$ & 390.6\,KB ($74.5\times$) & 18.52 \\
-\textbf{Val-Selected Dual Cos ($r=64$, 1-bit)} & $\mathbf{72.70 \pm 0.08}$ & $\mathbf{72.75 \pm 0.15}$ & $\mathbf{72.42 \pm 0.29}$ & \textbf{390.6\,KB} (\textbf{74.5$\times$}) & 18.03 \\
-\midrule
-\multicolumn{6}{@{}l}{\textbf{(C) High-Capacity-Gap: ResNet-32$\times$4 ($C_T=256$, $78.58\%$, $28.42$\,MB) $\to$ ResNet-20 ($C_S=64$)}} \\
-Student-only (ResNet-20) & $68.05 \pm 0.69$ & $68.38 \pm 0.53$ & $68.67 \pm 0.43$ & 0\,B & 6.99 \\
-Online KD (default $\alpha=0.9, T=4$) & $68.24 \pm 0.21$ & $68.37 \pm 0.18$ & $68.61 \pm 0.29$ & 28.42\,MB ($1.0\times$) & 28.82 \\
-Online KD (tuned $\alpha=0.5, T=4$) & $68.61 \pm 0.21$ & $68.78 \pm 0.11$ & $69.10 \pm 0.10$ & 28.42\,MB ($1.0\times$) & 28.46 \\
-Online DKD~\citep{zhao2022dkd} & $68.48 \pm 0.37$ & $68.69 \pm 0.26$ & $68.99 \pm 0.12$ & 28.42\,MB ($1.0\times$) & 29.85 \\
-Online DIST~\citep{huang2022dist} & $69.22 \pm 0.31$ & $69.34 \pm 0.21$ & $69.73 \pm 0.15$ & 28.42\,MB ($1.0\times$) & 29.78 \\
-Offline Sparse-12 Logit KD & $67.01 \pm 0.30$ & $67.31 \pm 0.36$ & $67.98 \pm 0.75$ & 1.34\,MB ($21.2\times$) & 7.26 \\
-SimHash-CSD + Bussgang MSE ($r=64$, RandOrth) & $68.37 \pm 0.32$ & $68.48 \pm 0.38$ & $69.02 \pm 0.32$ & 390.6\,KB ($74.5\times$) & 8.16 \\
-Val-Selected Dual Cos ($r=64$, PCA+RandOrth) & $68.48 \pm 0.32$ & $68.79 \pm 0.29$ & $69.15 \pm 0.36$ & 390.6\,KB ($74.5\times$) & 8.17 \\
-SimHash-CSD Rel-Only ($r=64$, RandOrth) & $68.61 \pm 0.24$ & $68.82 \pm 0.31$ & $69.00 \pm 0.04$ & 390.6\,KB ($74.5\times$) & 8.36 \\
-\textbf{SimHash-CSD Rel-Only ($r=128$, RandOrth)} & $\mathbf{68.91 \pm 0.10}$ & $69.05 \pm 0.06$ & $69.39 \pm 0.27$ & 781.3\,KB ($37.2\times$) & 8.05 \\
-SimHash-CSD Rel-Only ($r=64$, PCA+RandOrth) & $68.70 \pm 0.41$ & $\mathbf{69.08 \pm 0.25}$ & $\mathbf{69.51 \pm 0.10}$ & \textbf{390.6\,KB} (\textbf{74.5$\times$}) & 9.30 \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
-\paragraph{Cross-Architecture Transfer (VGG-8-BN and MobileNetV2-CIFAR).}
-When $r < C_S$ (VGG-8 $C_S=512 \to r=64$ and MobileNetV2 $C_S=160 \to r=64$), the projected norm $\|s^\top\mathbf{W}\|_2$ shrinks below $1$, so scale-free \texttt{orth\_cos} avoids the fixed-$\alpha^*$ norm mismatch of \texttt{orth\_mse} and delivers substantial gains across both architectures using our 5k-val-selected vision recipe. On ResNet-56 $\to$ VGG-8-BN ($8\times$ channel mismatch, no skip connections; note VGG-8-BN has $8\times$ more parameters than ResNet-56), Val-Selected Dual Cos ($r=64$, $390.6$\,KB) reaches \textbf{$73.48\pm0.10\%$ Final / $73.63\pm0.09\%$ Best / $73.69\pm0.23\%$ TTA} ($+2.68$\,pp Final / $+2.69$\,pp Best over baseline, $p < 10^{-4}$; $+0.35$\,pp Final / $+0.49$\,pp Best over Rel-Only $r=64$; $+0.31$\,pp Final / $+0.35$\,pp Best over $2\times$-larger Rel-Only $r=128$; $+0.41$\,pp Final over \texttt{orth\_mse}), training $1.66\times$ faster than Online KD. While logit-based Online KD ($74.08\%$ Final / $74.18\%$ Best) and Offline Sparse-12 Logits ($73.90\%$ Final / $74.03\%$ Best) remain ahead when teacher logits are available on this non-residual student, Dual Cos leads all logit-free methods at $8.6\times$ smaller storage than the teacher and nearly matches Online KD on TTA ($73.69\%$ vs.\ $73.75\%$). On ResNet-32$\times$4 ($28.42$\,MB) $\to$ MobileNetV2-CIFAR ($0.91$\,MB, $31\times$ parameter gap), Val-Selected Dual Cos ($r=64$, $390.6$\,KB) reaches \textbf{$72.70\pm0.08\%$ Final / $72.75\pm0.15\%$ Best / $72.42\pm0.29\%$ TTA} ($+1.97$\,pp Final / $+1.60$\,pp Best over baseline), \textbf{outperforming live Online DIST ($72.24\pm0.10\%$ Final / $72.39\%$ Best, $+0.46$\,pp Final, $+0.36$\,pp Best $p=0.036$, $2.26\times$ faster)} and $3.5\times$-larger Offline Sparse-12 Logits ($71.88\%$ Final / $72.10\%$ Best), while matching Online Hinton KD on Final and Best ($72.70\%$ vs.\ $72.70\%$ Final; $72.75\%$ vs.\ $72.74\%$ Best) and leading it on TTA ($72.42\%$ vs.\ $72.06\%$) at \textbf{$2.23\times$ higher speed} and \textbf{$74.5\times$ smaller storage} without using teacher logits.
-
-\paragraph{High-Capacity-Gap Transfer and PCA+RandOrth (ResNet-32$\times$4 $\to$ ResNet-20).}
-When distilling a $27\times$ larger teacher ($78.58\%$, $28.42$\,MB, $C_T=256$) into ResNet-20 ($C_S=64$), default Online Hinton KD ($\alpha=0.9, T=4$: $68.24\%$ Final / $68.37\%$ Best) and Offline Sparse-12 Logits ($67.01\%$ Final / $67.31\%$ Best) degrade due to sharp teacher logits. Auditing lower KL weighting ($\alpha=0.5, T=4$) improves Online KD to $68.61\pm0.21\%$ Final ($68.78\%$ Best, $28.46$\,s/ep), slightly ahead of Online DKD ($68.48\pm0.37\%$ Final / $68.69\%$ Best). Applying our val-selected \texttt{orth\_cos} Dual recipe with \texttt{PCA+RandOrth} at $r=64$ ($390.6$\,KB) reaches $68.48\pm0.32\%$ Final / $68.79\pm0.29\%$ Best ($69.15\%$ TTA), tying Online DKD on Final ($68.48\%$) and sitting $0.13$\,pp below tuned Online KD at $3.48\times$--$3.65\times$ speed while beating Offline Sparse-12 by $+1.47$\,pp Final. Notably, pure relational alignment performs slightly better on this extreme capacity gap: \texttt{RandOrth} Rel-Only at $r=128$ leads Final-Epoch Top-1 among offline methods at \textbf{$68.91\pm0.10\%$ Final} ($69.05\%$ Best / $69.39\%$ TTA), while \texttt{PCA+RandOrth} Rel-Only at $r=64$ ($390.6$\,KB, capturing $92.0\%$ variance vs.\ $25\%$ random) reaches $68.70\pm0.41\%$ Final / $69.08\pm0.25\%$ Best / $69.51\pm0.10\%$ TTA ($+0.51$\,pp TTA, $p=0.0050$, over RandOrth $r=64$, $3.06\times$--$3.20\times$ faster than Online KD and Online DIST $69.22\%$ Final). On strongly neural-collapsed wide teachers ($\mu_{\text{intra}}=0.868$ on ResNet-32$\times$4 vs.\ $0.660$ on ResNet-56), rigid per-sample coordinate regression onto a $4\times$ narrower student hurts slightly relative to pure relational alignment.
-
-\begin{table}[htbp]
-\centering
-\caption{Second-dataset benchmark on STL-10 ($64\times64$ natural images, 150 epochs, 3 seeds \texttt{42, 123, 456}; ResNet-56 teacher $81.30\%$, $3.26$\,MB) and CRD-style linear representation transfer probing (CIFAR-100 $\to$ STL-10, 1 seed). Core five methods report both \textbf{Final Ep (\%)} and Best Ep (\%) from our clean Final-Epoch rerun; auxiliary rows report Best Ep (\%) from our initial sweep.}
-\label{tab:stl10}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lccccc@{}}
-\toprule
-\textbf{Method} & \textbf{STL-10 Final Ep (\%)} & \textbf{STL-10 Best Ep (\%)} & \textbf{Storage (Ratio)} & \textbf{s/ep} & \textbf{C100$\to$STL10 Probe (\%)} \\
-\midrule
-Student-only (ResNet-20) & $80.55 \pm 0.60$ & $80.91 \pm 0.28$ & 0\,B & 3.17 & 62.15 \\
-Direct-RP (pointwise baseline) & --- & $80.13 \pm 0.79$ & 37.0\,KB ($90.2\times$) & 2.67 & 62.00 \\
-Offline Sparse-12 Logit KD & --- & --- & --- & --- & 59.96 \\
-Online KD (Hinton) & $81.81 \pm 0.53$ & $82.48 \pm 0.21$ & 3.26\,MB ($1.0\times$) & 6.17 & 63.01 \\
-Online SP (Full-Precision Oracle) & $81.95 \pm 0.36$ & $82.53 \pm 0.24$ & 3.26\,MB ($1.0\times$) & 6.25 & 63.15 \\
-Online FitNet & --- & --- & --- & --- & 63.85 \\
-SimHash-CSD Rel-Only ($r=128$, 1-bit) & --- & $82.15 \pm 0.55$ & 78.1\,KB ($42.8\times$) & 2.71 & 62.04 \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit) & $81.56 \pm 0.11$ & $82.38 \pm 0.32$ & 39.1\,KB ($85.5\times$) & 3.25 & 62.92 \\
-SimHash-CSD + Bussgang MSE ($r=64$, 1-bit) & --- & $82.63 \pm 0.19$ & 39.1\,KB ($85.5\times$) & 4.15 & --- \\
-\textbf{Val-Selected Dual Cos ($r=64$, ours)} & $\mathbf{82.19 \pm 0.33}$ & $82.54 \pm 0.16$ & \textbf{39.1\,KB} (\textbf{85.5$\times$}) & \textbf{3.27} & --- \\
-\midrule
-\multicolumn{6}{@{}l}{\textit{Foundation-Model Teacher Diagnostic (ImageNet-1K Headless ViT-B/16, $330.23$\,MB)}} \\
-Zero-Shot ViT-B/16 $\to$ ResNet-20 ($r=128$) & --- & $79.95 \pm 0.36$ & 78.1\,KB ($4{,}328\times$) & 2.62 & --- \\
-Task-Adapted Frozen ViT-B/16 $\to$ R20 ($r=64$) & --- & $80.82 \pm 0.08$ & 39.1\,KB ($8{,}656\times$) & 3.62 & --- \\
-Ensemble (ResNet-56 + ViT-B/16) $\to$ R20 & --- & $82.18 \pm 0.38$ & 117.2\,KB ($2{,}914\times$) & 2.68 & --- \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
-\paragraph{Second Dataset (STL-10) and Transfer Probing.}
-On STL-10 ($64\times64$, 3-seed Final-Epoch Top-1), Val-Selected Dual Cos ($r=64$) requires only \textbf{39.07\,KB} ($85.5\times$ smaller than ResNet-56) and reaches \textbf{$82.19\pm0.33\%$ Final ($82.54\pm0.16\%$ Best)} at $3.27$\,s/ep ($1.91\times$ faster than Online SP and $1.89\times$ faster than Online KD), gaining \textbf{$+1.64$\,pp} over baseline ($80.55\pm0.60\%$, Welch $p=0.023$, paired $p=0.0092$), improving $+0.63$\,pp over Rel-Only ($81.56\pm0.11\%$, $p=0.070$), and matching or edging ahead of both live Online KD ($81.81\pm0.53\%$, $+0.38$\,pp, $p=0.35$) and live Online SP ($81.95\pm0.36\%$, $+0.25$\,pp, $p=0.43$). On CRD-style linear transfer probing (1 seed: freezing 200-epoch CIFAR-100 ResNet-20 backbones and fitting a logistic probe on STL-10), Offline Sparse-12 Logit KD drops $-2.19$\,pp below baseline ($59.96\%$ vs.\ $62.15\%$), whereas SimHash-CSD Rel-Only ($r=64$) reaches $62.92\%$ ($+2.96$\,pp above Offline Sparse-12 Logits, best offline probe, closely tracking Online KD $63.01\%$; $r=128$ scores $62.04\%$, and Dual was not separately probed).
-
-\paragraph{Diagnostic: Measured Granularity Mismatch and Embedding Collapse on ViT-B/16.}
-Because SimHash-CSD does not require logits, we also tested distilling a frozen ImageNet-1K pretrained ViT-B/16 ($330.23$\,MB, $C_T=768$) into ResNet-20 on STL-10. Zero-shot ViT-B/16 alone underperforms the baseline ($79.95\pm0.36\%$ at $r=128$, $79.27\%$ at $r=64$ vs.\ $80.91\pm0.28\%$ Best / $80.55\%$ Final). Fitting a lightweight supervised bottleneck adapter on the frozen 768-d CLS cache ($98.36\%$ 5-fold OOF accuracy, $7.5$\,s) recovers $+1.55$\,pp at matched $r=64$ ($80.82\pm0.08\%$ at $39.1$\,KB) and $+0.63$\,pp at matched $r=128$ ($80.58\%$), while ensembling with ResNet-56 reaches $82.18\pm0.38\%$. To diagnose why both ViT variants trail task-trained ResNet-56 ($82.54\%$ Best / $82.19\%$ Final), we measured intra-class cosine ($\mu_{\text{intra}}$), inter-class cosine spread ($\sigma_{\text{inter}}$), and the within-to-between-class variance ratio $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)$ (the $\text{NC}_1$ neural-collapse metric~\citep{papyan2020prevalence}) directly on the cached STL-10 embeddings:
-\begin{itemize}\setlength{\itemsep}{1pt}
-    \item \textbf{Zero-Shot ViT-B/16:} $\mu_{\text{intra}}=0.245$, $\sigma_{\text{inter}}=0.054$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=3.050$. The representation is fragmented because ImageNet-1K's 1,000 fine-grained classes split STL-10's 10 coarse categories into sub-clusters.
-    \item \textbf{Task-Adapted ViT-B/16 ($98.4\%$ OOF):} $\mu_{\text{intra}}=0.863$, $\sigma_{\text{inter}}=0.100$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=0.155$. The embeddings are $2.5\times$ more collapsed toward a class simplex than ResNet-56, with $2.4\times$ narrower inter-class cosine spread.
-    \item \textbf{Task-Trained ResNet-56 ($81.3\%$):} $\mu_{\text{intra}}=0.718$, $\sigma_{\text{inter}}=0.242$, $\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=0.384$. This balanced clustering preserves inter-class visual similarity structure for a compact $64\times64$ CNN student.
-\end{itemize}
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{fig_generalization_grid.png}
-\caption{Four-regime generalization (3-seed mean $\pm$ std, \textbf{Final-Epoch Top-1}, matching Tables~\ref{tab:cross_large}--\ref{tab:stl10}) using our 5k-val-selected \texttt{orth\_cos} Dual recipe: (a) Cross-architecture ResNet-56 $\to$ VGG-8-BN ($73.48\%$ Final / $73.63\%$ Best, leading all logit-free methods); (b) Cross-architecture + $31\times$ gap ResNet-32$\times$4 $\to$ MobileNetV2-CIFAR ($72.70\%$ Final / $72.75\%$ Best, outperforming live Online DIST by $+0.46$\,pp Final and matching Online KD at $2.23\times$ speed); (c) High-capacity-gap ResNet-32$\times$4 $\to$ ResNet-20 (Dual Cos $68.48\%$ Final; \texttt{PCA+RandOrth} Rel-Only $r=64$ $68.70\%$ Final; \texttt{RandOrth} Rel-Only $r=128$ $68.91\%$ Final); (d) Second dataset STL-10 $64\times64$ ($82.19\pm0.33\%$ Final / $82.54\%$ Best in $39.1$\,KB, $+1.64$\,pp over CE at $p=0.023$, matching Online KD and Online SP at $1.89\times$--$1.91\times$ speed).}
-\label{fig:gen}
-\end{figure}
-
-\subsection{Cross-Modal Headless Foundation-Model Distillation (1.25\,GB BGE-large $\to$ BERT-mini)}
-\label{sec:nlp}
-
-To evaluate SimHash-CSD beyond small vision models in a controlled setting where teachers are large and logit-based KD (Hinton KD, DKD, DIST) cannot run, we distill the 335M-parameter, $1.25$\,GB headless sentence encoder \texttt{BAAI/bge-large-en-v1.5} ($C_T=1024$, zero-shot STS-B Spearman $87.52$)~\citep{xiao2023bge} into an 11.2M-parameter \texttt{BERT-mini} student ($42.6$\,MB, $C_S=256$, $30\times$ smaller, $4\times$ channel mismatch, zero extra test parameters) on 50,000 unlabeled NLI sentences (5 epochs, zero-shot evaluation on STS-Benchmark~\citep{cer2017semeval}). Because training uses only 50k unlabeled single sentences without supervised contrastive pairs, absolute STS-B scores sit near 70 rather than matching production sentence encoders; the goal is a controlled comparison of distillation objectives and compression regimes. Crucially, to prevent test-set selection bias, \textbf{all epoch checkpointing and hyperparameter selection (8 targeted dev configurations spanning $r\in\{128,256\}$, RandOrth vs.\ PCA+RandOrth, $\lambda_{\text{BP}}\in\{0.25,0.5,1.0\}$, and orth\_mse vs.\ orth\_cos) use strictly the STS-B validation (dev) split (1,500 pairs)}, and the dev-selected checkpoint is evaluated once on the held-out STS-B test split (1,379 pairs), reporting \textbf{both Spearman and Pearson} across 5 seeds on one unified Apple M6 MPS backend (3 seeds for live Online SP and diagnostic rows; full hyperparameter table in Appendix~\ref{app:protocol}).
-
-In addition to live Online BGE-large Relational SP and iso-storage INT8, we include a complete hierarchy of fair FP32 baselines and oracles: (i)~unconstrained Learned-Projector MSE~\citep{reimers2020making}; (ii)~centered Stiefel-regularized FP32 pointwise regression onto full 1,024-d targets (\texttt{FP32 Stiefel-1024}) vs.\ top-128 PCA targets (\texttt{FP32 Stiefel-PCA128}); and (iii)~both a Relational-Only FP32 Oracle and two \textbf{FP32-Dual Oracles} combining 1024-d FP32 relational alignment with either 1024-d or 128-d PCA Stiefel regression.
-
-\begin{table}[htbp]
-\centering
-\caption{Leak-free headless NLP embedding distillation: 335M BGE-large-en-v1.5 ($1.25$\,GB, $C_T=1024$, Spearman $87.52$) $\to$ 11.2M BERT-mini ($42.6$\,MB, $C_S=256$), trained on 50k unlabeled NLI sentences (5 epochs; all epoch checkpointing and hyperparameter selection performed strictly on STS-B dev; evaluated once on held-out STS-B test across 5 seeds except rows marked $^\ddagger$ with 3 seeds). Logit-based methods (KD/DKD/DIST) cannot run.}
-\label{tab:nlp}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
-\toprule
-\textbf{Method} & \textbf{STS-B Dev Sp} & \textbf{Test Spearman ($\rho\!\times\!100$)} & \textbf{Test Pearson ($r\!\times\!100$)} & \textbf{Storage / Cache} & \textbf{vs.\ Teacher} & \textbf{s/ep} \\
-\midrule
-Pretrained BERT-mini (no distillation) & --- & 54.46 & 56.55 & 0\,B & --- & --- \\
-\midrule
-\multicolumn{7}{@{}l}{\textit{Full-Precision Pointwise, Online, and Dual Oracles (195\,MB--1.25\,GB)}} \\
-Learned-Projector MSE~\citep{reimers2020making}$^\ddagger$ & $70.66 \pm 0.41$ & $60.82 \pm 0.49$ & $60.69 \pm 0.28$ & 195.31\,MB & $6.5\times$ & 17.8 \\
-FP32 Stiefel-1024 (centered, $C_T=1024$) & $66.00 \pm 0.74$ & $60.44 \pm 1.11$ & $57.19 \pm 0.53$ & 195.31\,MB & $6.5\times$ & 18.1 \\
-FP32 Stiefel-PCA128 ($r=128 \le C_S$)$^\ddagger$ & $76.08 \pm 0.32$ & $67.39 \pm 0.10$ & $66.98 \pm 0.30$ & 24.41\,MB & $52\times$ & 18.0 \\
-Online BGE-large Relational SP (live)$^\ddagger$ & $77.97 \pm 0.44$ & $68.43 \pm 0.42$ & $70.17 \pm 0.31$ & 1,278.46\,MB & $1.0\times$ & 134.0 \\
-Offline FP32 Rel-Only Oracle ($C_T=1024$) & $78.05 \pm 0.43$ & $68.47 \pm 0.64$ & $70.14 \pm 0.46$ & 195.31\,MB & $6.5\times$ & 18.3 \\
-Offline FP32 Dual-1024 Oracle & $78.91 \pm 0.25$ & $69.55 \pm 0.39$ & $69.29 \pm 0.54$ & 195.31\,MB & $6.5\times$ & 18.5 \\
-Offline FP32 PCA-Dual Oracle (ceiling) & $80.61 \pm 0.45$ & $71.84 \pm 0.49$ & $71.78 \pm 0.26$ & 195.31\,MB & $6.5\times$ & 18.4 \\
-\midrule
-\multicolumn{7}{@{}l}{\textit{Compressed Offline Binary \& INT8 Distillation ($\le 1.62$\,MB)}} \\
-Iso-Storage INT8 JL ($r=32$, RandOrth) & $75.77 \pm 0.91$ & $67.56 \pm 1.57$ & $68.22 \pm 1.40$ & 1.62\,MB & $789\times$ & 17.8 \\
-Bussgang-Procrustes Only (PCA+RandOrth, $r=128$) & $77.26 \pm 0.81$ & $68.35 \pm 0.82$ & $67.65 \pm 0.63$ & 781.25\,KB & $1{,}676\times$ & 17.8 \\
-SimHash-CSD Rel-Only ($r=128$, RandOrth, 1-bit) & $76.87 \pm 0.73$ & $67.82 \pm 1.27$ & $69.47 \pm 0.80$ & 781.25\,KB & $1{,}676\times$ & 17.9 \\
-SimHash-CSD Rel-Only ($r=256$, RandOrth, 1-bit) & $77.60 \pm 0.73$ & $69.00 \pm 0.98$ & $70.22 \pm 0.88$ & 1.53\,MB & $838\times$ & 17.9 \\
-PCA+RandOrth Dual ($r=128, \lambda_{\text{BP}}=1.0$) & $78.49 \pm 1.00$ & $69.90 \pm 0.67$ & $69.16 \pm 0.98$ & 781.25\,KB & $1{,}676\times$ & 17.9 \\
-\textbf{Dev-Selected PCA+RandOrth Dual ($r=256, \lambda_{\text{BP}}=0.5$)} & $\mathbf{80.07 \pm 0.55}$ & $\mathbf{70.51 \pm 0.59}$ & $\mathbf{70.62 \pm 0.56}$ & \textbf{1.53\,MB} & \textbf{838$\times$} & \textbf{17.9} \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
-Table~\ref{tab:nlp} establishes five results at 1,024 dimensions:
-\begin{enumerate}
-    \item \textbf{Dev-selected Dual SimHash-CSD outperforms live Online SP on Spearman at $7.47\times$ speed:} On the 2-seed STS-B dev screen (which also screened scale-free \texttt{orth\_cos} at $r=256$: $79.11$ Dev Sp at $\lambda_{\text{BP}}=0.5$ and $79.32$ at $\lambda_{\text{BP}}=1.0$), \texttt{PCA+RandOrth Dual} with \texttt{orth\_mse} at $r=256, \lambda_{\text{BP}}=0.5$ achieved the highest dev score ($79.91\pm0.76$ on 2 dev seeds; $80.07\pm0.55$ across 5 seeds; because $r = C_S = 256$ has no norm-shrinkage mismatch, calibrated \texttt{orth\_mse} slightly edges \texttt{orth\_cos} on STS-B dev). Evaluated once on held-out STS-B test ($1.53$\,MB, $838\times$ smaller than the teacher, $128\times$ smaller than FP32, all 5 seeds on unified Apple M6 MPS at $17.9$\,s/ep), it reaches \textbf{$70.51\pm0.59$ Spearman and $70.62\pm0.56$ Pearson}, significantly surpassing live Online BGE-large Relational SP ($68.43\pm0.42$ Sp / $70.17\pm0.31$ Pr) on Spearman (\textbf{$+2.08$ Sp, Welch $p=0.0015$}) while trending higher on Pearson ($+0.45$ Pr, $p=0.21$) at \textbf{$7.47\times$ higher epoch speed} ($17.9$ vs.\ $134.0$\,s/ep; $>1$\,GB lower MPS memory), and surpassing the $128\times$-larger FP32 Rel-Only Oracle ($68.47$ Sp / $70.14$ Pr) by $+2.04$ Spearman ($p=0.0008$, $+0.48$ Pr).
-    \item \textbf{Clean ordering below the true FP32 PCA-Dual ceiling:} Comparing fairly against the unquantized dual-geometry ceiling (\texttt{FP32 PCA-Dual Oracle}: $71.84\pm0.49$ Sp / $71.78\pm0.26$ Pr in $195.3$\,MB), our $1.53$\,MB 1-bit Dual model recovers \textbf{$92.3\%$ of Spearman gain and $92.4\%$ of Pearson gain} at $128\times$ smaller cache size, while exceeding \texttt{FP32 Dual-1024} ($69.55$ Sp / $69.29$ Pr) by $+0.96$ Sp ($p=0.020$) and $+1.33$ Pr ($p=0.0049$).
-    \item \textbf{Dual branch complementarity:} Rel-Only SimHash ($r=256$, RandOrth, $1.53$\,MB) matches live Online SP ($69.00$ Sp / $70.22$ Pr vs.\ $68.43$ / $70.17$), while at matched $r=128$ and identical \texttt{PCA+RandOrth} sketches ($781.25$\,KB), adding the relational branch to Bussgang-Only lifts both metrics substantially ($68.35$ Sp / $67.65$ Pr $\to$ $69.90$ Sp / $69.16$ Pr, \textbf{$+1.55$ Sp / $+1.51$ Pr}, Welch $p\approx 0.01$ on Spearman); scaling to dev-selected $r=256$ lifts Spearman by $+1.51$ ($p=0.023$; Pearson $+0.40$, $p=0.40$) over RandOrth Rel-Only $r=256$ (note the projection basis also changes from RandOrth to PCA+RandOrth).
-    \item \textbf{Why 1024-d Projector-MSE fails (rank bottleneck diagnosis):} Both unconstrained Reimers \texttt{Proj-MSE} ($60.82\pm0.49$ Sp) and centered Stiefel \texttt{FP32 Stiefel-1024} ($60.44\pm1.11$ Sp) underperform severely when a 256-d student regresses onto all 1,024 teacher coordinates, because a rank-256 head cannot represent 768 orthogonal tail dimensions. Projecting first into the top-$128 \le C_S$ PCA subspace (\texttt{FP32 Stiefel-PCA128}, $24.4$\,MB) jumps $+6.94$ Spearman to $67.39\pm0.10$, and 1-bit \texttt{Bussgang-Only} ($r=128$, $781$\,KB) exceeds it ($68.35\pm0.82$) at $32\times$ less storage.
-    \item \textbf{Empirical check against iso-storage INT8 on both metrics:} Consistent with Proposition~\ref{prop:bitbudget} ($96.91\%$ of KL softmax weight lies in the 1-bit dominance zone, with $4.54\times$ lower 5-subset KL softmax-weighted MSE for PCA+RandOrth $r=256$ vs.\ RandOrth INT8 $r=32$, $0.00532$ vs.\ $0.02416$), 1-bit PCA+RandOrth Dual SimHash ($r=256$, $1.53$\,MB) outperforms larger iso-storage RandOrth INT8 JL ($r=32$, $1.62$\,MB, $67.56$ Sp / $68.22$ Pr) by \textbf{$+2.95$ Spearman ($p=0.0107$)} and \textbf{$+2.40$ Pearson ($p=0.0151$)} (note this comparison combines both the 1-bit PCA+RandOrth sketch and the dual head; pure RandOrth Rel-Only $r=256$ trends $+1.44$ Sp higher at $p=0.13$).
-\end{enumerate}
-
-\subsection{Controlled Ablations, Leak-Free 5k Validation Selection, and Verification of Proposition~\ref{prop:bitbudget}}
-\label{sec:ablations}
-
-Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} isolate each component of SimHash-CSD on CIFAR-100 (100 epochs, $390.6$\,KB). On the core 3-seed Bit-Budget and centering tests (\texttt{42, 123, 456}), \textbf{1-bit Rel-Only SimHash ($r=64$, $390.6$\,KB) achieves $69.55\pm0.33\%$ Final ($69.61\pm0.32\%$ Best)} vs.\ \textbf{iso-storage INT8 ($r=8$, $488.3$\,KB) at $67.92\pm0.05\%$ Final ($67.99\pm0.11\%$ Best)} (\textbf{$+1.63$\,pp Final, Welch $p=0.0120$; $+1.62$\,pp Best, $p=0.0073$}, at $20\%$ less storage). Removing feature centering lowers 3-seed accuracy on all three seeds by $-0.64$\,pp Final ($69.55\pm0.33\% \to 68.91\pm0.44\%$, $p=0.115$) and $-0.57$\,pp Best ($69.61\% \to 69.04\%$, paired $p=0.096$).
-
-To select all Bussgang-Procrustes hyperparameters without touching the CIFAR-100 test set, the lower half of Table~\ref{tab:ablation} reports a \textbf{45k train / 5k stratified validation sweep} (\texttt{split\_seed=0}, with centering fit on the 45k train split) averaged over 2 seeds (\texttt{42, 123}).
-
-\begin{table}[htbp]
-\centering
-\caption{Controlled relational ablations (top, 100 ep, \textbf{Final-Epoch Top-1}, 3-seed mean $\pm$ std; single-seed auxiliary rows marked $^\circ$) and 45k/5k stratified validation selection for the Bussgang-Procrustes branch (bottom, 100 ep, 2-seed mean $\pm$ std on 5k val). Every Dual variant beats Rel-Only by $+0.85$ to $+2.44$\,pp on 5k val. The top three configurations ($71.87\%, 71.86\%, 71.85\%$) are statistically indistinguishable within validation sampling noise ($\approx 0.6$\,pp), so we select the simplest, most compact variant (\texttt{orth\_cos}, $r=64, \lambda_{\text{BP}}=5, \gamma=1$, no $\alpha^*$ constant).}
-\label{tab:ablation}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lcccc@{}}
-\toprule
-\textbf{Variant} & \textbf{Final / Val (\%)} & \textbf{$\Delta$ vs.\ Ref.} & \textbf{Storage} & \textbf{Key Mechanism Tested} \\
-\midrule
-\multicolumn{5}{@{}l}{\textit{(A) Relational Branch \& Bit-Budget Ablations (50k train / 10k test, Final-Ep Top-1, 3-seed mean $\pm$ std; $^\circ$ = seed 42)}} \\
-Student-only (CE) & $68.55 \pm 0.20$ & $-1.00$ & 0\,B & Lower bound \\
-Online KD / Online DIST / Offline FP32 DIST$^\circ$ & 69.83 / 69.51 / 69.66 & $+0.38$ & 3.29--19.1\,MB & Static multi-view gap is tiny ($0.15$\,pp) \\
-SimHash-CSD Rel-Only ($r=64$, 1-bit) & $69.55 \pm 0.33$ & --- & 390.6\,KB & Centered, QR-orth, KL+MSE \\
-\quad w/o Feature Centering & $68.91 \pm 0.44$ & $-0.64$ & 390.6\,KB & Positive-orthant anisotropy ($p=0.115$) \\
-\quad w/o Relational KL (MSE-only) & $68.84 \pm 0.65$ & $-0.72$ & 390.6\,KB & Raw MSE overfits 1-bit noise (3 seeds) \\
-\quad w/o Gram MSE (KL-only) & $69.06 \pm 0.05$ & $-0.49$ & 390.6\,KB & KL + MSE complementarity (3 seeds) \\
-\quad w/ Gaussian $\mathbf{R}$ (non-orth) & $68.94 \pm 0.27$ & $-0.61$ & 390.6\,KB & QR-orth lowers JL variance (paired $p=0.060$) \\
-\quad w/ ITQ~\citep{gong2011itq} + Hamming kNN-64$^\circ$ & 68.42 & $-1.03$ & 390.6\,KB & Over-collapses $\mu_{\text{intra}}$ ($0.660 \to 0.833$) \\
-\quad Iso-storage INT8 ($r=8$) & $67.92 \pm 0.05$ & $-1.63$ & 488.3\,KB & \textbf{Prop.~\ref{prop:bitbudget} (3-seed: $-1.63$, $p=0.012$)} \\
-\quad INT8 ($r=32$, $4.2\times$ larger)$^\circ$ & 69.13 & $-0.32$ & 1.62\,MB & 1-bit $r=64$ exceeds INT8 $r=32$ \\
-\quad Rel-Only scaling: $r=16$ / $32$ / $128$ / $256$$^\circ$ & 67.94 / 68.68 / 69.29 / 69.11 & --- & 98--1563\,KB & Bit-budget scaling across $r$ (1 seed) \\
-\midrule
-\multicolumn{5}{@{}l}{\textit{(B) 45k/5k Stratified Validation Selection for Bussgang-Procrustes (2 seeds [42, 123], 5k Val Acc)}} \\
-Rel-Only SimHash-CSD ($r=64$, $\lambda_{\text{BP}}=0$) & $69.43 \pm 0.24$ & --- & 390.6\,KB & Relational-only validation baseline \\
-Bussgang-Procrustes Only ($\lambda_{\text{rel}}=0, \lambda_{\text{BP}}=5$) & $71.10 \pm 1.10$ & $+1.67$ & 390.6\,KB & Global subspace recovery alone (higher var.) \\
-Dual MSE ($\lambda_{\text{BP}}=2, \gamma=1, \alpha^*=\sqrt{2/\pi}$) & $70.28 \pm 0.93$ & $+0.85$ & 390.6\,KB & Mild Bussgang weight \\
-Dual MSE ($\lambda_{\text{BP}}=3, \gamma=1, \alpha^*=\sqrt{2/\pi}$) & $71.46 \pm 0.34$ & $+2.03$ & 390.6\,KB & Moderate Bussgang weight \\
-Dual MSE ($\lambda_{\text{BP}}=5, \gamma=1, \alpha^*=\sqrt{2/\pi}$) & $71.09 \pm 0.64$ & $+1.66$ & 390.6\,KB & Soft Stiefel + $\alpha^*$ equilibrium \\
-Dual MSE ($\lambda_{\text{BP}}=8, \gamma=1, \alpha^*=\sqrt{2/\pi}$) & $71.85 \pm 0.41$ & $+2.42$ & 390.6\,KB & Tied within val noise ($-0.02$\,pp vs.\ Cos) \\
-Dual MSE w/o Stiefel ($\lambda_{\text{BP}}=5, \gamma=0$) & $71.02 \pm 0.23$ & $+1.59$ & 390.6\,KB & Unconstrained $\mathbf{W}$ nearly matches Stiefel \\
-Dual MSE w/ $\alpha=1.0$ ($\lambda_{\text{BP}}=5, \gamma=1$) & $71.64 \pm 0.17$ & $+2.21$ & 390.6\,KB & Robust to $\alpha$ under soft Stiefel \\
-Dual MSE w/ Exact Stiefel (Newton--Schulz) & $71.53 \pm 0.07$ & $+2.10$ & 390.6\,KB & Exact Stiefel is also competitive \\
-Dual Cosine (orth\_cos, $r=128, \lambda_{\text{BP}}=5$) & $71.18 \pm 0.42$ & $+1.75$ & 781.3\,KB & Higher bit budget does not beat $r=64$ \\
-Dual Cosine (orth\_cos, $r=64, \lambda_{\text{BP}}=8$) & $71.41 \pm 0.01$ & $+1.98$ & 390.6\,KB & Competitive within val noise \\
-Dual Cosine (orth\_cos, $r=128, \lambda_{\text{BP}}=8$) & $71.86 \pm 0.23$ & $+2.43$ & 781.3\,KB & Tied within val noise at $2\times$ storage \\
-\textbf{Dual Cosine (orth\_cos, $r=64, \lambda_{\text{BP}}=5, \gamma=1$)} & $\mathbf{71.87 \pm 0.04}$ & $\mathbf{+2.44}$ & \textbf{390.6\,KB} & \textbf{Selected (simplest of 3-way tie, no $\alpha^*$)} \\
-\bottomrule
-\end{tabular}}
-\end{table}
-
-Table~\ref{tab:ablation} yields three lessons: (1)~on 2-seed 5k validation, the dual-geometry Bussgang-Procrustes gain is robust across loss parameterizations ($+0.85$ to $+2.44$\,pp over Rel-Only across all tested MSE, cosine, $\alpha$, and Stiefel settings; notably, removing Stiefel costs only $0.07$\,pp and $\alpha=1$ scores $71.64\%$, confirming practical insensitivity rather than fragile dependence on exact Stiefel or $\alpha^*$ calibration), with the top three candidates ($71.87\%, 71.86\%, 71.85\%$) forming a three-way tie well inside single-split 5k validation noise ($\approx 0.6$\,pp); we therefore lock the simplest, most compact recipe (\texttt{orth\_cos}, $r=64, \lambda_{\text{BP}}=5$, no $\alpha^*$ constant). Notably, Dual's margin over Rel-Only narrows from $+1.6$--$2.4$\,pp at 100 epochs (Table~\ref{tab:ablation}B) to $+0.46$--$1.01$\,pp at 200--240 epochs (Tables~\ref{tab:main}--\ref{tab:crd240}), indicating that dense per-sample pointwise supervision accelerates early convergence in addition to raising final accuracy; (2)~neither multi-layer Bussgang ($69.85\%$), ITQ + Hamming kNN denoising ($68.42\%$ Final, which inflates $\mu_{\text{intra}}$ from $0.660 \to 0.833$), nor zero-byte sketch-prototype DIST hybrids ($69.46\%$--$69.95\%$) improves over pure penultimate dual-geometry supervision; and (3)~on the relational branch over 3 seeds, dropping KL ($-0.72$\,pp Final, $p=0.19$), dropping MSE ($-0.49$\,pp Final, $p=0.12$), or replacing QR-orthogonal $\mathbf{R}$ with Gaussian $\mathbf{R}$ ($-0.61$\,pp Final, Welch $p=0.069$, paired $p=0.060$) yields directionally consistent drops across seeds at $n=3$, while screening row-wise Pearson correlation ($70.43\pm0.27\%$ vs.\ $70.55\pm0.23\%$ over 5 seeds at 200 ep), SimHash-LSH micro-cluster batching ($69.50\%$), Lemma~\ref{lem:simhash} SNR-weighted MSE ($69.47\%$), and a FIFO relational queue ($69.56\%$ / $70.10\%$ due to feature staleness) confirmed default KL+MSE remains best.
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{fig_bit_budget_ablation.png}
-\caption{(a) Empirical check of Proposition~\ref{prop:bitbudget}: 1-bit SimHash outperforms INT8 across the storage axis ($+1.63$\,pp Final, $p=0.0120$; $+1.62$\,pp Best, $p=0.0073$ over 3 seeds at 20\% less storage). (b) 2-seed 45k/5k validation selection for the Bussgang-Procrustes branch.}
-\label{fig:ablation}
-\end{figure}
-
-% ============================================================================
-\section{Hardware Efficiency and Quantitative Privacy Audit}
-\label{sec:analysis}
-% ============================================================================
-
-\subsection{Measured Accelerator Speed and Memory Savings}
-
-Figure~\ref{fig:hw} reports both 5-seed learning trajectories and direct Apple M6 MPS step-latency and peak driver-memory measurements across vision and language teachers. Eliminating the teacher from the training loop cuts step latency by $1.57\times$ for ResNet-56 ($20.4$ vs.\ $32.0$\,ms/step; $1.76\times$--$2.07\times$ full-epoch speedup over Online KD/SP), \textbf{$3.25\times$ latency and $4.36\times$ peak memory} for ResNet-32$\times$4 ($20.4$\,ms / $316.4$\,MB vs.\ $66.3$\,ms / $1{,}380.5$\,MB), \textbf{$5.18\times$ latency and $1.47\times$ peak memory} for 335M \texttt{BGE-large} ($68.1$\,ms / $2{,}166$\,MB vs.\ $352.7$\,ms / $3{,}190$\,MB, saving $>1$\,GB), and \textbf{$6.61\times$ latency and $2.26\times$ peak memory} for ViT-B/16 ($40.5$\,ms / $1{,}108$\,MB vs.\ $267.6$\,ms / $2{,}508$\,MB).
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{fig_training_curves.png}
-\caption{(a) Matched fresh 5-seed (\texttt{2025--2029}) CIFAR-100 test accuracy trajectories showing Val-Selected Dual Cos ($r=64$, $391$\,KB, ending at $70.91\pm0.18\%$ final-epoch) separating above matched Online KD ($70.39\%$), Online SP ($70.20\%$), and Rel-Only SimHash ($69.94\%$). (b) Measured Apple M6 MPS step latency and peak driver memory across vision and language teacher scales.}
-\label{fig:hw}
-\end{figure}
-
-\subsection{Quantitative Feature-Inversion Privacy Audit}
-
-To quantify directional feature invertibility, we evaluate held-out ResNet-56 features ($80\%/20\%$ split) against two attackers trained on known $(\hat{\phi}_T, \tilde{f}_T)$ pairs: (1)~an optimal regularized \textbf{Linear Ridge attacker} and (2)~a \textbf{non-linear 2-layer MLP attacker} (Table~\ref{tab:privacy}, Figure~\ref{fig:privacy}). Because Dual SimHash-CSD + Bussgang operates purely on the exact same stored 1-bit table $\mathcal{B}_{\text{pack}}$ without exposing $\mathbf{R}$, $\mu_T$, or any additional teacher data, its stored-artifact inversion profile is identical to Table~\ref{tab:privacy}.
-
-\begin{table}[htbp]
-\centering
-\caption{Quantitative feature-inversion audit on ResNet-56 ($C_T=64$) across projection dimension $r$ and quantization. Lower reconstruction cosine = harder to invert; lower JL MAE = higher relational fidelity.}
-\label{tab:privacy}
-\small
-\begin{tabular}{@{}cccccc@{}}
-\toprule
-\textbf{$r$} & \textbf{Quant.} & \textbf{Exact Storage} & \textbf{Linear Recon Cos} & \textbf{MLP Recon Cos} & \textbf{JL Pairwise MAE} \\
-\midrule
-128 & FP32 (Direct-RP) & 24.41\,MB & 1.0000 & 0.9997 & 0.0000 \\
-64 & INT8 & 3.15\,MB & 1.0000 & 0.9996 & 0.0008 \\
-32 & INT8 & 1.62\,MB & 0.8321 & 0.9173 & 0.0979 \\
-8 & INT8 & 488.3\,KB & 0.4461 & 0.5592 & 0.2678 \\
-\midrule
-128 & \textbf{1-bit SimHash} & 781.3\,KB & 0.9129 & 0.9242 & 0.0830 \\
-64 & \textbf{1-bit SimHash} & \textbf{390.6\,KB} & \textbf{0.8518} & \textbf{0.8844} & \textbf{0.1165} \\
-32 & \textbf{1-bit SimHash} & 195.3\,KB & 0.6834 & 0.7816 & 0.1901 \\
-16 & \textbf{1-bit SimHash} & 97.7\,KB & 0.5215 & 0.6310 & 0.2798 \\
-8 & \textbf{1-bit SimHash} & 48.8\,KB & 0.3732 & 0.4420 & 0.3902 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-This audit yields three conclusions: (1)~overcomplete continuous projections (Direct-RP at $r=128$ FP32, or INT8 at $r\ge 64$) are \textbf{100.0\% linearly invertible} (confirming Proposition~\ref{prop:direct_rp}); (2)~1-bit SimHash eliminates exact linear invertibility and exposes a smooth knob via $r$ (e.g., $r=32$ drops linear inversion cosine to $0.683$ in $195$\,KB while trending slightly above baseline on seed 42, $68.68\%$ vs.\ $68.50\%$ Final); and (3)~importantly, \textbf{non-linear MLP attackers outperform linear inversion across all compressed regimes in Table~\ref{tab:privacy}} (e.g., $0.782$ vs.\ $0.683$ at $r=32$, and $0.884$ vs.\ $0.852$ at $r=64$; only in the heavily overcomplete $r=256$ 1-bit setting does linear Ridge slightly edge MLP, $0.951$ vs.\ $0.949$) by exploiting the low-dimensional structure of the teacher's feature manifold. Accordingly, SimHash-CSD should be viewed as providing \emph{deployment decoupling and teacher-weight IP hiding} (teacher parameters, architecture, and dense $\mathbf{R}$ are never distributed) rather than a cryptographic privacy guarantee; formal differential privacy (e.g., randomized bit-flipping / local DP on $b_i$) is an orthogonal extension we leave to future work.
-
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=\linewidth]{fig_privacy_pareto.png}
-\caption{(a) Linear Ridge and 2-layer MLP feature-inversion vulnerability across $(r, \text{quantization})$. (b) Corresponding Johnson--Lindenstrauss pairwise cosine MAE.}
-\label{fig:privacy}
-\end{figure}
-
-% ============================================================================
-\section{Limitations and Future Work}
-\label{sec:limitations}
-% ============================================================================
-
-We note six limitations that define the scope of our current results:
-\begin{enumerate}
-    \item \textbf{Vision dataset scale and augmentation mismatch:} While our NLP benchmark validates Dual SimHash-CSD on a 335M-parameter ($1.25$\,GB) headless Transformer, our vision experiments were conducted locally on CIFAR-100 and STL-10. On large-scale datasets such as ImageNet-1K ($1.28$\,M images, $9.8$--$19.6$\,MB for single-table $r=64$--$128$ sketches vs.\ $83.2$\,MB for ResNet-34 weights), aggressive \texttt{RandomResizedCrop} introduces view mismatch between static per-image sketches and student crops~\citep{beyer2022consistent}, and fixed-index sketch tables do not directly support sample-mixing augmentations such as Mixup or CutMix without recomputing teacher targets.
-    \item \textbf{Gap to online logit distillation and branch attribution:} When classification logits are available and teacher compute is affordable, the strongest online logit method (DIST) remains $0.23$--$0.43$\,pp ahead ($0.43$\,pp matched-seed) on CIFAR-100 ResNet-56 $\to$ ResNet-20 (while DKD ties at 200 epochs and leads by $0.26$\,pp at 240 epochs, and Online KD leads on VGG-8-BN). Moreover, our ablations show that the pointwise Bussgang-Procrustes branch carries the majority of the global accuracy gain over CE, while the relational branch adds complementary pairwise structure ($+0.3$--$0.4$\,pp over Bussgang-Only) and lowers variance.
-    \item \textbf{Offline compute amortization and modality-specific hyperparameters:} SimHash-CSD moves teacher inference offline ($8N$ forwards once on vision, $62$\,s for ResNet-56 on M6) rather than eliminating it, paying off over multi-epoch schedules or multi-student sweeps; adding new training samples requires re-running Phase~1 on those samples. In addition, while our vision benchmarks share one CIFAR-val-selected \texttt{orth\_cos} recipe, headless NLP uses STS-B dev-selected \texttt{orth\_mse} with different $(\tau, \lambda_{\text{rel}}, \lambda_{\text{BP}})$.
-    \item \textbf{Extreme capacity-gap and neural-collapse transfer:} On our $27\times$ ResNet-32$\times$4 $\to$ ResNet-20 benchmark (where ResNet-32$\times$4 exhibits stronger neural collapse, $\mu_{\text{intra}}=0.868$ vs.\ $0.660$ on ResNet-56), \texttt{orth\_cos} Dual ($68.48\%$ Final / $68.79\%$ Best) ties Online DKD ($68.48\%$ Final) and sits $0.13$\,pp below tuned Online KD, whereas pure relational alignment ($68.91\%$ Final at $r=128$; $68.70\%$ Final / $69.51\%$ TTA with \texttt{PCA+RandOrth} $r=64$) edges ahead by avoiding rigid per-sample coordinate regression onto a $4\times$ narrower student.
-    \item \textbf{Teacher clustering geometry and neutral multi-teacher fusion:} As our STL-10 ViT-B/16 measurements demonstrate, offline relational distillation depends on teacher embedding geometry: both fragmented out-of-domain features ($\operatorname{Tr}(\Sigma_W)/\operatorname{Tr}(\Sigma_B)=3.05$) and over-collapsed adapted features ($0.155$) transfer less effectively than balanced task-aligned representations ($0.384$). Similarly, unweighted multi-teacher Charikar Gram averaging ($69.78\%$ Final / $70.06\%$ Best) did not beat our single-teacher ResNet-56 sketch.
-    \item \textbf{Partial invertibility:} As quantified in Table~\ref{tab:privacy}, 1-bit sketches eliminate exact linear inversion but remain partially invertible by non-linear MLP attackers ($0.884$ cosine at $r=64$), so SimHash-CSD offers weight-IP hiding and deployment decoupling rather than cryptographic privacy.
-\end{enumerate}
-
-% ============================================================================
-\section{Conclusion}
-\label{sec:conclusion}
-% ============================================================================
-
-We introduced \textbf{SimHash-CSD}, an offline, logit-free knowledge distillation framework built around 1-bit orthonormal SimHash relational sketches (QR-orthogonal or \texttt{PCA+RandOrth} when $r < C_T$) augmented with a zero-extra-storage, training-only Stiefel-regularized Bussgang-Procrustes linear head. Analytically, Proposition~\ref{prop:bitbudget} derives a pairwise angular threshold where 1-bit SimHash lowers first-order variance against normalized multi-bit continuous projections (covering $99.43\%$ of KL softmax weight on CIFAR-100 and $96.91\%$ on BGE-large), Theorem~\ref{thm:unnorm} proves a non-asymptotic uniform MSE sufficient condition against unnormalized projections, and Proposition~\ref{prop:bussgang} motivates 1-bit continuous subspace recovery. With hyperparameters locked on held-out validation splits and evaluated on final-epoch Top-1 accuracy, Dual SimHash-CSD ($390.6$\,KB, zero live teacher forwards, zero extra inference parameters) reaches $70.91\pm0.18\%$ across 5 matched fresh unseen CIFAR-100 seeds, significantly surpassing matched-seed Rel-Only ($69.94\%$, $p=0.0012$), live Online SP ($70.20\%$, $p=0.0052$, $1.88\times$ faster), and Online KD ($70.39\%$, $p=0.0063$, $1.73\times$ faster); matched original-seed replication confirms $70.72\pm0.19\%$ (recovering $82\%$--$84\%$ of matched-seed FP32-Dual Oracle gains, tying Online DKD at 200 epochs, and trailing Online DIST $71.14\%$ by $0.23$--$0.43$\,pp, $0.43$\,pp matched-seed), while a within-class-shuffled control collapses accuracy by $-2.21$\,pp ($p=0.0005$), demonstrating instance-level geometric transfer. Under the standard 240-epoch CRD protocol within our unified Apple MPS \texttt{bfloat16} re-implementations (3 seeds), the same validation-locked recipe reaches $70.61\pm0.26\%$ final-epoch ($70.98\%$ best), outperforming Rel-Only ($69.60\%$, $p=0.0068$), our MPS Online KD ($69.82\%$, $p=0.025$), and our shared-negative Online CRD ($69.86\%$, $p=0.041$), edging ahead of Online SP ($70.02\%$, $p=0.0505$), and tracking our MPS Online DIST ($70.88\%$) and calibrated Online DKD ($70.87\%$) within $0.27$\,pp at $1.76\times$--$1.93\times$ higher speed. On a 335M-parameter ($1.25$\,GB) headless \texttt{BGE-large} Transformer, STS-B dev-selected \texttt{PCA+RandOrth} Dual SimHash-CSD ($1.53$\,MB, $838\times$ smaller) reaches $70.51\pm0.59$ Test Spearman and $70.62\pm0.56$ Test Pearson across 5 unified-MPS seeds, surpassing live Online \texttt{BGE-large} SP on Spearman ($68.43$ / $70.17$, $+2.08$ Sp, $p=0.0015$, $7.47\times$ faster) and larger iso-storage INT8 ($67.56$ / $68.22$) on both metrics while recovering $92.3\%$--$92.4\%$ of the fair $195.3$\,MB FP32 PCA-Dual ceiling ($71.84$ / $71.78$).
-
 \bibliographystyle{unsrtnat}
 \bibliography{references}
 
 % ============================================================================
-% APPENDIX
-% ============================================================================
 \clearpage
 \appendix
+\input{appendices_theory}
 
-\section{Mathematical Derivations and Proofs}
-\label{app:proofs}
+% ============================================================================
+\section{Experimental Protocols, Validation Hygiene, and Per-Seed Tables}
+\label{app:protocols}
 
-\subsection{Proof of Proposition~\ref{prop:direct_rp} (Coordinate Locking and Exact Invertibility)}
+\paragraph{Zero-test-peeking protocol.}
+Every vision screening and mechanism dissection experiment splits the 50k CIFAR-100 training set into stratified 45k train / 5k validation folds (\texttt{val\_fraction=0.1}), with all feature means, RMS scales, PCA bases, class centroids, Lloyd--Max thresholds, and readout weights fitted strictly on the 45k training subset and \texttt{eval\_test\_during\_train=False} enforced in code. Confirmatory CIFAR-100 and STL-10 teachers are trained fresh with zero intermediate test evaluation (\texttt{save\_final\_only=True}); primary reported accuracy is Final-Epoch Top-1 across matched seeds $\{42, 123, 456\}$.
 
-\begin{proof}
-Let $\mathbf{R} = [r_1, \dots, r_r] \in \mathbb{R}^{C \times r}$ have i.i.d.\ columns drawn uniformly from the unit sphere $\mathbb{S}^{C-1}$ (equivalently, normalized i.i.d.\ standard Gaussian vectors).
+\paragraph{Vision and NLP hyperparameters.}
+CIFAR-100 students follow the standard 240-epoch CRD schedule (SGD, momentum $0.9$, weight decay $5\times 10^{-4}$ on backbone and $0.0$ on the exact orthogonal projector, batch size $64$, LR $0.05$ with $0.1\times$ drops at epochs $150, 180, 210$). Unified Z-KD uses $T=2.0, w=9.0$; Dual feature branches use $\lambda_{\mathrm{rel}} = 2.0, \tau_{\mathrm{rel}} = 0.15, \lambda_{\mathrm{pt}} = 10.0$ with \texttt{matrix\_exp} orthogonal parametrization. Headless NLP distills \texttt{BAAI/bge-large-en-v1.5} (335M, $d=1024$) into \texttt{google/bert\_uncased\_L-4\_H-256\_A-4} (11.2M, $d=256$) on 50k NLI sentences for 8 epochs (AdamW, LR $5\times 10^{-4}$, batch size $128$, matched batch order across arms), selecting $\lambda_{\mathrm{pt}}$ on STS-B dev and evaluating on both full ($N=1{,}379$) and NLI-decontaminated ($N=1{,}288$) STS-B test.
 
-\paragraph{(1) Coordinate locking and invertibility.}
-When $r \ge C$, the polynomial $\det(\mathbf{R}\mathbf{R}^\top)$ is not identically zero on $(\mathbb{S}^{C-1})^r$, so its zero locus has surface measure zero on $(\mathbb{S}^{C-1})^r$. Therefore $\operatorname{rank}(\mathbf{R}) = C$ and $\mathbf{R}\mathbf{R}^\top \in \mathbb{R}^{C\times C}$ is invertible with probability $1$. Consequently, the linear map $f \mapsto f\mathbf{R}$ is injective: for unit vectors $\hat{f}_S, \hat{f}_T \in \mathbb{S}^{C-1}$, exact cosine alignment $\cos(\hat{f}_S\mathbf{R}, \hat{f}_T\mathbf{R}) = 1$ holds if and only if $\hat{f}_S = \hat{f}_T$, locking the student to the teacher's exact coordinate basis and requiring $C_S = C_T$. Furthermore, by sign-flip and permutation invariance on $\mathbb{S}^{C-1}$, $\mathbb{E}[\mathbf{R}\mathbf{R}^\top] = \frac{r}{C}\mathbf{I}_C$, so $\mathbb{E}[\langle \hat{f}_S\mathbf{R}, \hat{f}_T\mathbf{R}\rangle] = \frac{r}{C}\langle \hat{f}_S, \hat{f}_T\rangle$.
-
-\paragraph{(2) Zero directional privacy.}
-With probability $1$, the Moore--Penrose right pseudoinverse $\mathbf{R}^+ = \mathbf{R}^\top(\mathbf{R}\mathbf{R}^\top)^{-1}$ satisfies $\mathbf{R}\mathbf{R}^+ = \mathbf{I}_C$, so any attacker holding $(\phi_T, \mathbf{R})$ recovers $\hat{f}_T$ with zero error:
-\begin{equation}
-    \phi_T \mathbf{R}^+ = (\hat{f}_T \mathbf{R})\mathbf{R}^\top(\mathbf{R}\mathbf{R}^\top)^{-1} = \hat{f}_T \mathbf{I}_C = \hat{f}_T. \qedhere
-\end{equation}
-\end{proof}
-
-\subsection{Proof of Lemma~\ref{lem:simhash} (Charikar Variance, Positive-Pair SNR, and Orthogonal Reduction)}
-
-\begin{proof}
-Fix two centered unit vectors $u = \tilde{f}_i, v = \tilde{f}_j \in \mathbb{S}^{C_T-1}$ with angle $\theta = \arccos(u^\top v) \in [0,\pi]$. For each hyperplane column $w_k$ ($k=1,\dots,r$), define the sign-agreement indicator $Z_k = \operatorname{sign}(u^\top w_k)\operatorname{sign}(v^\top w_k) \in \{-1, +1\}$, so $\hat{\rho} = \frac{1}{r} b_i^\top b_j = \frac{1}{r}\sum_{k=1}^r Z_k$.
-
-\paragraph{(1) Consistency and delta-method variance.}
-Projecting an isotropic Gaussian vector $w_k \sim \mathcal{N}(0, \mathbf{I}_{C_T})$ onto the 2D plane $\operatorname{span}(u, v)$ yields a 2D circularly symmetric Gaussian whose angle is uniform on $[0, 2\pi)$. The hyperplane $\{x : x^\top w_k = 0\}$ separates $u$ and $v$ if and only if its normal falls inside the two opposing wedges of angular width $\theta$, occurring with probability $\frac{2\theta}{2\pi} = \frac{\theta}{\pi}$~\citep{charikar2002similarity}. Thus $\Pr[Z_k = +1] = 1 - \theta/\pi$ and $\Pr[Z_k = -1] = \theta/\pi$, giving:
-\begin{equation}
-    \mathbb{E}[Z_k] = \Big(1 - \frac{\theta}{\pi}\Big) - \frac{\theta}{\pi} = 1 - \frac{2\theta}{\pi}, \qquad
-    \operatorname{Var}(Z_k) = 1 - \Big(1 - \frac{2\theta}{\pi}\Big)^2 = \frac{4\theta(\pi - \theta)}{\pi^2}.
-\end{equation}
-For i.i.d.\ Gaussian hyperplanes, $\mathbb{E}[\hat{\rho}] = 1 - \frac{2\theta}{\pi} =: \rho^*$ and $\operatorname{Var}(\hat{\rho}) = \frac{4\theta(\pi-\theta)}{\pi^2 r}$. By the law of large numbers and continuity of $g(\rho) = \sin(\frac{\pi}{2}\rho)$, $\hat{G}_{ij} = g(\hat{\rho}) \xrightarrow{p} \sin(\frac{\pi}{2} - \theta) = \cos\theta = u^\top v$ (asymptotically unbiased, with $O(1/r)$ finite-sample bias).
-Applying the first-order delta method with $g'(\rho^*) = \frac{\pi}{2}\cos(\frac{\pi}{2}\rho^*) = \frac{\pi}{2}\sin\theta$:
-\begin{equation}
-    \operatorname{Var}(\hat{G}_{ij}) \approx \big[g'(\rho^*)\big]^2 \operatorname{Var}(\hat{\rho})
-    = \left(\frac{\pi}{2}\sin\theta\right)^2 \cdot \frac{4\theta(\pi-\theta)}{\pi^2 r}
-    = \frac{\theta(\pi-\theta)}{r}\sin^2\theta \le \frac{\pi^2}{4r}\sin^2\theta,
-\end{equation}
-using $\theta(\pi-\theta) \le \pi^2/4$ for $\theta\in[0,\pi]$. In the intermediate small-angle regime $\frac{\pi}{2r} \ll \theta \ll 1$, $\sin\theta = \theta + O(\theta^3)$, so $\operatorname{Var}(\hat{G}_{ij}) \approx \frac{\pi}{r}\theta^3$, yielding high SNR on semantically similar positive pairs.
-
-\paragraph{(2) QR-orthogonal variance reduction.}
-When $r \le C_T$ and $\mathbf{R}$ is drawn from the Haar measure on the Stiefel manifold ($\mathbf{R}^\top\mathbf{R} = \mathbf{I}_r$, implemented via QR decomposition of a Gaussian matrix; note column sign flips leave the Gram unchanged), each marginal $w_k$ remains uniformly distributed on $\mathbb{S}^{C_T-1}$, preserving $\mathbb{E}[\hat{\rho}] = \rho^*$. However,
-\begin{equation}
-    \operatorname{Var}(\hat{\rho}_{\text{orth}}) = \frac{1}{r}\operatorname{Var}(Z_1) + \frac{r-1}{r}\operatorname{Cov}(Z_1, Z_2).
-\end{equation}
-Because $w_1 \perp w_2$, the event that $w_1$ separates $(u,v)$ geometrically constrains $w_2$ away from the same separating wedge; as proved in~\citet{ji2012superbit} and~\citet{choromanski2017unreasonable} (Theorem~4.1, angular orthogonal random features), $\operatorname{Cov}(Z_1, Z_2) < 0$ for all $\theta \in (0, \pi)$, hence $\operatorname{Var}(\hat{\rho}_{\text{orth}}) < \operatorname{Var}(\hat{\rho}_{\text{iid}})$ strictly (and hence lower first-order $\operatorname{Var}(\hat{G}_{ij})$). Stacking independent QR blocks when $r > C_T$ preserves this reduction within every block of size $C_T$.
-\end{proof}
-
-\subsection{Proof of Proposition~\ref{prop:bitbudget} and Theorem~\ref{thm:unnorm} (Bit-Budget Dominance of 1-Bit SimHash)}
-
-\begin{proof}
-Fix feature dimension $C_T \ge 3$, per-sample storage budget $B$ bits, and continuous precision $b$ bits/coordinate with $2 \le r_b = \lfloor B/b \rfloor < C_T$. Let $\mathbf{Q}\in\mathbb{R}^{C_T\times r_b}$ be drawn from Haar measure on the Stiefel manifold ($\mathbf{Q}^\top\mathbf{Q} = \mathbf{I}_{r_b}$), defining $\mathbf{P}_\parallel = \mathbf{Q}\mathbf{Q}^\top$. For any two unit vectors $u, v \in \mathbb{S}^{C_T-1}$ with $c = u^\top v = \cos\theta$ ($\theta \in (0, \pi)$), decompose $v = c\,u + s\,u_\perp$ where $s = \sin\theta = \sqrt{1 - c^2}$ and $u_\perp \in \mathbb{S}^{C_T-1}$ satisfies $u^\top u_\perp = 0$.
-
-\paragraph{(1) First-order variance of the practical normalized continuous cosine estimator $\hat{c}_{\mathrm{norm}}$ (Proposition~\ref{prop:bitbudget}).}
-Let $a = \mathbf{Q}^\top u \in \mathbb{R}^{r_b}$ and $w = \mathbf{Q}^\top u_\perp \in \mathbb{R}^{r_b}$, so $\mathbf{Q}^\top v = c\,a + s\,w$. Define the mean projected squared norm $\mu = r_b / C_T$ and centered fluctuations
-\begin{equation}
-    \|a\|_2^2 = \mu(1 + \delta_a), \qquad \|w\|_2^2 = \mu(1 + \delta_w), \qquad a^\top w = \mu\,\delta_{aw}.
-\end{equation}
-Over Haar-random $\mathbf{Q}$ on $O(C_T)$, exact fourth-moment identities on the orthogonal group give zero-mean fluctuations with finite-$C_T$ variances and covariances:
-\begin{align}
-    \operatorname{Var}(\delta_a) = \operatorname{Var}(\delta_w) &= \frac{2(C_T - r_b)}{r_b(C_T + 2)},
-    \qquad
-    \operatorname{Cov}(\delta_a, \delta_w) = -\frac{2(C_T - r_b)}{r_b(C_T - 1)(C_T + 2)}, \nonumber\\
-    \operatorname{Var}(\delta_{aw}) &= \frac{C_T(C_T - r_b)}{r_b(C_T - 1)(C_T + 2)},
-\end{align}
-with $\operatorname{Cov}(\delta_a, \delta_{aw}) = \operatorname{Cov}(\delta_w, \delta_{aw}) = 0$ by sign-flip symmetry ($u_\perp \mapsto -u_\perp$). Note that by rotational invariance in $\operatorname{span}(u, u_\perp)$ (rotating by $45^\circ$), $\operatorname{Var}(\delta_{aw}) = \frac{1}{4}\operatorname{Var}(\delta_a - \delta_w) = \frac{C_T(C_T - r_b)}{r_b(C_T - 1)(C_T + 2)}$ identically. Now expand $\hat{c}_{\mathrm{norm}} = \frac{a^\top(ca + sw)}{\|a\|_2\|ca + sw\|_2}$ to first order in $(\delta_a, \delta_w, \delta_{aw})$:
-\begin{align}
-    \frac{c(1 + \delta_a) + s\,\delta_{aw}}{(1 + \delta_a)^{1/2}\big(1 + c^2\delta_a + 2cs\,\delta_{aw} + s^2\delta_w\big)^{1/2}}
-    &= \big(c + c\delta_a + s\delta_{aw}\big)\!\left(1 - \frac{1+c^2}{2}\delta_a - \frac{s^2}{2}\delta_w - cs\,\delta_{aw}\right) + O(\delta^2) \nonumber\\
-    &= c + \frac{c s^2}{2}(\delta_a - \delta_w) + s^3\,\delta_{aw} + O(\delta^2).
-\end{align}
-Taking variances and using $\operatorname{Cov}(\delta_a - \delta_w, \delta_{aw}) = 0$ and $c^2 + s^2 = 1$ yields the first-order variance:
-\begin{align}
-    \operatorname{Var}(\hat{c}_{\mathrm{norm}}; u, v)
-    &\approx \frac{c^2 s^4}{4}\operatorname{Var}(\delta_a - \delta_w) + s^6 \operatorname{Var}(\delta_{aw})
-    = (c^2 + s^2) s^4 \operatorname{Var}(\delta_{aw}) \nonumber\\
-    &= \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\kappa(C_T)\sin^4\theta
-    \;\ge\; \left(\frac{b}{B} - \frac{1}{C_T}\right)\kappa(C_T)\sin^4\theta,
-\end{align}
-where $\kappa(C_T) := \frac{C_T^2}{(C_T - 1)(C_T + 2)} < 1$ is independent of $c$ (e.g., $\kappa(64) = 0.9851$, $\kappa(1024) = 0.9990$) and the inequality uses only $r_b = \lfloor B/b \rfloor \le B/b$. Comparing pair-by-pair against Lemma~\ref{lem:simhash}'s first-order variance for $B$-bit SimHash, $\operatorname{Var}(\hat{G}_{\mathrm{1bit}}) \le \frac{\theta(\pi-\theta)}{B}\sin^2\theta$ (strictly smaller for QR-orthogonal hyperplanes), gives
-\begin{equation}
-    \frac{\theta(\pi - \theta)}{B}\sin^2\theta < \left(\frac{b}{B} - \frac{1}{C_T}\right)\kappa(C_T)\sin^4\theta
-    \iff
-    \frac{\theta(\pi - \theta)}{\sin^2\theta} < \kappa(C_T)\left(b - \frac{B}{C_T}\right),
-\end{equation}
-which is non-empty whenever $\kappa(C_T)(b - B/C_T) > \pi^2/4$ (since the LHS attains its minimum $\pi^2/4$ at $\theta = \pi/2$). As $\theta \to 0$, $\operatorname{Var}(\hat{c}_{\mathrm{norm}}) = O(\theta^4)$ eventually beats $\operatorname{Var}(\hat{G}_{\mathrm{1bit}})$, whereas for all pairs satisfying Eq.~\eqref{eq:bitbudget_thresh} ($99.43\%$ of KL softmax weight on ResNet-56 and $96.91\%$ on BGE-large), 1-bit SimHash lowers first-order variance.
-
-\paragraph{(2) Exact non-asymptotic uniform MSE dominance against the unnormalized estimator (Theorem~\ref{thm:unnorm}).}
-For the unbiased unnormalized estimator $\hat{c}_{\mathrm{unnorm}} = \frac{C_T}{r_b} u^\top \mathbf{P}_\parallel v$, exact Haar integration yields
-\begin{equation}
-    \operatorname{MSE}_{\mathrm{unnorm}}(B, b; u, v)
-    = \left(\frac{1}{r_b} - \frac{1}{C_T}\right)\frac{C_T}{C_T - 1}\cdot\frac{C_T + (C_T - 2)c^2}{C_T + 2}
-    > \left(\frac{b}{B} - \frac{1}{C_T}\right)\frac{C_T}{C_T + 2}
-\end{equation}
-uniformly for all $u, v \in \mathbb{S}^{C_T-1}$ (minimized at $c = 0$, matching $\operatorname{Var}(\delta_{aw})$ above). Conversely, because $g(\rho) = \sin(\frac{\pi}{2}\rho)$ is $\frac{\pi}{2}$-Lipschitz on $[-1, 1]$, $|\hat{G}_{ij} - \cos\theta| \le \frac{\pi}{2}|\hat{\rho} - \rho^*|$ holds deterministically, yielding the exact non-asymptotic uniform upper bound $\sup_{u,v}\operatorname{MSE}_{\mathrm{1bit}}(B; u,v) \le \frac{\pi^2}{4}\operatorname{Var}(\hat{\rho}) \le \frac{\pi^2}{4B}$. Comparing bounds gives $\sup_{u,v}\operatorname{MSE}_{\mathrm{1bit}} < \inf_{u,v}\operatorname{MSE}_{\mathrm{unnorm}}$ whenever $B \le [b - \frac{\pi^2}{4}(1 + \frac{2}{C_T})]C_T$.
-\end{proof}
-
-\subsection{Derivation of Proposition~\ref{prop:bussgang} (Bussgang-Procrustes Motivation and Soft-Stiefel Equilibrium)}
-
-\begin{proof}
-Let $u \in \mathbb{S}^{C_T-1}$ have second-moment matrix $\mathbf{\Sigma} = \mathbb{E}[u u^\top]$ ($\operatorname{Tr}(\mathbf{\Sigma}) = 1$), and let $\mathbf{R}\in\mathbb{R}^{C_T\times r}$ ($r \le C_T$) be orthonormal with energy $\eta_r = \operatorname{Tr}(\mathbf{R}^\top\mathbf{\Sigma}\mathbf{R}) \in (0, 1]$. Under the idealized isotropic Gaussian margin model $z = u^\top\mathbf{R} \sim \mathcal{N}(\mathbf{0}, \sigma^2 \mathbf{I}_r)$ ($\sigma^2 = \eta_r / r$), define $b_k = \operatorname{sign}(z_k)$ and $\tilde{b} = b / \sqrt{r}$ ($\|\tilde{b}\|_2 = 1$).
-
-\paragraph{(1) Bussgang decomposition and PCA+RandOrth energy.}
-For $z_k \sim \mathcal{N}(0, \sigma^2)$, $\mathbb{E}[z_k \tilde{b}_k] = \frac{1}{\sqrt{r}}\mathbb{E}[|z_k|] = \frac{1}{r}\sqrt{\frac{2\eta_r}{\pi}}$ and $\mathbb{E}[z_j \tilde{b}_k] = 0$ for $j \neq k$. Setting the linear MMSE gain $g_{\text{BG}} = \frac{\mathbb{E}[z_k \tilde{b}_k]}{\mathbb{E}[z_k^2]} = \sqrt{\frac{2}{\pi\eta_r}}$ and residual $\xi := \tilde{b} - g_{\text{BG}} z$ gives the Bussgang orthogonal decomposition~\citep{bussgang1952crosscorrelation}:
-\begin{equation}
-    \tilde{b} = \sqrt{\frac{2}{\pi\eta_r}}\,z + \xi = \sqrt{\frac{2}{\pi}}\,\hat{z} + \xi,
-    \qquad \hat{z} := \frac{z}{\sqrt{\eta_r}},
-    \quad \mathbb{E}[z\xi^\top] = \mathbf{0}, \quad \mathbb{E}[\|\xi\|_2^2] = 1 - \frac{2}{\pi}.
-\end{equation}
-The teacher variance linearly recoverable from $\tilde{b}$ is $\frac{2}{\pi}\eta_r = \frac{2}{\pi}\operatorname{Tr}(\mathbf{R}^\top\mathbf{\Sigma}\mathbf{R})$. By Ky Fan's maximum principle, $\operatorname{Tr}(\mathbf{R}^\top\mathbf{\Sigma}\mathbf{R})$ is maximized over $\mathbf{R}^\top\mathbf{R}=\mathbf{I}_r$ when $\operatorname{col}(\mathbf{R}) = \operatorname{col}(\mathbf{P}_{\text{PCA}})$, and post-multiplying by Haar-random $\mathbf{Q}_{\text{rand}} \in \mathcal{O}(r)$ preserves $\eta_r$ while equalizing $\mathbb{E}[z_k^2] = \eta_r / r$ in expectation across all $r$ bits.
-
-\paragraph{(2) Exact vs.\ soft Stiefel equilibrium for $\alpha^* = \sqrt{2/\pi}$.}
-Let $s \in \mathbb{S}^{C_S-1}$ and restrict to a one-parameter scaled orthonormal head $\mathbf{W} = \sigma\mathbf{U}$ with $\mathbf{U}\mathbf{U}^\top = \mathbf{I}_{C_S}$ ($r \ge C_S$), so $\|s^\top\mathbf{W}\|_2 = \sigma$ and $\langle s_i^\top\mathbf{W}, s_j^\top\mathbf{W}\rangle = \sigma^2 \langle s_i, s_j\rangle$. Under exact hard Stiefel constraints ($\sigma \equiv 1$ fixed),
-\begin{equation}
-    \mathbb{E}\!\big[\|\alpha s^\top\mathbf{U} - \tilde{b}\|_2^2\big]
-    = \alpha^2 + 1 - 2\alpha\,\mathbb{E}[\langle s^\top\mathbf{U}, \tilde{b}\rangle],
-\end{equation}
-whose minimizer over $(s, \mathbf{U})$ is independent of $\alpha > 0$ (which only rescales the gradient relative to $\operatorname{CE}$ and $\mathcal{L}_{\text{rel}}$). Under \emph{soft} Stiefel regularization $\gamma\,\mathcal{R}_{\text{Stiefel}}(\mathbf{W}) = \frac{\gamma}{C_S}(\sigma^2 - 1)^2$, however, $\sigma > 0$ is free to vary. Assuming correlation $\rho_{\text{al}} = \mathbb{E}[\langle s^\top\mathbf{U}, \hat{z}\rangle] \in (0, 1]$ with $\mathbb{E}[\langle s^\top\mathbf{U}, \xi\rangle] = 0$,
-\begin{equation}
-    \mathbb{E}\!\big[\|\alpha \sigma s^\top\mathbf{U} - \tilde{b}\|_2^2\big] + \frac{\gamma}{C_S}(\sigma^2 - 1)^2
-    = \alpha^2\sigma^2 - 2\alpha\sigma\sqrt{\frac{2}{\pi}}\,\rho_{\text{al}} + 1 + \frac{\gamma}{C_S}(\sigma^2 - 1)^2.
-\end{equation}
-In the limit of perfect subspace alignment ($\rho_{\text{al}} \to 1$), the stationary point of the 1-bit MSE term alone is $\sigma_{\text{MSE}} = \frac{\sqrt{2/\pi}}{\alpha}$, whereas the stationary point of the Stiefel penalty is $\sigma_{\text{Stiefel}} = 1$. Setting $\alpha = \alpha^* = \sqrt{2/\pi} \approx 0.7979$ aligns $\sigma_{\text{MSE}} = \sigma_{\text{Stiefel}} = 1$ (for $\rho_{\text{al}} < 1$, the equilibrium shifts to $\rho_{\text{al}}\sqrt{2/\pi}$, and empirically Table~\ref{tab:ablation}B confirms wide robustness across both $\alpha=1$ and scale-free \texttt{orth\_cos}).
-
-\paragraph{(3) Multi-sample OLS denoising rate.}
-Under the idealized linear model $\tilde{\mathbf{B}} = \mathbf{S}\mathbf{M}^* + \mathbf{\Xi}$ across $N$ i.i.d.\ samples with conditionally zero-mean, cross-sample uncorrelated residuals ($\mathbb{E}[\xi_i \mid \mathbf{S}] = \mathbf{0}$, $\mathbb{E}[\|\xi_i\|_2^2 \mid \mathbf{S}] \le 1 - \frac{2}{\pi}$), the OLS estimator $\hat{\mathbf{M}} = (\mathbf{S}^\top\mathbf{S})^{-1}\mathbf{S}^\top\tilde{\mathbf{B}}$ satisfies $\mathbf{S}(\hat{\mathbf{M}} - \mathbf{M}^*) = \mathbf{P}_{\mathbf{S}}\mathbf{\Xi}$ where $\mathbf{P}_{\mathbf{S}} = \mathbf{S}(\mathbf{S}^\top\mathbf{S})^{-1}\mathbf{S}^\top$ has $\operatorname{Tr}(\mathbf{P}_{\mathbf{S}}) = C_S$, giving
-\begin{equation}
-    \mathbb{E}\!\left[\frac{1}{N}\|\mathbf{S}(\hat{\mathbf{M}} - \mathbf{M}^*)\|_F^2 \;\Big|\; \mathbf{S}\right]
-    = \frac{1}{N}\sum_{i=1}^N (\mathbf{P}_{\mathbf{S}})_{ii}\,\mathbb{E}\!\big[\|\xi_i\|_2^2 \mid \mathbf{S}\big]
-    \le \frac{C_S}{N}\!\left(1 - \frac{2}{\pi}\right),
-\end{equation}
-so continuous projection RMSE shrinks as $O(\sqrt{C_S/N})$ rather than Charikar's pairwise $O(1/\sqrt{r})$ floor.
-\end{proof}
-
-\clearpage
-\section{Exact Storage Accounting and Hyperparameter Protocol}
-\label{app:protocol}
-
-Table~\ref{tab:hyperparams} summarizes exact byte formulas and training hyperparameters for full reproducibility.
-
-\begin{table}[H]
+\begin{table}[h]
 \centering
-\caption{Exact byte-level payload accounting (binary units, $1\,\text{KB} = 1{,}024\,\text{B}$) and training hyperparameters across all experiments.}
-\label{tab:hyperparams}
-\small
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lll@{}}
+\caption{\textbf{Per-seed test results for confirmed boundary regimes (seeds 42, 123, 456).} Exact values from \texttt{artifacts/summary\_icml\_nlp\_confirm.json} and \texttt{artifacts/summary\_icml\_stl10\_confirm.json}.}
+\label{tab:app_perseed}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc|llccc@{}}
 \toprule
-\textbf{Item} & \textbf{Formula / Setting} & \textbf{CIFAR-100 ($N=50\text{k}$) / STL-10 ($N=5\text{k}$)} \\
+\multicolumn{5}{c|}{BGE-large $\to$ BERT-mini (STS-B Test Spearman)} & \multicolumn{5}{c}{STL-10 R56 $\to$ R20 (Final Top-1 \%)} \\
+Method & Bytes & s=42 & s=123 & s=456 & Method & Bytes & s=42 & s=123 & s=456 \\
 \midrule
-SimHash-CSD ($r$ bits, Dual or Rel-Only) & $N \cdot \lceil r/8 \rceil + 4\,\text{B}$ (PRNG seed; $0$ extra for Bussgang) & $r=64$: $390.63$\,KB / $39.07$\,KB; $r=128$: $781.25$\,KB / $78.13$\,KB \\
-Relational INT8 ($r$ dims) & $N \cdot (r + 2) + 4\,\text{B}$ (int8 + fp16 scale + seed) & $r=8$: $488.29$\,KB; $r=32$: $1.62$\,MB \\
-Offline Sparse-12 Logits & $N \cdot (12\cdot 1 + 12\cdot 1 + 4)\,\text{B}$ (idx+val+scale/tail) & $1.34$\,MB ($1{,}400{,}000$\,B) \\
-Direct-RP (class-avg baseline) & C100 multi-layer $2Kr\cdot 4+(C_2+C_3)r\cdot 4$; STL-10 single-layer $(K+C_3)r\cdot 4$ ($r=128$) & $148.00$\,KB (C100) / $37.00$\,KB (STL-10) \\
-\midrule
-Optimizer & SGD (momentum $0.9$, weight decay $5\times 10^{-4}$) & Cosine LR decay; $\text{lr}=0.1$ (ResNet), $0.05$ (VGG-8 / MobileNetV2) \\
-Batch size / Precision & $B=128$ (C100), $B=64$ (STL-10) & Apple M6 MPS, bfloat16 AMP, torch.compile \\
-Dual SimHash-CSD Loss & $\tau=0.15$, $\lambda_{\text{rel}}=\lambda_{\text{BP}}=5.0$, scale-free orth\_cos (or orth\_mse $\alpha^*=\sqrt{2/\pi}$), $\gamma=1.0$ & EMA $0.9$, $N_a=8$ views, $10\%$ warmup, $\mathbf{W}$ discarded at test time \\
-Projection Matrix $\mathbf{R}$ & QR-orthogonal ($r\ge C_T$) or PCA+RandOrth ($r<C_T$) & Computed offline before discarding $T$, $\mu_T$, and $\mathbf{R}$ \\
-Online Baselines & Hinton KD ($\alpha=0.9$ or $0.5, T=4$); FitNet ($\beta=10$) & RKD ($\lambda_d=25,\lambda_a=50$); CRD ($K=16\text{k},\beta=0.8$); DIST ($T^2$); DKD ($\beta=2$ or $8$) \\
-NLP Distillation & BGE-large ($C_T=1024$) $\to$ BERT-mini ($C_S=256$) & AdamW ($\text{lr}=3\times 10^{-4}$), 5 ep, $B=128$, $\tau=0.07$, $\lambda_{\text{rel}}=1.0$, $\lambda_{\text{BP}}=0.5$ (dev-selected at $r=256$) \\
+1-bit $r=256$ & 1.53\,MB & 69.00 & 70.54 & 70.45 & Plain CE & 0\,B & 80.20 & 80.10 & 79.84 \\
+2-bit $r=128$ & 1.53\,MB & 71.00 & 70.31 & 70.24 & 1-bit $r=128$ & 78.1\,KB & 82.55 & 81.99 & 81.95 \\
+4-bit $r=64$ & 1.53\,MB & 69.40 & 69.49 & 68.95 & 2-bit $r=64$ & 78.1\,KB & 81.90 & 82.20 & 82.95 \\
+INT8 $r=32$ & 1.53\,MB & 68.22 & 68.83 & 68.31 & 4-bit $r=32$ & 78.1\,KB & 82.00 & 82.28 & 82.51 \\
+FP16 PCA-128 & 12.2\,MB & 71.06 & 70.36 & 70.26 & INT8 $r=16$ & 78.1\,KB & 82.11 & 82.75 & 82.49 \\
+Online Rel. & 1.28\,GB & 68.61 & 69.43 & 69.14 & Res.\ L / U & 74.5\,KB & 81.47 / 81.60 & 82.34 / 81.70 & 81.96 / 82.11 \\
 \bottomrule
-\end{tabular}}
+\end{tabular}
 \end{table}
+
+% ============================================================================
+\section{Additional Figures: Pipeline, Trajectories, and R56 Low-Rate Companion}
+\label{app:extra_figs}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{fig_architecture.png}
+\caption{\textbf{Two-tier offline codec and three-consumer pipeline.} Phase~1 compresses teacher features once and discards the teacher; Phase~2 decodes features and/or full-$K$ logits on the fly with zero live teacher forwards and zero extra student inference parameters.}
+\label{fig:app_arch}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\linewidth]{fig_epoch_trajectories.png}
+\caption{\textbf{Full 23-checkpoint trajectories.} (a)~$\mathrm{NC}_1$ plunge over training progress across three teacher trajectories. (b)~Zero-parameter Proposition~\ref{prop:spherical_pred} predictions (dashed) closely track observed 2-bit conditioning gains (markers) from epoch~1 through terminal phase training.}
+\label{fig:app_trajectories}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\linewidth]{fig_sparse_r56.png}
+\caption{\textbf{CIFAR-100 ResNet-56 companion to Figure~\ref{fig:sparse_prepca}.} (a)~Exact contiguous-window flat-tail lower bound ($k^*=52/100$; top-$k$ oracle $k=60$) and $5.1\times$ Z-KL gain from class-residual sparse ($k=6$ star). (b)~Pre-PCA residual coding cuts Z-KL $3.2\times$--$3.6\times$ over global coding at $r \in \{8, 16\}$ ($2.2$--$4.2$\,B/img).}
+\label{fig:app_sparse_r56}
+\end{figure}
+
+% ============================================================================
+\section{Reproducibility Artifacts and ImageNet-1K Registration}
+\label{app:repro}
+
+All theory diagnostics, figures, and tables are reproducible from tracked artifacts in the repository:
+\begin{itemize}\setlength{\itemsep}{2pt}
+    \item \texttt{simhash\_csd\_reference.py}: standalone PyTorch reference implementation covering global 1/2-bit coding, Post-PCA and Pre-PCA class-residual coding, exact 1-bit \texttt{min\_kl} routing, exact orthogonal dual loss, and Z-KD readout, unit-tested for numerical parity with \texttt{src/simhash\_csd/core.py}.
+    \item \texttt{artifacts/stl10\_r56\_final\_2bit\_res\_r60\_sketch.pt}: directly auditable $74.48$\,KiB compressed STL-10 teacher sketch table.
+    \item \texttt{artifacts/summary\_*.json}: tracked verification summaries backing every figure and table cell.
+    \item \texttt{scripts/run\_imagenet\_colab.py} and \texttt{docs/CLOUD\_GPU\_RUNBOOK.md}: memory-safe streaming implementation of Pre-PCA class-residual coding, 1-bit \texttt{min\_kl} routing, and streaming mixed-bit residual logit PCA ready for preregistered ImageNet-1K validation.
+\end{itemize}
 
 \end{document}

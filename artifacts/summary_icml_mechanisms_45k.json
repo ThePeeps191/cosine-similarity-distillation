@@ -1,0 +1,25 @@
+{
+  "teacher_ckpt": "results/teacher45k_resnet32x4_final_s42.pth",
+  "teacher_sha1": "f21beddb75",
+  "codec_version": "v2_exact_fb",
+  "perturbation_info": {
+    "n_train": 45000,
+    "n_changed": 4500,
+    "realized_frac": 0.1,
+    "train_class_count_min": 450,
+    "train_class_count_max": 450
+  },
+  "candidates": {
+    "mech_r8x4_pert10_plain": {
+      "cfg_hash": "c903c97b32fb",
+      "n_seeds": 1,
+      "val_last_mean": 74.62,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        74.62
+      ],
+      "storage_str": "1.50 MB",
+      "sec_per_epoch": 19.41
+    }
+  }
+}
