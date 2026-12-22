@@ -595,6 +595,22 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
     cfg.use_compile = False
     cfg.results_dir = "results"
 
+    def add_vector_targets(prefix: str, data: dict[str, Any], fit_idx: torch.Tensor) -> None:
+        """Vector-quantized and cluster-conditioned logit targets, built only for requested arms."""
+        from scripts.verify_label_value import cluster_scalar_logits, residual_vq_logits
+
+        makers = {
+            "rvq4_global": lambda: residual_vq_logits(data, fit_idx, False),
+            "rvq4_class": lambda: residual_vq_logits(data, fit_idx, True),
+            "rvq2_global": lambda: residual_vq_logits(data, fit_idx, False, stages=2),
+            "kmeans256_r12": lambda: cluster_scalar_logits(data, fit_idx),
+        }
+        for name, make in makers.items():
+            tag = f"{prefix}_{name}"
+            if only is None or tag in only:
+                dec, bytes_override[tag] = make()
+                td_override[tag] = {**data, "logits": dec}
+
     is_r56 = (stage == "r56_breakthroughs")
     extra_bytes: dict[str, int] = {}
     td_override: dict[str, dict[str, Any]] = {}
@@ -618,17 +634,14 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
     if is_r56:
         res_base = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
         from scripts.verify_icml_theory import stratified_split_indices
-        from scripts.verify_label_value import residual_vq_logits
         tr_45k, _ = stratified_split_indices(td["labels"].long(), 100, 0.1, 0)
-        for cond in (False, True):
-            tag = f"bt_r20_rvq4_{'class' if cond else 'global'}"
-            if only is None or tag in only:
-                dec, bytes_override[tag] = residual_vq_logits(td, tr_45k, cond)
-                td_override[tag] = {**td, "logits": dec}
+        add_vector_targets("bt_r20", td, tr_45k)
         zkd_ro_w3 = {**zkd_ro, "lam_sem_nckd": 3.0}
         cands: list[tuple[str, dict[str, Any]]] = [
             ("bt_r20_rvq4_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_rvq4_class", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             # Post hoc (added after the R8x4 class-mean result): is the null R20 class-mean result specific to w=9?
             ("bt_r20_class_mean_w3", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro_w3}),
             # 1. "One Message, Decoded Twice" (U_from_M) + non-contradictory centroid_feat_only + Resid-Sparse
@@ -668,16 +681,13 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         td_scr = {**td, "logits": scrambled_class_mean_logits(td["logits"], y_all, tr_45k)}
         td_override["bt_r8x4_class_mean_scrambled"] = td_scr
         bytes_override["bt_r8x4_class_mean_scrambled"] = 2 * 100 * 100
-        from scripts.verify_label_value import residual_vq_logits
-        for cond in (False, True):
-            tag = f"bt_r8x4_rvq4_{'class' if cond else 'global'}"
-            if only is None or tag in only:
-                dec, bytes_override[tag] = residual_vq_logits(td, tr_45k, cond)
-                td_override[tag] = {**td, "logits": dec}
+        add_vector_targets("bt_r8x4", td, tr_45k)
         cands = [
             # Residual vector quantizer at 4 bytes per row, without and with the label (predictions: prereg_residual_vq.json)
             ("bt_r8x4_rvq4_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_rvq4_class", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r8x4_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
+            ("bt_r8x4_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!

@@ -1,0 +1,34 @@
+{
+  "locked_at": "2026-12-22T12:32:32-06:00",
+  "status": "Locked before any of these students was trained. Seed 42. Proposed by an external review after the label-value result.",
+  "arms": {
+    "bt_r8x4_rvq2_global": {
+      "bytes": 152424,
+      "zkl_t2": 0.05131,
+      "B": 0.9886,
+      "wc_cos": 0.5603
+    },
+    "bt_r8x4_kmeans256_r12": {
+      "bytes": 227716,
+      "zkl_t2": 0.0462,
+      "B": 0.9985,
+      "wc_cos": 0.6346
+    },
+    "bt_r20_rvq2_global": {
+      "bytes": 152424,
+      "zkl_t2": 0.11158,
+      "B": 0.9864,
+      "wc_cos": 0.6075
+    },
+    "bt_r20_kmeans256_r12": {
+      "bytes": 227716,
+      "zkl_t2": 0.08893,
+      "B": 0.9926,
+      "wc_cos": 0.6897
+    }
+  },
+  "hypotheses": {
+    "CI1": "Label-free residual VQ at 2 bytes per row, smaller in total than the Global r=16 scalar table, beats that table by at least 2.0 pp on R32x4->R8x4 and 1.0 pp on R56->R20.",
+    "CI2": "An 8-bit k-means index with 2-bit rank-12 residuals (4 bytes, no label) is within 1.1 pp of scalar Pre-PCA with the label on both pairs: a class-like index suffices, the label itself is not needed."
+  }
+}

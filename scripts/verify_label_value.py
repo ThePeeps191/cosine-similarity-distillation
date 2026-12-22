@@ -220,6 +220,25 @@ def residual_vq_logits(td: dict[str, Any], fit_idx: torch.Tensor, class_cond: bo
     return out, size
 
 
+def cluster_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, n_clusters: int = 256, r: int = 12) -> tuple[torch.Tensor, int]:
+    """Decoded logits when an unsupervised cluster index replaces the label: 8-bit index plus 2-bit rank-r residuals."""
+    from simhash_csd.core import dequantize_fingerprints, quantize_fingerprints
+
+    f, L = td["l3"].float(), td["logits"].float()
+    x, lb = f - f[fit_idx].mean(0), L[fit_idx].mean(0)
+    xf = x[fit_idx].double()
+    ridge = 1e-6 * float(xf.pow(2).sum()) / x.shape[1] * torch.eye(x.shape[1], dtype=torch.float64)
+    head = torch.linalg.solve(xf.T @ xf + ridge, xf.T @ (L[fit_idx] - lb).double()).float()
+    gen = torch.Generator().manual_seed(0)
+    c = kmeans(x[fit_idx], n_clusters, gen)
+    a = torch.cdist(x, c).argmin(1)
+    u = x - c[a]
+    rec = scalar_2bit(u[fit_idx], [u], r, gen)[0]
+    cl = dequantize_fingerprints(quantize_fingerprints(c @ head, mode="int8"))
+    size = len(x) * (1 + r // 4) + n_clusters * (K + 2) + K * (r + 2) + 2 * K + 4
+    return lb.half().float() + cl[a] + rec @ head, size
+
+
 def external(repo: str) -> None:
     from scripts.verify_external_teachers import _features, _part_path
 
