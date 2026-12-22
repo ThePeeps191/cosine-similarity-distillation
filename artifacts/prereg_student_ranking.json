@@ -1,0 +1,185 @@
+{
+  "locked_at": "2026-12-22T00:43:28-06:00",
+  "git_head_at_lock": "bac30a4904ac328878099014890439c116c6e136",
+  "calibration": {
+    "neg_zkl_t2": {
+      "slope": 1.77111,
+      "intercept": 0.93723
+    },
+    "wc_cos": {
+      "slope": 1.24384,
+      "intercept": -0.01666
+    },
+    "nt_wc_cos": {
+      "slope": 1.24329,
+      "intercept": -0.01549
+    },
+    "wc_r2": {
+      "slope": 0.75152,
+      "intercept": 0.40191
+    }
+  },
+  "pairs": {
+    "r32x4_r8x4": {
+      "reference_metrics": {
+        "neg_zkl_t2": -0.00699,
+        "wc_cos": 0.95459,
+        "nt_wc_cos": 0.95436,
+        "wc_r2": 0.90998
+      },
+      "arms": {
+        "bt_r8x4_class_mean": {
+          "neg_zkl_t2": -0.09021,
+          "wc_cos": -0.00104,
+          "nt_wc_cos": 2e-05,
+          "wc_r2": 0.0,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.7775,
+            "wc_cos": -0.018,
+            "nt_wc_cos": -0.0155,
+            "wc_r2": 0.4019
+          }
+        },
+        "bt_r8x4_glob_r16_ro": {
+          "neg_zkl_t2": -0.95041,
+          "wc_cos": 0.4707,
+          "nt_wc_cos": 0.47126,
+          "wc_r2": -0.25309,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": -0.7461,
+            "wc_cos": 0.5688,
+            "nt_wc_cos": 0.5704,
+            "wc_r2": 0.2117
+          }
+        },
+        "bt_r8x4_post_pca_r16_ro": {
+          "neg_zkl_t2": -0.85429,
+          "wc_cos": 0.646,
+          "nt_wc_cos": 0.64742,
+          "wc_r2": 0.39901,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": -0.5758,
+            "wc_cos": 0.7869,
+            "nt_wc_cos": 0.7894,
+            "wc_r2": 0.7018
+          }
+        },
+        "bt_r8x4_pre_pca_r16_ro": {
+          "neg_zkl_t2": -0.0454,
+          "wc_cos": 0.65563,
+          "nt_wc_cos": 0.65703,
+          "wc_r2": 0.45504,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.8568,
+            "wc_cos": 0.7988,
+            "nt_wc_cos": 0.8014,
+            "wc_r2": 0.7439
+          }
+        },
+        "bt_r8x4_mid_pca_r16_ro": {
+          "neg_zkl_t2": -0.04754,
+          "wc_cos": 0.64512,
+          "nt_wc_cos": 0.64718,
+          "wc_r2": 0.44069,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.853,
+            "wc_cos": 0.7858,
+            "nt_wc_cos": 0.7891,
+            "wc_r2": 0.7331
+          }
+        },
+        "bt_r8x4_pre_pca_r16_idx7": {
+          "neg_zkl_t2": -0.0454,
+          "wc_cos": 0.65547,
+          "nt_wc_cos": 0.65682,
+          "wc_r2": 0.45492,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.8568,
+            "wc_cos": 0.7986,
+            "nt_wc_cos": 0.8011,
+            "wc_r2": 0.7438
+          }
+        },
+        "bt_r8x4_mixed_r16": {
+          "neg_zkl_t2": -0.04197,
+          "wc_cos": 0.70086,
+          "nt_wc_cos": 0.70392,
+          "wc_r2": 0.49523,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.8629,
+            "wc_cos": 0.8551,
+            "nt_wc_cos": 0.8597,
+            "wc_r2": 0.7741
+          }
+        }
+      }
+    },
+    "r56_r20": {
+      "reference_metrics": {
+        "neg_zkl_t2": -0.01599,
+        "wc_cos": 0.94645,
+        "nt_wc_cos": 0.94649,
+        "wc_r2": 0.89587
+      },
+      "arms": {
+        "bt_r20_glob_r16_ro": {
+          "neg_zkl_t2": -0.25975,
+          "wc_cos": 0.63132,
+          "nt_wc_cos": 0.63155,
+          "wc_r2": 0.2888,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.4772,
+            "wc_cos": 0.7686,
+            "nt_wc_cos": 0.7697,
+            "wc_r2": 0.6189
+          }
+        },
+        "bt_r20_post_pca_r16_ro": {
+          "neg_zkl_t2": -0.21597,
+          "wc_cos": 0.72196,
+          "nt_wc_cos": 0.72255,
+          "wc_r2": 0.51342,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.5547,
+            "wc_cos": 0.8813,
+            "nt_wc_cos": 0.8828,
+            "wc_r2": 0.7878
+          }
+        },
+        "bt_r20_pre_pca_r16_ro": {
+          "neg_zkl_t2": -0.08228,
+          "wc_cos": 0.71511,
+          "nt_wc_cos": 0.71641,
+          "wc_r2": 0.52275,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.7915,
+            "wc_cos": 0.8728,
+            "nt_wc_cos": 0.8752,
+            "wc_r2": 0.7948
+          }
+        },
+        "bt_r20_resid_sparse_k6": {
+          "neg_zkl_t2": -0.1175,
+          "wc_cos": 0.55946,
+          "nt_wc_cos": 0.55781,
+          "wc_r2": 0.3074,
+          "predicted_gain_fraction": {
+            "neg_zkl_t2": 0.7291,
+            "wc_cos": 0.6792,
+            "nt_wc_cos": 0.678,
+            "wc_r2": 0.6329
+          }
+        }
+      }
+    }
+  },
+  "arms_finished_before_lock": [],
+  "hypotheses": {
+    "PR1_discordant_pair": "On R32x4->R8x4 the two metrics disagree about Global r16 vs class-mean targets (-Z-KL -0.950 vs -0.090; WC-Cos 0.471 vs -0.001). WC-Cos predicts Global r16 > class-mean in Final Top-1. Z-KL predicts the reverse.",
+    "PR2_rank": "Spearman(acc, WC-Cos) > Spearman(acc, -Z-KL) over the 7 R32x4 readout arms.",
+    "PR3_transfer": "Mean absolute error of the R56-calibrated gain fraction on R32x4 is lower for WC-Cos than for -Z-KL.",
+    "PR4_prepca": "Pre-PCA r16 exceeds Global r16 by >= 1.0 pp Final Top-1 (R32x4->R8x4).",
+    "PR5_post_pca": "Post-PCA r16 separates the metrics a second time (Z-KL near Global, WC-Cos near Pre-PCA). WC-Cos predicts |acc(Post) - acc(Pre)| < |acc(Post) - acc(Global)|. Z-KL predicts the reverse.",
+    "failure_rule": "Each hypothesis is reported as failed if its inequality does not hold; no arm is dropped."
+  }
+}

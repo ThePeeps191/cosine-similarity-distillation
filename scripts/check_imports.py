@@ -28,6 +28,7 @@ MODULES = [
     "scripts.verify_icml_cpu_mechanisms",
     "scripts.verify_icml_breakthrough_theory",
     "scripts.verify_icml_unified_metrics",
+    "scripts.predict_student_ranking",
     "scripts.run_breakthrough_probes",
     "scripts.run_icml_confirmatory",
     "scripts.eval_student_linear_probe",

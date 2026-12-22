@@ -80,7 +80,7 @@ def compute_r56_student_predictor_audit() -> dict[str, Any]:
     y = td["labels"].long()
     logits = td["logits"].float()
     K = 100
-    tr_idx, _ = stratified_split_indices(y, K, 0.1, 42)
+    tr_idx, _ = stratified_split_indices(y, K, 0.1, 0)
     art_g = build_csd_artifacts(td, r=60, num_classes=K, quant="2bit_lloyd", orthogonal=True, center=True, seed=0, use_pca_rand_orth=True, train_indices=tr_idx, feat_norm_mode="center_std", residual_mode="none", save_classifier_readout=True)
     _, lg_g = reconstruct_l3_sketches(art_g["sample_jl_artifacts"], labels=y)
     art_r = build_csd_artifacts(td, r=60, num_classes=K, quant="2bit_lloyd", orthogonal=True, center=True, seed=0, use_pca_rand_orth=True, train_indices=tr_idx, feat_norm_mode="center_std", residual_mode="class_residual", save_classifier_readout=True)
@@ -130,7 +130,7 @@ def compute_prepca_decomposition_and_two_basis() -> dict[str, Any]:
         td = torch.load(path, map_location="cpu", weights_only=False)
         f, y, W_T, lg = td["l3"].float(), td["labels"].long(), td["classifier_weight"].float(), td["logits"].float()
         K = W_T.shape[0]
-        tr, va = stratified_split_indices(y, K, 0.1, 42)
+        tr, va = stratified_split_indices(y, K, 0.1, 0)
         mu_g = f[tr].mean(0, keepdim=True)
         rms = float((f[tr] - mu_g).norm(p=2, dim=1).pow(2).mean().sqrt().item())
         x = (f - mu_g) / rms
@@ -199,7 +199,7 @@ def compute_prepca_decomposition_and_two_basis() -> dict[str, Any]:
 def compute_causal_2d_phase_diagram() -> dict[str, Any]:
     td = torch.load("results/teacher_resnet32x4_feats_n8_fp32_f21beddb75.pt", map_location="cpu", weights_only=False)
     f, y, W_T, lg = td["l3"].float(), td["labels"].long(), td["classifier_weight"].float(), td["logits"].float()
-    tr, _ = stratified_split_indices(y, 100, 0.1, 42)
+    tr, _ = stratified_split_indices(y, 100, 0.1, 0)
     mu_g = f[tr].mean(0, keepdim=True)
     rms = float((f[tr] - mu_g).norm(p=2, dim=1).pow(2).mean().sqrt().item())
     x = (f - mu_g) / rms
