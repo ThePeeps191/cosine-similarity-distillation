@@ -87,9 +87,9 @@ Compressing the table is a rate-distortion problem with an unusual feature: the 
 
 This paper works out what the label is worth and which part of the remaining signal a student uses. The codec is simple. Subtract the centroid of a conditioning state, project the residual with PCA, rotate it at random, and store two bits per coordinate. Our contributions are the laws that say when and why this works.
 \begin{enumerate}\setlength{\itemsep}{2pt}
+    \item \textbf{The value of a label.} We measure how many bits the label saves at equal distortion and bound it from both sides (Theorem~\ref{thm:value}). It is about $5$ bits for a vector codebook with more words than classes, close to the ideal, and $44$ to $149$ bits for scalar codes. The value rises sharply once a codebook has fewer words than there are classes.
     \item \textbf{A distortion law with no fitted parameters.} Conditioning gain equals an exact ratio of energies and normalized distortions (Proposition~\ref{prop:cond_dist}). We predict both distortions from feature norms alone (Proposition~\ref{prop:spherical_pred}). The prediction holds on public networks from five architecture families and through intervals of training where neural collapse deepens and the gain shrinks.
     \item \textbf{A decomposition for low rates.} Theorem~\ref{thm:prepca} separates the advantage of conditioning before PCA into centroid energy that PCA drops and a better residual basis. The first term accounts for $97\%$ or more of the advantage at ranks 8 to 32 on ResNet-32$\times$4.
-    \item \textbf{A price for the conditioning state.} Proposition~\ref{prop:state_value} compares the scalar bits a state saves with the entropy needed to send it. It covers clean labels, noisy labels and unlabeled clusters, and leads to an exception code for corrupted labels.
     \item \textbf{Consequences for students.} At rank 16, conditioning before PCA is worth $5.1$ and $2.3$ points over a class-blind code on two teacher-student pairs, and about as much over conditioning after PCA. We locked predictions before these runs. The predicted benefit of Pre-PCA held. Our proposed within-class metric failed, because it ignores damage to the class means.
 \end{enumerate}
 
@@ -101,7 +101,39 @@ This paper works out what the label is worth and which part of the remaining sig
 \end{figure}
 
 % ============================================================================
-\section{A Distortion Law for Conditioned Quantization}
+\section{What a Label Is Worth}
+\label{sec:worth}
+% ============================================================================
+
+Let $X$ be a teacher feature vector and $Y$ its class label, known to the encoder and to the student's data loader. Fix a family of codes that offers an operating point at every whole number of bits. Suppose the family reaches distortion $D$ with $b$ bits per image when it may use the label. We call the \emph{value of the label} the number of extra bits it needs to reach $D$ without the label.
+
+\begin{theorem}[Value of a Label]
+\label{thm:value}
+Let $Y$ take $K$ values and let distortion be squared error.
+\begin{enumerate}\setlength{\itemsep}{1pt}
+    \item \textbf{Ideal codes.} The rate-distortion functions satisfy $0 \le R_X(D) - R_{X\mid Y}(D) \le I(X;Y) \le \log_2 K$.
+    \item \textbf{Vector codebooks.} Let $E_s$ be the least distortion of a code that sums $s$ codewords, one from each of $s$ codebooks of $k$ words, with codebooks and assignments optimized. Let $E_s^Y$ be the same quantity for $X - \mathbb{E}[X \mid Y]$. If $k \ge K$, then $E_{s+1} \le E_s^Y$, so the label is worth at most one codeword, $\log_2 k$ bits.
+    \item \textbf{Scalar codes.} Let a code project on $q$ dimensions and spend $\beta$ bits on each. Let $\eta_q$ be the energy share of the $q$ leading principal components of $X$, and $q(D) = \min\{q : \eta_q \ge 1 - D\}$ for distortion relative to total energy. If the code reaches $D$ with the label at rank $r$, the label is worth at least $\beta\,(q(D) - r)$ bits.
+\end{enumerate}
+\end{theorem}
+
+Part (1) is a classical bound for conditional rate-distortion~\citep{gray1972conditional,gray1973new}. In part (2) the first codebook can hold the class means. In part (3) a class-blind code cannot do better than its projection, and in a collapsed teacher the class means alone occupy many dimensions. Proofs are in Appendix~\ref{app:value}. The two practical cases differ in kind. A vector codebook with enough words can name the class with one index. A scalar code has to spell the class out coordinate by coordinate.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_value.pdf}
+\caption{\textbf{Bits saved by the label.} (a)~Distortion against rate with and without the label. The arrow is the label's value to the scalar code at one distortion. (b)~The value at each rate, for a scalar code with optimized bit allocation and for residual vector quantization with 256 codewords per stage. (c)~Value of the label to residual vector quantization, on held-out rows, as the codebook size $k$ or the class count $K$ changes. Both teachers and both sweeps follow one trend, which crosses $\log_2 K$ near one codeword per class.}
+\label{fig:value}
+\end{figure}
+
+\paragraph{Measurements.}
+We trace both families on two CIFAR-100 teachers, with no interpolation between operating points (Figure~\ref{fig:value}). Residual vector quantization with 256-word codebooks gains $4$ to $7$ bits from the label at every rate, close to the $6.64$ bits that name one of $100$ classes. A scalar code on principal components, with bits allocated greedily among them, gains $44$ to $45$ bits on ResNet-56 and $146$ to $149$ on ResNet-32$\times$4. For the simpler code used below, two bits per rotated coordinate, part (3) guarantees at least $26$ and $86$ bits at every rank up to 16, and the measured values are at least $42$ and $168$.
+
+\paragraph{One codeword per class.}
+Part (2) needs $k \ge K$, and the measurements show that the condition matters. We fitted codebooks of $32$ to $1024$ words with all $100$ classes, and codebooks of $32$ words on random subsets of $10$, $25$ and $50$ classes, and measured the value on rows not used for fitting. The value is nearly constant over rates in each setting. It falls below $\log_2 K$ when there are several codewords per class and rises quickly when there are fewer than one: from $5$ bits at $25$ classes to $11$ at $50$ for $32$ words, and from $5$ or $6$ bits at $256$ words to $13$ or $14$ at $64$ and more than $20$ at $32$ for $100$ classes (Figure~\ref{fig:value}c). Standard vector quantizers use $256$ words per stage~\citep{jegou2011pq,huijben2024qinco}. On a problem with a thousand classes they are on the side where the label is valuable.
+
+% ============================================================================
+\section{A Distortion Law for Conditioned Scalar Codes}
 \label{sec:law}
 % ============================================================================
 
@@ -139,20 +171,20 @@ The predicted gain is $\hat G = \mathcal{D}_r(\{h_i\})/\mathcal{D}_r(\{h_i-\tild
 
 \begin{table}[t]
 \centering
-\caption{\textbf{Predicted and measured gain of class conditioning at 2 bits.} Training rows, errors averaged over five rotations. ``Bits'' is $\frac{r}{2}\log_2 G_{\mathrm{proj}}$, the scalar rate per image that the label replaces (Section~\ref{sec:state}). Rows marked 50k are the teachers used for final evaluation.}
+\caption{\textbf{Predicted and measured gain of class conditioning at 2 bits.} Training rows, errors averaged over five rotations. Rows marked 50k are the teachers used for final evaluation.}
 \label{tab:law_regimes}
 \footnotesize
 \setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
 \toprule
-Teacher & $d$ & $K$ & $r$ & $\eta_r$ & $\rho_r$ & $1/\rho_r$ & $\hat{G}$ & $G_{\mathrm{proj}}$ & Error & Bits \\
+Teacher & $d$ & $K$ & $r$ & $\eta_r$ & $\rho_r$ & $1/\rho_r$ & $\hat{G}$ & $G_{\mathrm{proj}}$ & Error \\
 \midrule
-STL-10 ViT-B/16 & 768 & 10 & 64 & 0.597 & 0.609 & 1.64 & 1.53 & 1.54 & 0.44\% & 19.9 \\
-CIFAR-100 R56 (45k) & 64 & 100 & 60 & 0.997 & 0.353 & 2.83 & 2.66 & 2.67 & 0.39\% & 42.4 \\
-CIFAR-100 R56 (50k) & 64 & 100 & 60 & 0.998 & 0.345 & 2.89 & 2.73 & 2.72 & 0.32\% & 43.3 \\
-STL-10 R56 & 64 & 10 & 60 & 1.000 & 0.263 & 3.80 & 3.57 & 3.57 & 0.23\% & 55.0 \\
-CIFAR-100 R32$\times$4 (45k) & 256 & 100 & 124 & 0.993 & 0.143 & 6.98 & 5.97 & 5.97 & 0.13\% & 159.9 \\
-CIFAR-100 R32$\times$4 (50k) & 256 & 100 & 124 & 0.993 & 0.139 & 7.21 & 6.02 & 6.01 & 0.25\% & 160.4 \\
+STL-10 ViT-B/16 & 768 & 10 & 64 & 0.597 & 0.609 & 1.64 & 1.53 & 1.54 & 0.44\% \\
+CIFAR-100 R56 (45k) & 64 & 100 & 60 & 0.997 & 0.353 & 2.83 & 2.66 & 2.67 & 0.39\% \\
+CIFAR-100 R56 (50k) & 64 & 100 & 60 & 0.998 & 0.345 & 2.89 & 2.73 & 2.72 & 0.32\% \\
+STL-10 R56 & 64 & 10 & 60 & 1.000 & 0.263 & 3.80 & 3.57 & 3.57 & 0.23\% \\
+CIFAR-100 R32$\times$4 (45k) & 256 & 100 & 124 & 0.993 & 0.143 & 6.98 & 5.97 & 5.97 & 0.13\% \\
+CIFAR-100 R32$\times$4 (50k) & 256 & 100 & 124 & 0.993 & 0.139 & 7.21 & 6.02 & 6.01 & 0.25\% \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -213,18 +245,12 @@ Conditioning also helps codecs that store logits directly. Subtracting class-mea
 \label{sec:state}
 % ============================================================================
 
-The label is one choice of conditioning state. When it is wrong, or missing, something else must be stored. The next result says when that pays.
-
-\begin{proposition}[Value and Price of a State]
-\label{prop:state_value}
-Let $D_b$ be the distortion of the $2^b$-level Gaussian Lloyd--Max quantizer, and suppose $4^b D_b$ is nondecreasing in $b$ over the bit widths considered. Reducing scalar distortion by a factor $G$ at rank $r$ without conditioning costs at least $\frac{r}{2}\log_2 G$ extra bits per row. A state $S$ that achieves the same factor can be sent to a decoder holding $Y$ with $H(S\mid Y)$ bits per row, up to vanishing overhead. Conditioning lowers the rate whenever
+The label is one choice of conditioning state. When it is wrong, or missing, a state $S$ has to be stored. If the decoder holds $Y$, this costs $H(S \mid Y)$ bits per row up to vanishing overhead, so storing $S$ pays whenever
 \begin{equation}
 \label{eq:state_rule}
-    \tfrac{r}{2}\log_2 G > H(S\mid Y).
+    \text{value of } S \;>\; H(S \mid Y).
 \end{equation}
-\end{proposition}
-
-The assumption holds numerically for one to six bits (Appendix~\ref{app:state_value}). The left side is large in practice: $42$ bits per image on ResNet-56 and $160$ on ResNet-32$\times$4 (Table~\ref{tab:law_regimes}), against the $\log_2 100 = 6.6$ bits that name a class. An ideal vector quantizer could find the clusters itself and would gain at most $\log_2 K$ bits from being told the label~\citep{gray1973new}. The remainder is the inefficiency of scalar quantization on clustered data, and a few bits of state recover it. Three cases follow.
+For scalar codes the left side is tens to hundreds of bits (Section~\ref{sec:worth}) and the right side is at most $\log_2 K$.
 
 \paragraph{Clean labels.} The decoder has $S = Y$, the price is zero, and only the centroid table must be stored.
 
@@ -390,10 +416,10 @@ On STL-10 with $K = 10$ (Table~\ref{tab:stl10}), all distilled arms fall between
 % ============================================================================
 
 \paragraph{Offline distillation.}
-FKD~\citep{shen2022fkd} and TinyViT~\citep{wu2022tinyvit} store top-$k$ logits per crop, and later work prunes or quantizes soft labels for condensed datasets~\citep{xiao2024lpld,xiao2026lpqld}. These methods compress the logit vector directly. We store a feature code from which logits can be decoded, and analyze what conditioning on the label does to either representation. \citet{wang2022lshkd} match features through one-bit random projections without conditioning. SimKD~\citep{chen2022simkd} reuses the teacher classifier inside the student, while we use a compressed copy only to decode training targets. Feature and relational losses~\citep{romero2015fitnets,zagoruyko2017paying,park2019relational,tung2019sp,tian2020crd} are orthogonal to storage, and our projector follows \citet{miles2024vkd}.
+FKD~\citep{shen2022fkd} and TinyViT~\citep{wu2022tinyvit} store top-$k$ logits per crop, and later work prunes, quantizes or vector-quantizes soft labels for condensed datasets~\citep{xiao2024lpld,xiao2026lpqld,abbasi2026vqsoft}. These methods compress the logit vector directly. We store a feature code from which logits can be decoded, and analyze what conditioning on the label does to either representation. \citet{wang2022lshkd} match features through one-bit random projections without conditioning. SimKD~\citep{chen2022simkd} reuses the teacher classifier inside the student, while we use a compressed copy only to decode training targets. Feature and relational losses~\citep{romero2015fitnets,zagoruyko2017paying,park2019relational,tung2019sp,tian2020crd} are orthogonal to storage, and our projector follows \citet{miles2024vkd}.
 
 \paragraph{Quantization and side information.}
-Coding with a variable known to both encoder and decoder is conditional rate-distortion~\citep{gray1972conditional,gray1973new}. Coarse-to-fine schemes in vector search do this with a stored cluster index~\citep{jegou2011pq,gao2024rabitq}, and random rotation before scalar quantization is standard~\citep{gong2011itq,vargaftik2022eden,zandieh2025turboquant}. Our setting differs in that the label provides the coarse code at no cost, its value depends on how far the teacher has collapsed~\citep{papyan2020prevalence}, and the decoder is a student whose needs are not captured by mean squared error.
+Coding with a variable known to both encoder and decoder is conditional rate-distortion~\citep{gray1972conditional,gray1973new}. Coarse-to-fine schemes in vector search do this with a stored cluster index~\citep{jegou2011pq,gao2024rabitq}, and later stages can be conditioned on earlier ones~\citep{huijben2024qinco}. Coding rates with and without class partitions also define a training objective~\citep{yu2020mcr2}. We do not know of earlier measurements of how the value of the partition depends on the code. Random rotation before scalar quantization is standard~\citep{gong2011itq,vargaftik2022eden,zandieh2025turboquant}. Our setting differs in that the label provides the coarse code at no cost, its value depends on how far the teacher has collapsed~\citep{papyan2020prevalence}, and the decoder is a student whose needs are not captured by mean squared error.
 
 % ============================================================================
 \section{Limitations and Outlook}

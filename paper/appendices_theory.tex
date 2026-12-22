@@ -53,7 +53,7 @@ with both terms nonnegative. The intermediate codec that keeps full-dimensional 
 Post-PCA reconstructs $P_T x_i$, so $E_{\mathrm{Post}} = \operatorname{tr}[(I-P_T)\Sigma_T]$. Pre-PCA reconstructs $M_{y_i} + P_W(x_i - M_{y_i})$, so $E_{\mathrm{Pre}} = \operatorname{tr}[(I-P_W)\Sigma_W]$. Substituting $\Sigma_T = \Sigma_B + \Sigma_W$ and adding and subtracting $\operatorname{tr}[P_T\Sigma_W]$ gives the identity. The first term is nonnegative because $I - P_T$ and $\Sigma_B$ are positive semidefinite. The second is nonnegative because $P_W$ maximizes $\operatorname{tr}[P\Sigma_W]$ over rank-$r$ orthogonal projectors (Ky Fan). Mid-PCA reconstructs $M_{y_i} + P_T(x_i - M_{y_i})$ with error $\operatorname{tr}[(I-P_T)\Sigma_W]$, which differs from $E_{\mathrm{Post}}$ by the first term only.
 \end{proof}
 
-The theorem replaces a dimensional rule with a spectral one. The condition $r < K-1$ permits $P_T$ to miss centroid energy but does not force it: the gain is large only when $\Sigma_B$ has energy outside the top-$r$ span of $\Sigma_T$, and it vanishes when that span already contains the centroids and the leading eigenspaces of $\Sigma_W$ and $\Sigma_T$ agree. With INT8 centroids and a 2-bit residual code, the deployed Pre-PCA error is
+The theorem replaces a dimensional rule with a spectral one. The condition $r < K-1$ permits $P_T$ to miss centroid energy but does not force it: the first term is large only when $\Sigma_B$ has energy outside the top-$r$ span of $\Sigma_T$, the second can be positive without it, and the gain vanishes when that span already contains the centroids and the leading eigenspaces of $\Sigma_W$ and $\Sigma_T$ agree. With INT8 centroids and a 2-bit residual code, the deployed Pre-PCA error is
 \begin{equation}
     \mathcal{E}_{\mathrm{Pre\text{-}PCA}}^{\mathrm{full}} = \rho_{\mathrm{full}}\!\left[(1 - \eta_r^{\mathrm{res}}) + \eta_r^{\mathrm{res}} D_R^{\mathrm{res}}\right],
 \end{equation}
@@ -62,21 +62,26 @@ where $\rho_{\mathrm{full}} = \mathbb{E}_N\|x_i - \tilde{M}_{y_i}\|_2^2$ include
 \subsection{Centroid Scaling}
 For $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} gives $\mathbb{E}_N\|h_i(\alpha)\|_2^2 = \eta_r[\rho_r + \alpha^2(1-\rho_r)]$ and $\rho_r(\alpha) = \rho_r / [\rho_r + \alpha^2(1-\rho_r)]$. With exact centroids, residual MSE does not depend on $\alpha$. Global input energy grows with $\alpha^2$, but global \emph{distortion} need not be monotone for every distribution, because it depends on where coordinates fall relative to the thresholds. The monotone growth in Figure~\ref{fig:mechanism}(b) is a measurement on these features.
 
-\subsection{Value of a Conditioning State: Proof of Proposition~\ref{prop:state_value}}
-\label{app:state_value}
+\subsection{Value of a Label: Proof of Theorem~\ref{thm:value}}
+\label{app:value}
 
-\begin{restate}[Proposition~\ref{prop:state_value}: Value and Price of a Conditioning State]
-Let $D_b$ be the distortion of the $2^b$-level Gaussian Lloyd--Max quantizer and suppose $c_b = 4^b D_b$ is nondecreasing on the bit widths considered. Lowering scalar distortion by a factor $G \ge 1$ at fixed rank $r$ without conditioning costs at least $\frac{r}{2}\log_2 G$ additional bits per row. A state $S$ that achieves the same factor by conditioning can be sent losslessly, given a side variable $Y$ already held by the decoder, with $H(S \mid Y)$ bits per row plus vanishing overhead. Conditioning therefore lowers the rate whenever
-\begin{equation}
-    \tfrac{r}{2}\log_2 G > H(S \mid Y).
-\end{equation}
-\end{restate}
 \begin{proof}
-If $b' > b$ satisfies $D_b / D_{b'} \ge G$, then $G \le (c_b/c_{b'})4^{b'-b} \le 4^{b'-b}$, so $b'-b \ge \frac{1}{2}\log_2 G$ per coordinate and $\frac{r}{2}\log_2 G$ per row. Coding $S$ losslessly with $Y$ available at both encoder and decoder costs $H(S \mid Y)$ bits per row asymptotically.
-\end{proof}
-Numerically $c_1,\dots,c_6 = 1.454, 1.880, 2.211, 2.432, 2.565, 2.639$, increasing toward the high-resolution limit $\pi\sqrt{3}/2 = 2.721$. The proposition bounds fixed-rate \emph{scalar} coding. An ideal vector coder could exploit the cluster structure of $h_i$ without being told $S$, and conditioning would then save at most $I(h_i; S) \le \log_2 K$ bits~\citep{gray1973new}. The gap between $\frac{r}{2}\log_2 G$ and $\log_2 K$ is the inefficiency of scalar quantization on clustered features.
+(1) Ignoring $Y$ is allowed, so $R_{X\mid Y}(D) \le R_X(D)$. Take any test channel feasible for the conditional problem and marginalize over $Y$ given $X$. The distortion is unchanged and
+\begin{equation}
+    I(X;\hat X) \le I(X; Y, \hat X) = I(X;Y) + I(X;\hat X \mid Y).
+\end{equation}
+Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H(Y) \le \log_2 K$.
 
-Three regimes follow. With reliable labels, $S = Y$ and $H(S\mid Y) = 0$. With labels that disagree with the teacher's cluster on a fraction $\pi$ of rows, uniformly over the other classes, $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters fitted to the teacher features.
+(2) Take optimal codebooks and assignments for $X - \mathbb{E}[X\mid Y]$ with $s$ stages. Add a codebook whose first $K \le k$ words are the class means, and let its index be $Y$. This is a feasible $(s+1)$-stage code for $X$ with distortion $E_s^Y$, so $E_{s+1} \le E_s^Y$.
+
+(3) A code that reconstructs in a $q$-dimensional subspace has distortion at least $1 - \eta_q$, by Eckart--Young, whatever its quantizer. Reaching $D$ without the label therefore needs $q \ge q(D)$ and at least $\beta\, q(D)$ bits. With the label it used $\beta r$.
+\end{proof}
+
+\paragraph{What the measurements do and do not show.}
+Parts (1) and (2) concern optimal codes. Our residual quantizer is fitted greedily by $k$-means, one stage at a time, so its measured value may exceed either bound, and a value below $\log_2 K$ does not show that the code is close to optimal. A code with $k = 256$ and a rate that is not a multiple of $8$ bits uses a smaller last codebook. Class means and shared codebooks are not counted in bits per row. For $N = 50{,}000$ and four stages, logit codebooks take about $100$\,KiB, half the size of the row codes, and Section~\ref{sec:students} compares total sizes. In Figure~\ref{fig:value}(a,b) the codebooks are fitted on the rows they encode, as they would be when the table is built. In Figure~\ref{fig:value}(c) they are fitted on $30{,}000$ rows and evaluated on the other $15{,}000$. The greedy bit allocation assigns one bit at a time, up to six per coordinate, to the coordinate with the largest predicted Gaussian gain.
+
+\paragraph{Price of a state.}
+If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, then $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters.
 
 % ============================================================================
 \section{Finite-Rank Spherical Quantization Predictor}
@@ -227,11 +232,11 @@ attained uniquely at $q_j^* = p_j$ ($j \in S$) and $q_j^* = \tau(S)/(K-k)$ ($j \
 \end{equation}
 \end{theorem}
 \begin{proof}
-For fixed $S$, let $m = K - k$, $\tau = \tau(S)$, and $\gamma = \sum_{j\notin S} q_j$. Assuming $\operatorname{supp}(p) \subseteq \operatorname{supp}(q)$ (otherwise $\operatorname{KL}=\infty$), expanding $\operatorname{KL}(p\|q)$ gives
+For fixed $S$, let $m = K - k$, $\tau = \tau(S)$, and $\gamma = \sum_{j\notin S} q_j$. Terms with $\tau(S) = 0$ are zero by continuity. Assuming $\operatorname{supp}(p) \subseteq \operatorname{supp}(q)$ (otherwise $\operatorname{KL}=\infty$), expanding $\operatorname{KL}(p\|q)$ gives
 \begin{equation}
     \operatorname{KL}(p \| q) = \underbrace{\sum_{j\in S} p_j \log\frac{p_j}{q_j} + \tau\log\frac{\tau}{\gamma}}_{\operatorname{KL}(p^\sharp \| q^\sharp) \ge 0} + \tau\sum_{j\notin S}\frac{p_j}{\tau}\log\!\left(m\frac{p_j}{\tau}\right) = \operatorname{KL}(p^\sharp \| q^\sharp) + \tau\!\left[\log m - H(p_{S^c}/\tau)\right],
 \end{equation}
-with equality iff $q_j = p_j$ ($j\in S$) and $\gamma = \tau$. For minimizing over all $|S|=k$, note that $\operatorname{KL}(p \| q^*) = \sum_{j\notin S} [p_j \log(p_j/\bar{p}_{S^c}) - (p_j - \bar{p}_{S^c})]$ is a sum of scalar Bregman divergences $d_\phi(p_j, c)$ ($\phi(u) = u\log u$) around the mean $c = \bar{p}_{S^c} = \tau(S)/m$. For any fixed $c > 0$, $u \mapsto d_\phi(u, c)$ is strictly convex on $[0,1]$, so its sublevel sets are intervals; therefore the $m$ points $p_j$ minimizing $\sum_{j\in T} d_\phi(p_j, c)$ for optimal $c = \bar{p}_T$ must form a contiguous block $T = \{s+1, \dots, s+m\}$ in sorted order. Evaluating the exact contiguous-window minimum over all $k+1$ windows on CIFAR-100 yields $k^* = 52/100$ on R56 training rows ($38/100$ val) and $k^* = 54/100$ on R32$\times$4 training rows ($6/100$ val; repaired by the fallback bit). The crossover compares mean KL over rows. The bound concerns flat omitted tails and does not cover sparse codecs with structured tail priors, and its optimizer need not be attainable after logit standardization.
+with equality iff $q_j = p_j$ ($j\in S$) and $\gamma = \tau$. For minimizing over all $|S|=k$, note that $\operatorname{KL}(p \| q^*) = \sum_{j\notin S} [p_j \log(p_j/\bar{p}_{S^c}) - (p_j - \bar{p}_{S^c})]$ is a sum of scalar Bregman divergences $d_\phi(p_j, c)$ ($\phi(u) = u\log u$) around the mean $c = \bar{p}_{S^c} = \tau(S)/m$. For any fixed $c > 0$, $u \mapsto d_\phi(u, c)$ is strictly convex on $[0,1]$, so its sublevel sets are intervals; therefore the $m$ points $p_j$ minimizing $\sum_{j\in T} d_\phi(p_j, c)$ for optimal $c = \bar{p}_T$ can be chosen as a contiguous block $T = \{s+1, \dots, s+m\}$ in sorted order (ties may give other optima with the same value). Evaluating the exact contiguous-window minimum over all $k+1$ windows on CIFAR-100 yields $k^* = 52/100$ on R56 training rows ($38/100$ val) and $k^* = 54/100$ on R32$\times$4 training rows ($6/100$ val; repaired by the fallback bit). The crossover compares mean KL over rows. The bound concerns flat omitted tails and does not cover sparse codecs with structured tail priors, and its optimizer need not be attainable after logit standardization.
 \end{proof}
 
 \subsection{Exact Tensor-Payload Byte Formulas}
@@ -257,7 +262,7 @@ They coincide for a centroid-condition (Lloyd--Max) quantizer on its design dist
 \begin{restate}[Theorem~\ref{thm:spectral_rd}: Spectral Rate-Distortion, Bit Doubling, and Collapse Floor]
 For orthonormal $R \in \mathbb{R}^{d\times r}$ ($r \le d$) with retained variance $\eta_r$ and any decoder $\hat{h}_i$:
 \begin{enumerate}\setlength{\itemsep}{2pt}
-    \item $\min_{\gamma \in \mathbb{R}} \mathbb{E}_N\|x_i - \gamma R\hat{h}_i\|_2^2 = 1 - \Gamma(b)$, and $\sqrt{\Gamma(b)}$ is the aggregate cosine between $\{x_i\}$ and $\{R\hat{h}_i\}$.
+    \item $\min_{\gamma \in \mathbb{R}} \mathbb{E}_N\|x_i - \gamma R\hat{h}_i\|_2^2 = 1 - \Gamma(b)$, and, when $\mathbb{E}_N\langle h_i, \hat h_i\rangle \ge 0$ and both energies are positive, $\sqrt{\Gamma(b)}$ is the aggregate cosine between $\{x_i\}$ and $\{R\hat{h}_i\}$.
     \item Doubling $b \to 2b$ (halving $r$) improves $\Gamma$ iff $\bar{\varepsilon}(r) = \log_2(\eta_r / \eta_{r/2}) < q_b = \log_2((1 - D_{\mathrm{gain},2b})/(1 - D_{\mathrm{gain},b}))$. If $\bar{\varepsilon}(r)$ is nondecreasing as $r$ halves and $q_b$ decreases in $b$, $\Gamma$ is unimodal in $b$.
     \item For top-$r$ PCA with $K-1 \le r \le d$, $K-1 < d$, and within-class energy fraction $\rho$ of globally centered features, $\eta_r \ge 1 - \rho\frac{d - r}{d - K + 1}$.
 \end{enumerate}
@@ -266,7 +271,7 @@ For orthonormal $R \in \mathbb{R}^{d\times r}$ ($r \le d$) with retained varianc
 (1) Because $R^\top R = I_r$, $\langle x_i, R\hat{h}_i\rangle = \langle h_i, \hat{h}_i\rangle$ and $\|R\hat{h}_i\|_2 = \|\hat{h}_i\|_2$. Minimizing $1 - 2\gamma\mathbb{E}_N\langle h_i, \hat{h}_i\rangle + \gamma^2\mathbb{E}_N\|\hat{h}_i\|_2^2$ over $\gamma$ yields $1 - \eta_r(1 - D_{\mathrm{gain},b})$. (2) Taking logarithms gives $\log_2\Gamma(2b) - \log_2\Gamma(b) = q_b - \bar{\varepsilon}(r)$, which changes sign at most once under the stated monotonicity. (3) The centroid span has dimension at most $K-1$ and contains all $(1-\rho)$ between-class energy. A rank-$r$ projector that covers this span and the best $r-K+1$ remaining directions retains at least a $\frac{r-K+1}{d-K+1}$ fraction of the residual energy outside it, and PCA retains at least as much.
 \end{proof}
 
-\paragraph{Constants.} Gaussian Lloyd--Max codebooks give $D_1, D_2, D_4 = 0.3634, 0.1175, 0.0095$, and our per-row max-abs INT8 quantizer is assigned the diagnostic value $D_8 \approx 2.5\times 10^{-4}$. The resulting doubling thresholds are $q_1 = 0.4712$, $q_2 = 0.1665$, and $q_4 = 0.0134$.
+\paragraph{Constants.} Gaussian Lloyd--Max codebooks give $D_1, D_2, D_4 = 0.3634, 0.1175, 0.0095$, and our per-row max-abs INT8 quantizer is assigned the diagnostic value $D_8 \approx 2.5\times 10^{-4}$. The resulting doubling thresholds are $q_1 = 0.4712$ and $q_2 = 0.1665$ for Lloyd--Max codebooks, and $q_4 = 0.0134$ with the INT8 value.
 
 \paragraph{Overcomplete 1-bit blocks.} When $r = md > d$, averaging $m$ independent Haar sign blocks gives, for large $d$, $\cos^2 \approx m\alpha_1^2 / (1 + (m-1)\alpha_1^2)$ with $\alpha_1^2 = 2/\pi$. This is an approximation: a single block has $\mathbb{E}[\cos^2] = \frac{1}{d} + \frac{d-1}{d}\frac{2}{\pi}$ exactly, and the multi-block expression replaces an expected ratio by a ratio of expectations. At $d=64$, $m=2$ it predicts a cosine of $0.8820$ against a measured $0.8800$.
 

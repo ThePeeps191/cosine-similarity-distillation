@@ -15,6 +15,7 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
         _sys.path.insert(0, _p)
 
 import json
+import math
 import logging
 import os
 from typing import Any
@@ -106,6 +107,61 @@ def fig1_mechanism(theory: dict[str, Any]) -> None:
     ax.set(xlabel=r"centroid scale $\alpha$ in $h_i(\alpha)=u_i+\alpha\mu_{y_i}$", ylabel="projected 2-bit MSE", ylim=(0, 0.45))
     ax.set_title(r"(b) Scaling only the centroids (R32$\times$4, $r=124$)")
     _save(fig, "fig1_mechanism")
+
+
+def fig_value(val: dict[str, Any], trans: dict[str, Any], ext: dict[str, Any] | None) -> None:
+    """What the label is worth: rate-distortion curves, bits saved, and the codebook-size transition."""
+    _style()
+    fig, axes = plt.subplots(1, 3, figsize=(W, 2.35), gridspec_kw={"wspace": 0.42})
+    ax = axes[0]
+    cv = val["r32x4_45k"]["curves"]
+    for key, col, lbl in (("alloc", C_BLUE, "scalar, best bit allocation"), ("rvq", C_GREEN, "residual VQ, 256 words")):
+        ax.plot(*zip(*cv[f"{key}_blind"]), "-", color=col, lw=1.3)
+        ax.plot(*zip(*cv[f"{key}_class"]), "--", color=col, lw=1.3)
+    ax.set(xscale="log", yscale="log", xlim=(2, 260), ylim=(0.018, 1.1), xlabel="bits per image", ylabel="distortion (NMSE)")
+    ax.set_xticks([2, 8, 32, 128], ["2", "8", "32", "128"])
+    ax.set_yticks([0.03, 0.1, 0.3, 1.0], ["0.03", "0.1", "0.3", "1"])
+    ax.minorticks_off()
+    y0 = dict(map(tuple, cv["alloc_class"]))[16]
+    x1 = next(v["blind_bits"] for v in val["r32x4_45k"]["value"]["alloc"] if v["class_bits"] == 16)
+    ax.annotate("", xy=(x1, y0), xytext=(16, y0), arrowprops=dict(arrowstyle="<->", color=C_BLACK, lw=0.8, shrinkA=0, shrinkB=0))
+    ax.text(math.sqrt(16 * x1), y0 * 1.08, f"{x1 - 16:.0f} bits", ha="center", va="bottom", fontsize=6.6)
+    ax.legend(handles=[Line2D([], [], color=C_BLUE, label="scalar, allocated bits"), Line2D([], [], color=C_GREEN, label="residual VQ, 256 words"),
+                       Line2D([], [], color=C_BLACK, label="without label"), Line2D([], [], color=C_BLACK, ls="--", label="with label")],
+              loc="lower left", fontsize=5.9, handlelength=1.6, labelspacing=0.2)
+    ax.set_title(r"(a) R32$\times$4 teacher")
+
+    ax = axes[1]
+    for name, lbl, mk in (("r32x4_45k", r"R32$\times$4", "o"), ("r56_45k", "R56", "^")):
+        for q, col in (("alloc", C_BLUE), ("rvq", C_GREEN)):
+            v = val[name]["value"][q]
+            ax.plot([p["class_bits"] for p in v], [p["value"] for p in v], "-", marker=mk, ms=3.2, color=col, lw=0.9)
+    ax.axhline(math.log2(100), color=C_BLACK, ls=":", lw=1.0)
+    ax.text(32.5, math.log2(100) * 1.09, r"$\log_2 K$", ha="right", fontsize=6.6)
+    ax.set(yscale="log", ylim=(2, 420), xlabel="bits per image with label", ylabel="bits the label saves")
+    ax.set_yticks([5, 20, 50, 150], ["5", "20", "50", "150"])
+    ax.minorticks_off()
+    ax.set_xticks([8, 16, 24, 32])
+    ax.legend(handles=[Line2D([], [], marker="o", ls="", color=C_GRAY, label=r"R32$\times$4"), Line2D([], [], marker="^", ls="", color=C_GRAY, label="R56")],
+              loc="upper left", fontsize=6.2, ncol=2, columnspacing=0.8, handletextpad=0.1)
+    ax.text(20, 82, "scalar", color=C_BLACK, ha="center", fontsize=6.6)
+    ax.text(20, 3.0, "residual VQ", color=C_BLACK, ha="center", fontsize=6.6)
+    ax.set_title("(b) Value of the label")
+
+    ax = axes[2]
+    for name, mk in (("r32x4_45k", "o"), ("r56_45k", "^")):
+        for r in trans[name]["settings"]:
+            col = C_ORANGE if r["K"] == 100 else C_PURPLE
+            ax.plot([r["k"] / r["K"]], [r["median_value"] / r["log2_K"]], mk, ms=4, color=col, alpha=0.85, mew=0)
+    ax.axhline(1, color=C_BLACK, ls=":", lw=1.0)
+    ax.axvline(1, color=C_LGRAY, ls="--", lw=0.8)
+    ax.set(xscale="log", xlabel=r"codewords per class, $k/K$", ylabel=r"value / $\log_2 K$", ylim=(0, 4.8))
+    ax.set_xticks([0.3, 1, 3, 10], ["0.3", "1", "3", "10"])
+    ax.minorticks_off()
+    ax.legend(handles=[Line2D([], [], marker="s", ls="", color=C_ORANGE, label="$K=100$, vary $k$"), Line2D([], [], marker="s", ls="", color=C_PURPLE, label="$k=32$, vary $K$")],
+              loc="upper right", fontsize=6.2, handletextpad=0.1)
+    ax.set_title("(c) Codebook against class count")
+    _save(fig, "fig_value")
 
 
 def fig2_predictor(longit: dict[str, Any], theory: dict[str, Any], ext: dict[str, Any] | None) -> None:
@@ -432,6 +488,7 @@ def main() -> None:
     spec, unified = _load("summary_icml_spectral_and_cert"), _load("summary_icml_unified_metrics")
     ext = _maybe("summary_icml_external_teachers")
     fig1_mechanism(theory)
+    fig_value(_load("summary_icml_label_value"), _load("summary_icml_label_value_transition"), _maybe("summary_icml_label_value_external"))
     fig2_predictor(longit, theory, ext)
     fig3_lowrate(spec, unified)
     fig4_state(unified)

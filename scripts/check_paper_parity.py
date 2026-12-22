@@ -139,6 +139,16 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         d = stat[f"pre_pca_r16_ro - {other}"]["per_seed"]["42"]["diff_pp"]
         check(f"{d:.2f}" in tex_main, f"Pre-PCA minus {other} = {d:.2f} in TeX")
 
+    # 2g-value. Label value
+    lv = _load_json("artifacts/summary_icml_label_value.json")
+    vq = [v["value"] for c in ("r56_45k", "r32x4_45k") for v in lv[c]["value"]["rvq"]]
+    check(f"${min(vq)}$ to ${max(vq)}$ bits" in tex_main, f"Label value for residual VQ {min(vq)} to {max(vq)} bits in TeX")
+    for c in ("r56_45k", "r32x4_45k"):
+        al = [v["value"] for v in lv[c]["value"]["alloc"]]
+        check(f"${min(al)}$ to ${max(al)}$" in tex_main, f"Label value for allocated scalar code, {c}: {min(al)} to {max(al)} bits in TeX")
+        b = min(v["spectral_bound"] for v in lv[c]["value"]["uniform"])
+        check(f"${b}$" in tex_main, f"Spectral bound {b} for {c} in TeX")
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:
