@@ -6,14 +6,30 @@ This runbook documents the exact, budget-safe execution plan for cloud NVIDIA GP
 
 Because ImageNet-1K operates in the $r < \min(d, K-1)$ regime ($r \in \{60, 124\} < 512$), the runner supports both **Post-PCA** and **Pre-PCA** residual coding (full-$d$ INT8 class centroids subtracted *before* residual-subspace PCA, plus INT8 full-$d$ class logits and `min_kl` 1-bit fallback):
 
-| Configuration | Stored Rows $M$ | Post-PCA Payload (MiB) | Pre-PCA Unified Payload (MiB) | Under 80 MiB Cap? |
+| Configuration | Stored Rows $M$ | Post-PCA Payload (MiB) | Two-Basis Pre-PCA Unified (MiB) | Under 80 MiB Cap? |
 | :--- | :---: | :---: | :---: | :---: |
-| 2-bit Residual + Readout + 1-bit `min_kl` Fallback ($r=124$) | 1 (`multiview_5avg` / `center_1view`) | **38.27 MiB** | **39.84 MiB** | Yes |
-| 2-bit Residual + Readout + 1-bit `min_kl` Fallback ($r=124$) | 2 (`fkd_kcrop`, $K_{\text{crop}}=2$) | **76.30 MiB** | **77.87 MiB** | Yes |
-| 2-bit Residual + Readout + 1-bit `min_kl` Fallback ($r=60$) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | **74.04 MiB** | **75.54 MiB** | Yes |
-| 2-bit Residual + Readout + 1-bit `min_kl` Fallback ($r=124$) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | 152.36 MiB | 153.93 MiB | No (exceeds 83.15 MB ResNet-34 weights) |
+| 2-bit Residual + Readout + Two-Basis `min_kl` ($r=124$) | 1 (`multiview_5avg` / `center_1view`) | **38.27 MiB** | **40.08 MiB** | Yes |
+| Equal-Budget Arm A: `1v_r240` ($r=240$, 1 view) | 1 (`multiview_5avg`) | **74.02 MiB** | **76.19 MiB** | Yes |
+| Equal-Budget Arm B: `2c_r120` ($r=120$, 2 crops) | 2 (`fkd_kcrop`, $K_{\text{crop}}=2$) | **73.86 MiB** | **75.66 MiB** | Yes |
+| Equal-Budget Arm C: `4c_r60` ($r=60$, 4 crops) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | **74.04 MiB** | **75.66 MiB** | Yes |
+| 2-bit Residual + Readout + `min_kl` ($r=124$, 2 crops) | 2 (`fkd_kcrop`, $K_{\text{crop}}=2$) | **76.30 MiB** | **78.10 MiB** | Yes |
+| 2-bit Residual + Readout + `min_kl` ($r=124$, 4 crops) | 4 (`fkd_kcrop`, $K_{\text{crop}}=4$) | 152.36 MiB | 154.17 MiB | No (exceeds 83.15 MB ResNet-34 weights) |
 
-Recommended primary comparison: `r=124` (1 averaged view, `39.84 MiB` Pre-PCA) vs. `r=124` (2 deterministic FKD crops, `77.87 MiB`) or `r=60` (4 crops, `75.54 MiB`), automatically matched to exact full-dataset bytes against Streaming Mixed-Bit Class-Residual Logit PCA and Streaming Sparse Top-$k$ INT8 Logits.
+Recommended primary comparison: `r=124` (1 averaged view, `40.08 MiB` Two-Basis Pre-PCA) plus the preregistered equal-budget **`~75.7 MiB` multi-crop tradeoff** (`--equal-budget-arm 1v_r240` vs. `2c_r120` vs. `4c_r60`), automatically matched to exact full-dataset bytes against Streaming Mixed-Bit Class-Residual Logit PCA and Streaming Sparse Top-$k$ INT8 Logits.
+
+## Preregistered ImageNet-1K Hypotheses (`IN1–IN9`)
+
+- **IN1–IN6 (Zero-GPU Prospective Diagnostics in `--stage diagnose`, ~2 min):**
+  - `IN1`: Zero-parameter Finite-Rank Beta predictor matches rotation-averaged ImageNet 2-bit gain within `< 1.5%` (beating naive $1/\rho_r$).
+  - `IN2`: Exact Pre-PCA Advantage Theorem (`OmitCent` vs `SubspRe`) holds to $<10^{-6}$ and Pre-PCA cuts Z-KL & boosts `WC-Cos` over Global/Post-PCA for $r < \min(d, K-1)$.
+  - `IN3`: Held-out 10k `val/` Q1–Q4 quartile stress test: Two-Basis 1-Bit `min_kl` Router (`+0.24 MiB` total for `pre_pca_global_basis` + `W_proj_global`) achieves **0 dominance violations** against BOTH Global and Pre-PCA simultaneously.
+  - `IN4`: Exact Contiguous-Window $k$-Sparse flat-tail lower bound $k^*$ far exceeds iso-byte sparse $k$.
+  - `IN5`: Spectral RD Law $\sqrt{\Gamma(b)}$ matches $b \in \{1, 2, 4, 8\}$ at equal 32 B/img within `< 0.01` cosine.
+  - `IN6`: Label-worth scalar bit amplification $\frac{r}{2}\log_2(G) \gg \log_2(1000) = 9.97$ bits.
+- **IN7–IN9 (Full 100-ep Student Training in `--stage suite`):**
+  - `IN7`: Pre-PCA Readout (`L`) beats Global Readout (`G_L`) & Flat Sparse (`P`) at equal bytes while training at plain-CE throughput (`1.5–2.0×` faster than Live Online Z-KD).
+  - `IN8`: Unified `U` (Feature + Logit from one cache) adds feature-geometry gain over pure logit readout `L`.
+  - `IN9`: Equal-budget `~75.7 MiB` comparison (`1v_r240` vs `2c_r120` vs `4c_r60`) cleanly separates per-crop diversity from per-crop fidelity at fixed total storage.
 
 ---
 
@@ -126,16 +142,23 @@ Pass `--final-val-only` so official ImageNet 50k `val/` is evaluated strictly on
 ```bash
 python scripts/run_imagenet_colab.py \
     --stage suite \
-    --suite-methods baseline dual_2bit_global residual_readout_zkd residual_unified_zkd mixed_bit_logits sparse_topk_logits kd_online \
+    --suite-methods baseline_fkd residual_readout_zkd global_readout_zkd mixed_bit_logits residual_unified_zkd sparse_topk_logits zkd_online \
     --data-dir "$IMAGENET_DIR" \
     --work-dir "$WORK_DIR/imagenet" \
     --local-ckpt-dir "$LOCAL_CKPT" \
     --drive-sync-every 5 \
     --num-workers 4 \
     --max-hours 11.0 \
-    --final-val-only \
     --tf32 \
     --seed 42
+
+# Equal-budget ~75.7 MiB multi-crop tradeoff (IN9):
+for ARM in 1v_r240 2c_r120 4c_r60; do
+  python scripts/run_imagenet_colab.py \
+      --stage both --method residual_readout_zkd --equal-budget-arm "$ARM" \
+      --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet_eq75" \
+      --local-ckpt-dir "$LOCAL_CKPT" --num-workers 4 --max-hours 11.0 --tf32 --seed 42
+done
 ```
 
 ---

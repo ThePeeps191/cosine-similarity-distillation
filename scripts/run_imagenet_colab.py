@@ -89,6 +89,13 @@ from simhash_csd.core import (
 from simhash_csd.utils import format_bytes, set_seed
 
 
+EQUAL_BUDGET_75MB_ARMS: dict[str, dict[str, Any]] = {
+    "1v_r240": {"crop_mode": "multiview_5avg", "num_crops": 1, "r": 240},
+    "2c_r120": {"crop_mode": "fkd_kcrop", "num_crops": 2, "r": 120},
+    "4c_r60":  {"crop_mode": "fkd_kcrop", "num_crops": 4, "r": 60},
+}
+
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PRIORITY_SUITE_ORDER = [
@@ -515,16 +522,22 @@ def _unpack_batch_2bit_and_readout(
 
     if is_pre_pca:
         R_u = sk_runtime["pre_pca_basis"]  # (d, r)
+        R_g = sk_runtime.get("pre_pca_global_basis")
+        if R_g is None:
+            R_g = R_u
         m_hat = sk_runtime["centroids"]    # (K, d)
         h = m_hat[y_dev] + raw @ R_u.T
         if fb_flag is not None and raw_g is not None:
-            h = torch.where(fb_flag.unsqueeze(1), raw_g @ R_u.T, h)
+            h = torch.where(fb_flag.unsqueeze(1), raw_g @ R_g.T, h)
         readout_logits: torch.Tensor | None = None
         if sk_runtime.get("W_proj") is not None:
             c_lg = sk_runtime["class_logits_res"]
             readout_logits = sk_runtime["mean_logits"] + c_lg[y_dev] + raw @ sk_runtime["W_proj"].T
             if fb_flag is not None and raw_g is not None:
-                g_lg = sk_runtime["mean_logits"] + raw_g @ sk_runtime["W_proj"].T
+                W_g = sk_runtime.get("W_proj_global")
+                if W_g is None:
+                    W_g = sk_runtime["W_proj"]
+                g_lg = sk_runtime["mean_logits"] + raw_g @ W_g.T
                 readout_logits = torch.where(fb_flag.unsqueeze(1), g_lg, readout_logits)
         return h, readout_logits
 
@@ -1123,6 +1136,339 @@ def compute_teacher_diagnostics_from_features(
     }
 
 
+def _spherical_2bit_mse_pred(norms: np.ndarray, r: int) -> float:
+    """Zero-parameter finite-rank Beta spherical 2-bit expected MSE (Proposition 2)."""
+    from scipy.special import betainc, gammaln
+
+    n = np.asarray(norms, dtype=np.float64)
+    s = max(math.sqrt(float(np.mean(n * n)) / float(r)), 1e-8)
+    t = float(LLOYD_2BIT_THRESH)
+    l1, l2 = float(LLOYD_2BIT_LEVELS[2]), float(LLOYD_2BIT_LEVELS[3])
+    nu = 0.5 * (r - 1.0)
+    m_r = math.exp(gammaln(0.5 * r) - 0.5 * math.log(math.pi) - gammaln(0.5 * (r + 1.0)))
+    out = np.empty_like(n)
+    zero = n <= 0.0
+    out[zero] = r * s * s * l1 * l1
+    nz = n[~zero]
+    z = np.minimum(1.0, (t * s) / nz)
+    z2 = z * z
+    m0 = betainc(0.5, nu, z2)
+    m1 = m_r * betainc(1.0, nu, z2)
+    out[~zero] = (
+        nz * nz
+        + r * s * s * (l1 * l1 * m0 + l2 * l2 * (1.0 - m0))
+        - 2.0 * r * nz * s * (l1 * m1 + l2 * (m_r - m1))
+    )
+    return float(np.mean(out))
+
+
+def _exact_sparse_flat_tail_kl_batch(probs: np.ndarray, k: int) -> float:
+    """Exact contiguous-window k-sparse flat-tail lower bound (Theorem 1), mean T^2*KL (T=2)."""
+    N, K = probs.shape
+    m = K - k
+    if m <= 1:
+        return 0.0
+    ps = np.sort(probs, axis=1)[:, ::-1]  # descending
+    c_p = np.concatenate([np.zeros((N, 1), dtype=np.float64), np.cumsum(ps, axis=1)], axis=1)
+    plogp = np.where(ps > 1e-15, ps * np.log(np.maximum(ps, 1e-15)), 0.0)
+    c_h = np.concatenate([np.zeros((N, 1), dtype=np.float64), np.cumsum(plogp, axis=1)], axis=1)
+    log_m = math.log(float(m))
+    best = np.full(N, np.inf, dtype=np.float64)
+    for s in range(k + 1):
+        tau = np.maximum(c_p[:, s + m] - c_p[:, s], 1e-15)
+        sum_plogp = c_h[:, s + m] - c_h[:, s]
+        # tau * (log(m) - H(p_T / tau)) = tau * log(m) + sum_{j in T} p_j log(p_j) - tau * log(tau)
+        val = np.maximum(0.0, tau * (log_m - np.log(tau)) + sum_plogp)
+        best = np.minimum(best, val)
+    return float(4.0 * np.mean(best))  # T^2 = 4 for T=2
+
+
+def _wc_cos_standardized(z_true: torch.Tensor, z_hat: torch.Tensor, labels: torch.Tensor, num_classes: int) -> float:
+    """Within-class standardized logit cosine (WC-Cos)."""
+    zt = z_true.float()
+    zh = z_hat.float()
+    y = labels.long()
+    cnt = torch.bincount(y, minlength=num_classes).clamp(min=1).float().unsqueeze(1)
+    mt = torch.zeros(num_classes, zt.shape[1], dtype=torch.float32)
+    mh = torch.zeros(num_classes, zh.shape[1], dtype=torch.float32)
+    mt.index_add_(0, y, zt)
+    mh.index_add_(0, y, zh)
+    ut = zt - (mt / cnt)[y]
+    uh = zh - (mh / cnt)[y]
+    return float(F.cosine_similarity(ut, uh, dim=1).mean().item())
+
+
+@torch.no_grad()
+def compute_ctq_imagenet_diagnostics(
+    feats_tr: torch.Tensor,
+    labels_tr: torch.Tensor,
+    W_T: torch.Tensor,
+    b_T: torch.Tensor,
+    feats_va: torch.Tensor | None = None,
+    labels_va: torch.Tensor | None = None,
+    r_values: tuple[int, ...] = (32, 60, 120, 124, 240),
+    seed: int = 42,
+    n_rotations: int = 3,
+) -> dict[str, Any]:
+    """Zero-student-training prospective evaluation of ImageNet hypotheses IN1-IN6."""
+    f_tr = feats_tr.float()
+    y_tr = labels_tr.long()
+    W = W_T.float()
+    b = b_T.float()
+    N, d = f_tr.shape
+    K = int(W.shape[0])
+    mean = f_tr.mean(dim=0, keepdim=True)
+    dc = f_tr - mean
+    rms = max(math.sqrt(float(dc.pow(2).sum().item()) / float(max(1, N))), 1e-8)
+    x_tr = dc / rms
+    lg_tr = f_tr @ W.T + b.unsqueeze(0)
+    z_tr = logit_standardize(lg_tr)
+    p_tr = F.softmax(z_tr / 2.0, dim=1)
+    ml = lg_tr.mean(dim=0, keepdim=True)
+
+    # Full-space centroids & exact covariances Sigma_T, Sigma_W, Sigma_B
+    c_sum = torch.zeros(K, d, dtype=torch.float64)
+    c_cnt = torch.zeros(K, dtype=torch.long)
+    c_sum.index_add_(0, y_tr, x_tr.double())
+    c_cnt.index_add_(0, y_tr, torch.ones_like(y_tr))
+    m_full = (c_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
+    m_hat_full = dequantize_fingerprints(quantize_fingerprints(m_full, mode="int8"))
+    u_full = x_tr - m_full[y_tr]
+    rho_full = float(u_full.pow(2).sum().item() / max(float(x_tr.pow(2).sum().item()), 1e-12))
+
+    cov_t = (x_tr.double().T @ x_tr.double()) / float(max(1, N))
+    cov_w = (u_full.double().T @ u_full.double()) / float(max(1, N))
+    cov_b = cov_t - cov_w
+    evals_t, evecs_t = torch.linalg.eigh(cov_t)
+    evals_w, evecs_w = torch.linalg.eigh(cov_w)
+    evals_t_pos = evals_t.clamp(min=0.0)
+    tr_t = float(evals_t_pos.sum().clamp(min=1e-12).item())
+
+    lut = torch.tensor(LLOYD_2BIT_LEVELS, dtype=torch.float32)
+
+    def _q2_deq(mat: torch.Tensor, sig: float) -> torch.Tensor:
+        z = mat / max(sig, 1e-8)
+        codes = torch.zeros_like(z, dtype=torch.long)
+        codes = torch.where(z >= -LLOYD_2BIT_THRESH, torch.ones_like(codes), codes)
+        codes = torch.where(z >= 0.0, torch.full_like(codes, 2), codes)
+        codes = torch.where(z >= LLOYD_2BIT_THRESH, torch.full_like(codes, 3), codes)
+        return lut[codes] * sig
+
+    def _zkl_vec(p_ref: torch.Tensor, lg_hat: torch.Tensor) -> torch.Tensor:
+        zh = logit_standardize(lg_hat)
+        return 4.0 * (p_ref * (p_ref.clamp(min=1e-12).log() - F.log_softmax(zh / 2.0, dim=1))).sum(dim=1)
+
+    valid_rs = [r for r in r_values if 2 <= r <= d]
+    in1_in2_in6: dict[str, Any] = {}
+    for r in valid_rs:
+        P_t = evecs_t[:, -r:].float()
+        P_w = evecs_w[:, -r:].float()
+        eta_r = float((evals_t_pos[-r:].sum() / tr_t).item())
+
+        # IN2: Exact Pre-PCA Advantage Theorem Decomposition
+        Pt_proj = P_t.double() @ P_t.double().T
+        Pw_proj = P_w.double() @ P_w.double().T
+        omit_cent = float(torch.trace((torch.eye(d, dtype=torch.float64) - Pt_proj) @ cov_b).item())
+        subsp_re = float(torch.trace((Pw_proj - Pt_proj) @ cov_w).item())
+        e_post_unq = float(((x_tr - (x_tr @ P_t) @ P_t.T) ** 2).sum(dim=1).mean().item())
+        e_pre_unq = float(((u_full - (u_full @ P_w) @ P_w.T) ** 2).sum(dim=1).mean().item())
+        thm_err = abs((e_post_unq - e_pre_unq) - (omit_cent + subsp_re))
+
+        # IN1: Rotation-averaged Beta predictor vs 1/rho_r
+        h_pca = x_tr @ P_t
+        m_p_sum = torch.zeros(K, r, dtype=torch.float64)
+        m_p_sum.index_add_(0, y_tr, h_pca.double())
+        m_p = (m_p_sum / c_cnt.clamp(min=1).unsqueeze(1).double()).float()
+        u_p = h_pca - m_p[y_tr]
+        rho_r = float(u_p.pow(2).sum().item() / max(float(h_pca.pow(2).sum().item()), 1e-12))
+        pred_g_mse = _spherical_2bit_mse_pred(h_pca.norm(dim=1).numpy(), r)
+        pred_r_mse = _spherical_2bit_mse_pred(u_p.norm(dim=1).numpy(), r)
+        pred_beta_gain = pred_g_mse / max(pred_r_mse, 1e-12)
+        naive_gain = 1.0 / max(rho_r, 1e-12)
+
+        obs_gains = []
+        last_metrics: dict[str, float] = {}
+        for rot_i in range(n_rotations):
+            Q_t = make_random_matrix(r, r, seed=seed + 100 * rot_i, orthogonal=True)
+            Q_w = make_random_matrix(r, r, seed=seed + 100 * rot_i + 17, orthogonal=True)
+            R_t = P_t @ Q_t
+            R_w = P_w @ Q_w
+            h_g = x_tr @ R_t
+            m_rt = dequantize_fingerprints(quantize_fingerprints(m_p @ Q_t, mode="int8"))
+            v_post = h_g - m_rt[y_tr]
+            sg = max(math.sqrt(float(h_g.pow(2).mean().item())), 1e-8)
+            sr = max(math.sqrt(float(v_post.pow(2).mean().item())), 1e-8)
+            hq_g = _q2_deq(h_g, sg)
+            hq_post = m_rt[y_tr] + _q2_deq(v_post, sr)
+            mse_g = float((hq_g - h_g).pow(2).sum(dim=1).mean().item())
+            mse_r = float((hq_post - h_g).pow(2).sum(dim=1).mean().item())
+            obs_gains.append(mse_g / max(mse_r, 1e-12))
+            if rot_i == 0:
+                W_t_hat = dequantize_fingerprints(quantize_fingerprints((rms * (W @ R_t)).float(), mode="int8"))
+                W_w_hat = dequantize_fingerprints(quantize_fingerprints((rms * (W @ R_w)).float(), mode="int8"))
+                cl_hat = dequantize_fingerprints(quantize_fingerprints((rms * (m_hat_full @ W.T)).float(), mode="int8"))
+                u_pre_in = x_tr - m_hat_full[y_tr]
+                v_mid = u_pre_in @ R_t
+                v_pre = u_pre_in @ R_w
+                s_mid = max(math.sqrt(float(v_mid.pow(2).mean().item())), 1e-8)
+                s_pre = max(math.sqrt(float(v_pre.pow(2).mean().item())), 1e-8)
+                lg_g = ml + hq_g @ W_t_hat.T
+                lg_post = ml + hq_post @ W_t_hat.T
+                lg_mid = ml + cl_hat[y_tr] + _q2_deq(v_mid, s_mid) @ W_t_hat.T
+                lg_pre = ml + cl_hat[y_tr] + _q2_deq(v_pre, s_pre) @ W_w_hat.T
+                last_metrics = {
+                    "zkl_global": round(float(_zkl_vec(p_tr, lg_g).mean().item()), 5),
+                    "zkl_post_pca": round(float(_zkl_vec(p_tr, lg_post).mean().item()), 5),
+                    "zkl_mid_pca": round(float(_zkl_vec(p_tr, lg_mid).mean().item()), 5),
+                    "zkl_pre_pca": round(float(_zkl_vec(p_tr, lg_pre).mean().item()), 5),
+                    "wc_cos_global": round(_wc_cos_standardized(z_tr, logit_standardize(lg_g), y_tr, K), 4),
+                    "wc_cos_post_pca": round(_wc_cos_standardized(z_tr, logit_standardize(lg_post), y_tr, K), 4),
+                    "wc_cos_mid_pca": round(_wc_cos_standardized(z_tr, logit_standardize(lg_mid), y_tr, K), 4),
+                    "wc_cos_pre_pca": round(_wc_cos_standardized(z_tr, logit_standardize(lg_pre), y_tr, K), 4),
+                }
+
+        obs_gain_mean = float(np.mean(obs_gains))
+        beta_rel_err = abs(pred_beta_gain - obs_gain_mean) / max(obs_gain_mean, 1e-12)
+        naive_rel_err = abs(naive_gain - obs_gain_mean) / max(obs_gain_mean, 1e-12)
+        # IN6: Label-Worth-in-Bits Amplification
+        scalar_bits = 0.5 * float(r) * math.log2(max(obs_gain_mean, 1e-12))
+        label_bits = math.log2(float(max(2, K)))
+        in1_in2_in6[f"r{r}"] = {
+            "r": r,
+            "eta_r": round(eta_r, 4),
+            "rho_r": round(rho_r, 4),
+            "obs_gain_mean": round(obs_gain_mean, 4),
+            "pred_beta_gain": round(pred_beta_gain, 4),
+            "naive_1_over_rho": round(naive_gain, 4),
+            "beta_rel_err_pct": round(100.0 * beta_rel_err, 3),
+            "naive_rel_err_pct": round(100.0 * naive_rel_err, 3),
+            "prepca_omit_cent": round(omit_cent, 5),
+            "prepca_subsp_re": round(subsp_re, 5),
+            "prepca_omit_cent_share_pct": round(100.0 * omit_cent / max(omit_cent + subsp_re, 1e-12), 2),
+            "prepca_thm_abs_err": float(f"{thm_err:.2e}"),
+            "label_worth_scalar_bits": round(scalar_bits, 2),
+            "label_entropy_log2_K": round(label_bits, 2),
+            "label_worth_amplification_x": round(scalar_bits / max(label_bits, 1e-12), 2),
+            **last_metrics,
+        }
+
+    # IN3: Held-Out Validation (or train fallback) Q1-Q4 Quartiles & Two-Basis 1-Bit min_kl Router at r_ref
+    r_ref = 124 if 124 in valid_rs else valid_rs[-1]
+    P_t_ref = evecs_t[:, -r_ref:].float()
+    P_w_ref = evecs_w[:, -r_ref:].float()
+    R_t_ref = P_t_ref @ make_random_matrix(r_ref, r_ref, seed=seed, orthogonal=True)
+    R_w_ref = P_w_ref @ make_random_matrix(r_ref, r_ref, seed=seed + 17, orthogonal=True)
+    W_t_ref = dequantize_fingerprints(quantize_fingerprints((rms * (W @ R_t_ref)).float(), mode="int8"))
+    W_w_ref = dequantize_fingerprints(quantize_fingerprints((rms * (W @ R_w_ref)).float(), mode="int8"))
+    cl_ref = dequantize_fingerprints(quantize_fingerprints((rms * (m_hat_full @ W.T)).float(), mode="int8"))
+    sg_ref = max(math.sqrt(float((x_tr @ R_t_ref).pow(2).mean().item())), 1e-8)
+    sr_ref = max(math.sqrt(float(((x_tr - m_hat_full[y_tr]) @ R_w_ref).pow(2).mean().item())), 1e-8)
+
+    eval_split = "val" if (feats_va is not None and labels_va is not None and len(labels_va) >= 16) else "train"
+    f_ev = feats_va.float() if eval_split == "val" else f_tr
+    y_ev = labels_va.long() if eval_split == "val" else y_tr
+    x_ev = (f_ev - mean) / rms
+    lg_ev = f_ev @ W.T + b.unsqueeze(0)
+    p_ev = F.softmax(logit_standardize(lg_ev) / 2.0, dim=1)
+    lg_ev_g = ml + _q2_deq(x_ev @ R_t_ref, sg_ref) @ W_t_ref.T
+    lg_ev_pre = ml + cl_ref[y_ev] + _q2_deq((x_ev - m_hat_full[y_ev]) @ R_w_ref, sr_ref) @ W_w_ref.T
+    kl_ev_g = _zkl_vec(p_ev, lg_ev_g)
+    kl_ev_pre = _zkl_vec(p_ev, lg_ev_pre)
+    kl_ev_2b = torch.minimum(kl_ev_g, kl_ev_pre)
+    fb_rate = float((kl_ev_g < kl_ev_pre).float().mean().item())
+    viol_g = int((kl_ev_2b > kl_ev_g + 1e-7).sum().item())
+    viol_pre = int((kl_ev_2b > kl_ev_pre + 1e-7).sum().item())
+    conf_ev = F.softmax(lg_ev, dim=1).max(dim=1).values
+    qs = torch.quantile(conf_ev, torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0]))
+    quartiles: dict[str, Any] = {}
+    for qi in range(4):
+        mask = (conf_ev >= qs[qi]) & (conf_ev <= qs[qi + 1] if qi == 3 else conf_ev < qs[qi + 1])
+        if mask.any():
+            quartiles[f"Q{qi + 1}"] = {
+                "n": int(mask.sum().item()),
+                "zkl_global": round(float(kl_ev_g[mask].mean().item()), 5),
+                "zkl_pre_pca": round(float(kl_ev_pre[mask].mean().item()), 5),
+                "zkl_two_basis_min_kl": round(float(kl_ev_2b[mask].mean().item()), 5),
+                "fallback_rate": round(float((kl_ev_g[mask] < kl_ev_pre[mask]).float().mean().item()), 4),
+            }
+
+    # IN4: Contiguous-Window Flat-Tail Lower Bound on a subsample of rows (fast & exact)
+    n_sp = min(2048, N)
+    p_sp = p_tr[:n_sp].numpy().astype(np.float64)
+    target_kl = in1_in2_in6[f"r{r_ref}"]["zkl_pre_pca"]
+    k_grid = sorted({k for k in (4, 8, 10, 16, 32, 64, 128, 256, 512) if 1 <= k < K})
+    sparse_curve = {f"k{k}": round(_exact_sparse_flat_tail_kl_batch(p_sp, k), 5) for k in k_grid}
+    k_star = K
+    for k in k_grid:
+        if sparse_curve[f"k{k}"] <= target_kl:
+            k_star = k
+            break
+
+    # IN5: Spectral Rate-Distortion Law sqrt(Gamma(b)) at equal 32 B/img (256 bits -> r = 256,128,64,32)
+    # Using gain-optimal normalized distortion D_gain_b for Gaussian Lloyd-Max
+    d_gain_map = {1: 1.0 - 2.0 / math.pi, 2: 0.11748185, 4: 0.009497, 8: 0.000016}
+    srd_rows: dict[str, Any] = {}
+    u_unit = F.normalize(dc, p=2, dim=1)
+    cov_u = (u_unit.double().T @ u_unit.double()) / float(max(1, N))
+    ev_u, vec_u = torch.linalg.eigh(cov_u)
+    ev_u = ev_u.clamp(min=0.0)
+    tr_u = float(ev_u.sum().clamp(min=1e-12).item())
+    for b_bits, r_b in ((1, min(256, d)), (2, min(128, d)), (4, min(64, d)), (8, min(32, d))):
+        if r_b < 2 or r_b > d:
+            continue
+        eta_b = float((ev_u[-r_b:].sum() / tr_u).item())
+        pred_cos = math.sqrt(max(0.0, eta_b * (1.0 - d_gain_map[b_bits])))
+        Rb = vec_u[:, -r_b:].float() @ make_random_matrix(r_b, r_b, seed=seed + b_bits, orthogonal=True)
+        hb = u_unit @ Rb
+        if b_bits == 1:
+            q_hb = torch.where(hb >= 0, 1.0, -1.0)
+        elif b_bits == 2:
+            sb = max(math.sqrt(float(hb.pow(2).mean().item())), 1e-8)
+            q_hb = _q2_deq(hb, sb)
+        elif b_bits == 8:
+            q_hb = dequantize_fingerprints(quantize_fingerprints(hb, mode="int8"))
+        else:
+            sb = max(math.sqrt(float(hb.pow(2).mean().item())), 1e-8)
+            lv, th, _ = _gaussian_lloyd_max_codebook(b_bits)
+            z_np = (hb / sb).numpy()
+            q_idx = np.searchsorted(th, z_np, side="right")
+            q_hb = torch.from_numpy(lv[q_idx] * sb).float()
+        x_hat = q_hb @ Rb.T
+        obs_cos = float(F.cosine_similarity(u_unit, x_hat, dim=1).mean().item())
+        srd_rows[f"{b_bits}bit_r{r_b}"] = {
+            "bits": b_bits, "r": r_b, "eta_r": round(eta_b, 4),
+            "pred_sqrt_gamma": round(pred_cos, 4), "obs_cos": round(obs_cos, 4),
+            "abs_err": round(abs(pred_cos - obs_cos), 4),
+        }
+
+    return {
+        "n_train_diag": int(N),
+        "n_val_diag": int(len(y_ev)) if eval_split == "val" else 0,
+        "d": int(d),
+        "K": int(K),
+        "rho_full": round(rho_full, 4),
+        "in1_in2_in6_per_r": in1_in2_in6,
+        "in3_two_basis_routing": {
+            "eval_split": eval_split,
+            "r_ref": r_ref,
+            "zkl_global": round(float(kl_ev_g.mean().item()), 5),
+            "zkl_pre_pca": round(float(kl_ev_pre.mean().item()), 5),
+            "zkl_two_basis_min_kl": round(float(kl_ev_2b.mean().item()), 5),
+            "fallback_rate": round(fb_rate, 4),
+            "violations_vs_global": viol_g,
+            "violations_vs_pre_pca": viol_pre,
+            "quartiles": quartiles,
+        },
+        "in4_sparse_flat_tail": {
+            "r_ref": r_ref,
+            "target_pre_pca_zkl": target_kl,
+            "lower_bound_curve": sparse_curve,
+            "k_star_grid_upper": k_star,
+        },
+        "in5_spectral_rd_32B": srd_rows,
+    }
+
+
 @torch.no_grad()
 def run_offline_diagnostics(
     data_dir: str,
@@ -1134,6 +1480,7 @@ def run_offline_diagnostics(
 ) -> dict[str, Any]:
     os.makedirs(work_dir, exist_ok=True)
     out_path = os.path.join(work_dir, "imagenet_teacher_diagnostics.json")
+    ctq_path = os.path.join(work_dir, "imagenet_ctq_diagnostics.json")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     raw_ds = torchvision.datasets.ImageFolder(root=os.path.join(data_dir, "train"))
@@ -1157,6 +1504,8 @@ def run_offline_diagnostics(
     loader = _make_loader(ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=(device.type == "cuda"))
 
     teacher = torchvision.models.resnet34(weights=torchvision.models.ResNet34_Weights.IMAGENET1K_V1).to(device).eval()
+    W_T = teacher.fc.weight.detach().cpu().float()
+    b_T = teacher.fc.bias.detach().cpu().float() if teacher.fc.bias is not None else torch.zeros(W_T.shape[0])
     feats = torch.empty((len(ds), 512), dtype=torch.float16)
     labels = torch.empty((len(ds),), dtype=torch.long)
 
@@ -1169,6 +1518,22 @@ def run_offline_diagnostics(
         if step % 100 == 0:
             print(f"[Diagnose Extract] {min((step + 1) * batch_size, len(ds)):,}/{len(ds):,} ({time.time()-t0:.1f}s)", flush=True)
 
+    # Extract up to 10,000 val features for held-out IN3 Q1-Q4 two-basis routing verification
+    feats_va, labels_va = None, None
+    val_dir = os.path.join(data_dir, "val")
+    if os.path.isdir(val_dir):
+        raw_val = torchvision.datasets.ImageFolder(root=val_dir)
+        n_va = min(10000, len(raw_val))
+        va_idx = sorted(rng.choice(len(raw_val), size=n_va, replace=False).tolist()) if n_va < len(raw_val) else list(range(len(raw_val)))
+        val_ds = IndexedImageFolder(val_dir, transform=_eval_transform(224), subset_indices=va_idx)
+        val_loader = _make_loader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=(device.type == "cuda"))
+        feats_va = torch.empty((len(val_ds), 512), dtype=torch.float16)
+        labels_va = torch.empty((len(val_ds),), dtype=torch.long)
+        for imgs, y, idx, _ in val_loader:
+            _, f = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
+            feats_va[idx] = f.half().cpu()
+            labels_va[idx] = y
+
     del teacher
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1176,23 +1541,32 @@ def run_offline_diagnostics(
     diag = compute_teacher_diagnostics_from_features(
         feats, labels, r_values=[64, 128, 256], tau_values=[0.10, 0.15, 0.20], batch_size=256, seed=seed,
     )
+    ctq_diag = compute_ctq_imagenet_diagnostics(
+        feats, labels, W_T, b_T, feats_va=feats_va, labels_va=labels_va, seed=seed,
+    )
+    diag["ctq_prospective"] = ctq_diag
     diag["extract_seconds"] = round(time.time() - t0, 1)
     with open(out_path, "w") as f:
         json.dump(diag, f, indent=2)
+    with open(ctq_path, "w") as f:
+        json.dump(ctq_diag, f, indent=2)
 
     print("\n" + "=" * 114)
-    print(f"IMAGENET RESNET-34 OFFLINE DIAGNOSTICS (N={diag['n_samples']:,}, NC_1={diag['geometry']['nc1_trw_over_trb']:.3f}, mu_intra={diag['geometry']['mu_intra_cos']:.3f})")
+    print(f"IMAGENET RESNET-34 CTQ PROSPECTIVE DIAGNOSTICS (N_tr={ctq_diag['n_train_diag']:,}, N_va={ctq_diag['n_val_diag']:,}, rho_full={ctq_diag['rho_full']:.4f})")
     print("=" * 114)
-    for k, st in diag["per_r"].items():
-        sw = st["softmax_weighted"]["tau_0.15"]
-        pq_s = f"{st['gram_mae_pq_isostorage']:.4f}" if st["gram_mae_pq_isostorage"] is not None else "n/a"
+    for rk, row in ctq_diag["in1_in2_in6_per_r"].items():
         print(
-            f"  {k:<4s} | eta={st['pca_eta_r']:.3f} | MAE 1b-PCA/Haar/INT8-R/INT8-P/PQ: "
-            f"{st['gram_mae_1bit_pca']:.4f}/{st['gram_mae_1bit_haar']:.4f}/{st['gram_mae_int8_rand']:.4f}/{st['gram_mae_int8_pca']:.4f}/{pq_s} | "
-            f"Prop2(0.15): {100*sw['softmax_weight_in_prop2_zone']:.2f}% ({sw['ratio_int8rand_over_1bit_pca']:.2f}x R / {sw['ratio_int8pca_over_1bit_pca']:.2f}x P) | "
-            f"BG={st['bussgang_subspace_recovery_cos']:.3f}"
+            f"  {rk:<5s} | rho_r={row['rho_r']:.4f} | Gain obs={row['obs_gain_mean']:.3f}x Beta={row['pred_beta_gain']:.3f}x "
+            f"(err {row['beta_rel_err_pct']:.2f}% vs naive {row['naive_rel_err_pct']:.2f}%) | "
+            f"Z-KL G/Post/Mid/Pre={row['zkl_global']:.4f}/{row['zkl_post_pca']:.4f}/{row['zkl_mid_pca']:.4f}/{row['zkl_pre_pca']:.4f} | "
+            f"WC-Cos G/Pre={row['wc_cos_global']:.3f}/{row['wc_cos_pre_pca']:.3f} | LabelBits={row['label_worth_amplification_x']:.1f}x"
         )
-    print(f"Recommended r: {diag['recommended_r']} | Saved -> {out_path}", flush=True)
+    r3 = ctq_diag["in3_two_basis_routing"]
+    print(
+        f"  IN3 ({r3['eval_split']}, r={r3['r_ref']}): Z-KL Glob={r3['zkl_global']:.4f} | Pre-PCA={r3['zkl_pre_pca']:.4f} | "
+        f"Two-Basis 1-bit={r3['zkl_two_basis_min_kl']:.4f} (fb={100*r3['fallback_rate']:.1f}%, viol={r3['violations_vs_global']}/{r3['violations_vs_pre_pca']})"
+    )
+    print(f"Saved -> {out_path} and {ctq_path}", flush=True)
     return diag
 
 
@@ -1708,6 +2082,23 @@ def extract_imagenet_sketches(
             R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
             eta_r = 1.0 if r >= C_T else min(1.0, float(r) / float(C_T))
         extra_artifacts["pre_pca_basis"] = R.half().contiguous()
+        # Two-basis 1-bit router: also fit Total-PCA basis R_global so fallback rows decode in Total-PCA!
+        if residual_fallback in ("argmax", "norm", "min_kl") and use_pca_rand_orth and r < C_T:
+            cov_g = torch.zeros(C_T, C_T, dtype=torch.float64)
+            for s0 in range(0, N, chunk_n):
+                s1 = min(N, s0 + chunk_n)
+                dc = feats[s0:s1].reshape(-1, C_T).float() - mean
+                uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
+                uc_d = uc.double()
+                cov_g += uc_d.T @ uc_d
+            cov_g /= float(max(1, total_rows))
+            _, evecs_g = torch.linalg.eigh(cov_g)
+            p_pca_g = evecs_g[:, -r:].float()
+            q_rand_g = make_random_matrix(r, r, seed=seed, orthogonal=True, device="cpu")
+            R_global = F.normalize(p_pca_g @ q_rand_g, p=2, dim=0)
+            extra_artifacts["pre_pca_global_basis"] = R_global.half().contiguous()
+        else:
+            R_global = R
     elif use_pca_rand_orth and r < C_T:
         cov = torch.zeros(C_T, C_T, dtype=torch.float64)
         for s0 in range(0, N, chunk_n):
@@ -1722,9 +2113,11 @@ def extract_imagenet_sketches(
         p_pca = evecs[:, -r:].float()
         q_rand = make_random_matrix(r, r, seed=seed, orthogonal=True, device="cpu")
         R = F.normalize(p_pca @ q_rand, p=2, dim=0)
+        R_global = R
     else:
         R = make_random_matrix(C_T, r, seed=seed, orthogonal=True)
         eta_r = 1.0 if r >= C_T else min(1.0, float(r) / float(C_T))
+        R_global = R
 
     R_pinv_T = R if r <= C_T else torch.linalg.pinv(R).T
     if quant_mode == "1bit":
@@ -1743,10 +2136,18 @@ def extract_imagenet_sketches(
         packed = torch.empty((N, M, row_b) if is_3d else (N, row_b), dtype=torch.uint8)
         mean_lg_f = (mean_logits_sum / float(max(1, mean_logits_cnt))).float().half() if need_logits else torch.zeros(K_cls, dtype=torch.float16)
         W_proj_hat: torch.Tensor | None = None
+        W_proj_global_hat: torch.Tensor | None = None
         cls_logits_hat: torch.Tensor | None = None
+        has_two_basis = is_pre_pca and ("pre_pca_global_basis" in extra_artifacts)
         if save_classifier_readout or residual_fallback == "min_kl":
             W_proj_pk = quantize_fingerprints((rms_val * (W_T @ R_pinv_T)).float(), mode="int8")
             W_proj_hat = dequantize_fingerprints(W_proj_pk)
+            if has_two_basis:
+                W_proj_g_pk = quantize_fingerprints((rms_val * (W_T @ R_global)).float(), mode="int8")
+                W_proj_global_hat = dequantize_fingerprints(W_proj_g_pk)
+            else:
+                W_proj_g_pk = None
+                W_proj_global_hat = W_proj_hat
             if save_classifier_readout:
                 ro_dict: dict[str, Any] = {"W_proj": W_proj_pk, "mean_logits": mean_lg_f}
                 if is_pre_pca:
@@ -1754,6 +2155,8 @@ def extract_imagenet_sketches(
                     cl_pk = quantize_fingerprints((rms_val * (m_hat_full @ W_T.T)).float(), mode="int8")
                     cls_logits_hat = dequantize_fingerprints(cl_pk)
                     ro_dict["class_logits_res"] = cl_pk
+                    if W_proj_g_pk is not None:
+                        ro_dict["W_proj_global"] = W_proj_g_pk
                 extra_artifacts["classifier_readout"] = ro_dict
             elif is_pre_pca:
                 assert m_hat_full is not None
@@ -1789,9 +2192,9 @@ def extract_imagenet_sketches(
                 s1 = min(N, s0 + chunk_n)
                 dc = feats[s0:s1].reshape(-1, C_T).float() - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
-                phi_c = uc @ R
+                phi_c = uc @ R_global
                 yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
-                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else (phi_c - m_hat[yc])
+                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else ((uc @ R) - m_hat[yc])
                 glob_sq_sum += float(phi_c.pow(2).sum().item())
                 if residual_fallback in ("argmax", "norm") and fb_mask_all is not None:
                     if residual_fallback == "argmax":
@@ -1828,14 +2231,14 @@ def extract_imagenet_sketches(
                 f_flat = feats[s0:s1].reshape(-1, C_T).float()
                 dc = f_flat - mean
                 uc = (dc / rms_val) if use_center_std else F.normalize(dc, p=2, dim=1)
-                phi_c = uc @ R
+                phi_c = uc @ R_global
                 yc = labels_all[s0:s1].unsqueeze(1).expand(-1, M).reshape(-1) if is_3d else labels_all[s0:s1]
-                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else (phi_c - m_hat[yc])
+                e_c = ((uc - m_hat_full[yc]) @ R) if is_pre_pca else ((uc @ R) - m_hat[yc])
                 pk_r = _pack_2bit_lloyd_nd(e_c, sigma_r)
                 if fb_mask_all is not None:
                     pk_g = _pack_2bit_lloyd_nd(phi_c, sigma_g)
                     if residual_fallback == "min_kl":
-                        assert W_proj_hat is not None
+                        assert W_proj_hat is not None and W_proj_global_hat is not None
                         # Exact fixed-scale dequantization for both candidates -> pointwise optimal min-KL bit!
                         codes_r = ((pk_r.unsqueeze(-1) >> _TWO_BIT_SHIFTS) & 3).reshape(len(e_c), -1)[:, :r].long()
                         codes_g = ((pk_g.unsqueeze(-1) >> _TWO_BIT_SHIFTS) & 3).reshape(len(e_c), -1)[:, :r].long()
@@ -1844,10 +2247,10 @@ def extract_imagenet_sketches(
                         if is_pre_pca:
                             assert cls_logits_hat is not None
                             lr_c = ml_1 + cls_logits_hat[yc] + vr @ W_proj_hat.T
-                            lg_c = ml_1 + vg @ W_proj_hat.T
+                            lg_c = ml_1 + vg @ W_proj_global_hat.T
                         else:
                             lr_c = (m_hat[yc] + vr) @ W_proj_hat.T + ml_1
-                            lg_c = vg @ W_proj_hat.T + ml_1
+                            lg_c = vg @ W_proj_global_hat.T + ml_1
                         true_lg = f_flat @ W_T.T + b_T.unsqueeze(0)
                         pt_c = F.softmax(logit_standardize(true_lg) / 2.0, dim=1)
                         kl_r_c = (pt_c * (pt_c.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(lr_c) / 2.0, dim=1))).sum(dim=1)
@@ -2263,9 +2666,11 @@ def train_imagenet_student(
                 "lloyd_lut": torch.tensor(LLOYD_2BIT_LEVELS, device=device, dtype=torch.float32),
                 "centroids": dequantize_fingerprints(sk["class_centroids"], device=device) if "class_centroids" in sk else None,
                 "pre_pca_basis": sk["pre_pca_basis"].to(device=device, dtype=torch.float32) if "pre_pca_basis" in sk else None,
+                "pre_pca_global_basis": sk["pre_pca_global_basis"].to(device=device, dtype=torch.float32) if "pre_pca_global_basis" in sk else None,
                 "fallback_bits": sk["fallback_bits"].to(device) if "fallback_bits" in sk else None,
                 "fallback_sigma_g": float(sk["fallback_sigma_g"].item()) if "fallback_sigma_g" in sk else 0.0,
                 "W_proj": dequantize_fingerprints(sk["classifier_readout"]["W_proj"], device=device) if "classifier_readout" in sk else None,
+                "W_proj_global": dequantize_fingerprints(sk["classifier_readout"]["W_proj_global"], device=device) if ("classifier_readout" in sk and "W_proj_global" in sk["classifier_readout"]) else None,
                 "class_logits_res": dequantize_fingerprints(sk["classifier_readout"]["class_logits_res"], device=device) if ("classifier_readout" in sk and "class_logits_res" in sk["classifier_readout"]) else None,
                 "mean_logits": sk["classifier_readout"]["mean_logits"].to(device=device, dtype=torch.float32).unsqueeze(0) if "classifier_readout" in sk else None,
                 "residual_mode": str(sk.get("residual_mode", "none")),
@@ -2780,6 +3185,10 @@ def _estimated_full_imagenet_sketch_mb(
                 total_b += num_classes * (num_classes + 2)
         if residual_fallback != "none":
             total_b += (n_img * m + 7) // 8 + 4
+            if residual_mode == "class_residual" and residual_pca_mode == "pre_pca" and r < feat_dim:
+                total_b += 2 * feat_dim * r
+                if save_classifier_readout:
+                    total_b += num_classes * (r + 2)
     return float(total_b) / (1024.0 * 1024.0)
 
 
@@ -3299,6 +3708,8 @@ def main() -> None:
     p.add_argument("--final-val-only", action="store_true", default=True, help="Evaluate official ImageNet val/ only on the final epoch (default True)")
     p.add_argument("--eval-val-every-epoch", action="store_true", help="Override default final-val-only hygiene and evaluate val/ every epoch")
     p.add_argument("--crop-mode", default="multiview_5avg", choices=["center_1view", "multiview_5avg", "fkd_kcrop"])
+    p.add_argument("--equal-budget-arm", default=None, choices=sorted(EQUAL_BUDGET_75MB_ARMS.keys()),
+                   help="Optional equal-budget ~75 MiB ImageNet arm preset (1v_r240, 2c_r120, 4c_r60)")
     p.add_argument("--train-aug", default="auto", choices=["auto", "standard", "fkd"])
     p.add_argument("--num-crops", type=int, default=4, help="Number of deterministic crops K for fkd_kcrop mode")
     p.add_argument("--max-sketch-mb", type=float, default=80.0, help="Hard storage cap (MB) for pilot candidates (below 83.15 MB ResNet-34 weights)")
@@ -3322,6 +3733,11 @@ def main() -> None:
     p.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 4))
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
+    if args.equal_budget_arm is not None:
+        arm = EQUAL_BUDGET_75MB_ARMS[args.equal_budget_arm]
+        args.crop_mode = arm["crop_mode"]
+        args.num_crops = arm["num_crops"]
+        args.r = arm["r"]
 
     eff_bs = args.batch_size if args.batch_size is not None else 256
     eff_epochs = args.epochs if args.epochs is not None else 100

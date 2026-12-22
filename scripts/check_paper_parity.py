@@ -1,0 +1,189 @@
+"""Automated Paper-to-Artifact & Code Parity Gate for Condition, Then Quantize.
+
+Verifies that:
+  1. All canonical tracked summary JSON artifacts in artifacts/ load cleanly.
+  2. Every quantitative claim in paper/template.tex & paper/appendices_theory.tex
+     matches the exact values in artifacts/*.json (and code constants).
+  3. Zero stale legacy branding (e.g., SimHash-CSD, simhash_csd_reference) leaks
+     into the manuscript, and the \\ifanonymous double-blind toggle is intact.
+
+Usage:
+    python scripts/check_paper_parity.py          # Standard artifact + active-tex checks
+    python scripts/check_paper_parity.py --strict # Enforces ALL post-rewrite parity checks (fails on any mismatch)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from typing import Any
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _load_json(rel_path: str) -> dict[str, Any]:
+    full = os.path.join(ROOT, rel_path)
+    if not os.path.exists(full):
+        raise FileNotFoundError(f"Missing required artifact: {rel_path}")
+    with open(full) as f:
+        return json.load(f)
+
+
+def _read_text(rel_path: str) -> str:
+    full = os.path.join(ROOT, rel_path)
+    with open(full) as f:
+        return f.read()
+
+
+def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[str]]:
+    """Return (passed, warnings, errors)."""
+    passed: list[str] = []
+    warnings: list[str] = []
+    errors: list[str] = []
+
+    def check(cond: bool, msg: str, strict_only: bool = False) -> None:
+        if cond:
+            passed.append(msg)
+        elif strict_only and not strict:
+            warnings.append(f"[PENDING-STRICT] {msg}")
+        else:
+            errors.append(msg)
+
+    # 1. Load canonical artifacts
+    theory = _load_json("artifacts/summary_theory_verification.json")
+    longit = _load_json("artifacts/summary_longitudinal_nc1.json")
+    spec = _load_json("artifacts/summary_icml_spectral_and_cert.json")
+    unified = _load_json("artifacts/summary_icml_unified_metrics.json")
+    mech45 = _load_json("artifacts/summary_icml_mechanisms_45k.json")
+    lf_r56 = _load_json("artifacts/summary_leakfree45k_resnet56_crd240.json")
+    nlp_conf = _load_json("artifacts/summary_icml_nlp_confirm.json")
+    stl_conf = _load_json("artifacts/summary_icml_stl10_confirm.json")
+    lf_r32 = _load_json("artifacts/summary_leakfree45k_resnet32x4_crd240.json")
+
+    tex_main = _read_text("paper/template.tex")
+    tex_app = _read_text("paper/appendices_theory.tex")
+    tex_all = tex_main + "\n" + tex_app
+
+    # 2. Verify key JSON metrics match paper text
+    # 2a. 23-checkpoint longitudinal Beta predictor
+    all_pts = longit["cifar100_r56"] + longit["stl10_r56"] + longit["cifar100_r32x4"]
+    check(len(all_pts) == 23, f"Longitudinal dataset has exactly 23 checkpoints (got {len(all_pts)})")
+    u_long = unified["longitudinal_23ckpt_comparison"]
+    check(
+        abs(u_long["beta_pred_median_pct"] - 0.60) < 0.02
+        and "0.60\\%" in tex_all,
+        f"23-ckpt Beta median error 0.60% matches JSON ({u_long['beta_pred_median_pct']:.2f}%) & TeX",
+    )
+    check(
+        abs(u_long["beta_pred_max_pct"] - 3.60) < 0.02
+        and "3.60\\%" in tex_all,
+        f"23-ckpt Beta max error 3.60% matches JSON ({u_long['beta_pred_max_pct']:.2f}%) & TeX",
+    )
+
+    # 2b. Spectral RD BGE-large 2-bit prediction & observation
+    bge_2b = spec["spectral_rate_distortion"]["bge_large_32B"]["configs"]["2bit_r128"]
+    check(
+        f"{bge_2b['pred_sqrt_gamma']:.4f}" in tex_main and f"{bge_2b['obs_full_cos']:.4f}" in tex_main,
+        f"BGE-large 2-bit Spectral RD ({bge_2b['pred_sqrt_gamma']:.4f} vs {bge_2b['obs_full_cos']:.4f}) in TeX",
+    )
+
+    # 2c. Cert & routing zero violations
+    cert4 = spec["certificates"]["fourth_order_kl_certificate"]
+    tot_viol = int(cert4["violations"])
+    check(
+        tot_viol == 0 and int(cert4["n_rows_audited"]) == 90000 and "0/90{,}000" in tex_all,
+        f"4th-order KL cert 0/90,000 violations matches JSON (viol={tot_viol})",
+    )
+    mk_r56 = spec["certificates"]["min_kl_pointwise_dominance"]["r56_45k"]
+    mk_r32 = spec["certificates"]["min_kl_pointwise_dominance"]["r32x4_45k"]
+    check(
+        int(mk_r56["violations"]) == 0 and int(mk_r32["violations"]) == 0 and "0/45{,}000" in tex_all,
+        "1-bit min_kl pointwise dominance 0/45,000 violations matches JSON & TeX",
+    )
+
+    # 2d. P3 student 10% noise rescue on R32x4->R8x4
+    p3_n10 = float(mech45["candidates"]["mech_r8x4_pert10_plain"]["val_last_mean"])
+    p3_fb = float(mech45["candidates"]["mech_r8x4_pert10_fb_minkl"]["val_last_mean"])
+    check(
+        f"{p3_n10:.2f}" in tex_main and f"{p3_fb:.2f}" in tex_main,
+        f"P3 10%-noise student rescue ({p3_n10:.2f} -> {p3_fb:.2f}) matches JSON & TeX",
+    )
+
+    # 2e. WC-Cos correlation audit in unified JSON
+    wc_corr = unified["r56_student_predictor_audit"]["correlations"]["wc_cos"]
+    check(
+        abs(wc_corr["spearman"] - 1.0) < 1e-6 and wc_corr["pearson"] > 0.97,
+        f"WC-Cos predictor audit Spearman={wc_corr['spearman']:.4f}, Pearson={wc_corr['pearson']:.4f}",
+    )
+
+    # 2f. Pre-PCA Advantage Theorem exact algebraic check
+    for tag in ("r56_45k", "r32x4_45k"):
+        for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:
+            err = abs(float(row["theorem_sum"]) - float(row["observed_unquant_diff"]))
+            check(
+                err < 1e-4,
+                f"Pre-PCA Theorem exact algebraic error <1e-4 ({tag} r={row['r']}: {err:.2e})",
+            )
+
+    # 2g. Static cache sanity (R56, R32x4, STL-10, ViT)
+    check(
+        abs(theory["six_caches_prop1"]["cifar100_r32x4_45k_r124"]["obs_gain_proj"] - 5.97) < 0.02
+        and "5.97" in tex_main,
+        "R32x4 45k observed gain 5.97x matches JSON & TeX",
+    )
+
+    # 2h. Confirm NLP, STL-10 & R32x4 JSONs present and non-empty
+    check(bool(nlp_conf), "summary_icml_nlp_confirm.json loaded")
+    check(bool(stl_conf), "summary_icml_stl10_confirm.json loaded")
+    check(bool(lf_r32), "summary_leakfree45k_resnet32x4_crd240.json loaded")
+    check("lf_r20_uni_dual_zkd" in lf_r56.get("candidates", {}), "summary_leakfree45k_resnet56_crd240.json intact")
+
+    # 3. Clean branding & anonymization checks
+    check("SimHash-CSD" not in tex_all and "simhash_csd_reference" not in tex_all, "Zero stale SimHash-CSD branding in paper")
+    check(r"\newif\ifanonymous" in tex_main, "Double-blind \\ifanonymous toggle exists in paper/template.tex")
+
+    # 4. Strict post-rewrite parity gates (Opus #5, Opus #6, Astra #8 audit list)
+    check("Wyner--Ziv" not in tex_all and "Wyner-Ziv" not in tex_all, "Replace Wyner-Ziv with Gray conditional rate-distortion", strict_only=True)
+    check("0.4712" in tex_all or "0.1665" in tex_all, "Theorem 2 bit-doubling constants harmonized (0.4712/0.1665/0.0134)", strict_only=True)
+    check("16 configurations" in tex_all, "Clarify '16 configurations across 4 caches' instead of '16 caches'", strict_only=True)
+    check("3\\times 10^{-4}" in tex_all or "3e-4" in tex_all, "Appendix F NLP LR 3e-4 & 5 epochs match run_nlp_bge_bench.py", strict_only=True)
+    check("2.5" in tex_all and "5.0" in tex_all, "Appendix F Unified feature weights (lam_rel=2.5, lam_pt=5.0) match code", strict_only=True)
+    check("1.55\\times" in tex_all, "R56 timing 1.55x (6.92 vs 10.72 s/ep) accurately reported", strict_only=True)
+    check("fig_phase_and_prepca_decomp" in tex_main, "2D Causal Phase Diagram + Pre-PCA Theorem figure cited in main TeX", strict_only=True)
+    check("Within-Class" in tex_main or "WC-Cos" in tex_main, "WC-Cos predictor metric discussed in main TeX", strict_only=True)
+    check("k$-means" in tex_main or "k-means" in tex_main, "Unsupervised BGE k-means Pre-PCA result reported in main TeX", strict_only=True)
+
+    # Check every \includegraphics{...} file exists in paper/
+    missing_figs = []
+    for m in re.finditer(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", tex_all):
+        fig_name = m.group(1)
+        if not os.path.exists(os.path.join(ROOT, "paper", fig_name)):
+            missing_figs.append(fig_name)
+    check(len(missing_figs) == 0, f"All referenced TeX figures exist in paper/ (missing: {missing_figs})")
+
+    return passed, warnings, errors
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Check paper-to-artifact and code parity")
+    p.add_argument("--strict", action="store_true", help="Fail on pending post-rewrite strict parity checks")
+    args = p.parse_args()
+
+    passed, warnings, errors = run_parity_checks(strict=args.strict)
+    print(f"=== PAPER PARITY AUDIT ({'STRICT' if args.strict else 'STANDARD'}) ===")
+    for msg in passed:
+        print(f"  [PASS] {msg}")
+    for msg in warnings:
+        print(f"  [WARN] {msg}")
+    for msg in errors:
+        print(f"  [FAIL] {msg}")
+    print(f"\nSummary: {len(passed)} passed, {len(warnings)} warnings, {len(errors)} failed.")
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

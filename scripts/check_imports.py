@@ -38,6 +38,7 @@ MODULES = [
     "scripts.run_cifar_cuda_port_check",
     "scripts.run_imagenet_colab",
     "scripts.storage_audit",
+    "scripts.check_paper_parity",
     "ctq_reference",
     "main",
 ]

@@ -198,7 +198,10 @@ def run_port_check(
         t_cfg.results_dir = work_dir
         _configure_precision(t_cfg, "fp32", allow_tf32=allow_tf32, use_compile=use_compile, deterministic=deterministic)
         print(f"[Teacher] Training new FP32 ResNet-56 teacher (200 ep) -> {resolved_ckpt}", flush=True)
-        train_teacher_model(t_cfg, arch="resnet56", epochs=200, seed=42, save_path=resolved_ckpt)
+        train_teacher_model(
+            t_cfg, arch="resnet56", epochs=200, seed=42, save_path=resolved_ckpt,
+            save_final_only=True, eval_test_during_train=False,
+        )
     else:
         print(f"[Teacher] Using existing ResNet-56 checkpoint: {resolved_ckpt}", flush=True)
 

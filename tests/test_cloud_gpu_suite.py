@@ -577,5 +577,61 @@ def test_reference_implementation_prepca_and_minkl_parity():
         assert ref_tbl.nbytes > 0
 
 
+def test_two_basis_router_ctq_diagnostics_and_equal_budget_arms(synthetic_imagenet_dir: Path, tmp_path: Path) -> None:
+    """Verify Two-Basis 1-Bit Router, CTQ prospective IN1-IN6 diagnostics, and equal-budget 75 MiB arms."""
+    from scripts.run_imagenet_colab import (
+        EQUAL_BUDGET_75MB_ARMS,
+        _estimated_full_imagenet_sketch_mb,
+        compute_ctq_imagenet_diagnostics,
+    )
+
+    # 1. All 3 equal-budget ~75 MiB arms must fit strictly under the 80 MiB cap (below 83.15 MB R34 weights)
+    for arm_name, arm in EQUAL_BUDGET_75MB_ARMS.items():
+        mb = _estimated_full_imagenet_sketch_mb(
+            r=arm["r"], crop_mode=arm["crop_mode"], num_crops=arm["num_crops"],
+            quant_mode="2bit_lloyd", residual_mode="class_residual",
+            residual_pca_mode="pre_pca", residual_fallback="min_kl",
+            save_classifier_readout=True,
+        )
+        assert 74.0 <= mb <= 79.0, f"Equal-budget arm {arm_name} has unexpected size {mb:.2f} MiB"
+
+    # 2. Two-Basis 1-bit router artifacts present & exact byte parity in Pre-PCA + min_kl
+    dummy_t = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    sk_path = extract_imagenet_sketches(
+        str(synthetic_imagenet_dir), str(tmp_path / "tb_work"), r=12, crop_mode="center_1view",
+        num_crops=1, batch_size=8, num_workers=0, seed=42, tag="tb", img_size=32,
+        teacher_model=dummy_t, quant_mode="2bit_lloyd", residual_mode="class_residual",
+        residual_pca_mode="pre_pca", residual_fallback="min_kl",
+        save_classifier_readout=True, num_classes=4,
+    )
+    sk = torch.load(sk_path, map_location="cpu", weights_only=False)
+    assert "pre_pca_global_basis" in sk
+    assert "W_proj_global" in sk["classifier_readout"]
+    assert sk["pre_pca_global_basis"].shape == (512, 12)
+
+    # 3. Prospective IN1-IN6 diagnostics (exact Pre-PCA theorem + 0 routing violations)
+    torch.manual_seed(11)
+    n_tr, n_va, d, k = 160, 48, 32, 8
+    y_tr = torch.arange(n_tr) % k
+    y_va = torch.arange(n_va) % k
+    centers = torch.randn(k, d) * 3.0
+    f_tr = centers[y_tr] + 0.5 * torch.randn(n_tr, d)
+    f_va = centers[y_va] + 0.8 * torch.randn(n_va, d)
+    w_t = torch.randn(k, d)
+    b_t = torch.randn(k)
+    diag = compute_ctq_imagenet_diagnostics(
+        f_tr, y_tr, w_t, b_t, feats_va=f_va, labels_va=y_va, r_values=(4, 8, 16), seed=42, n_rotations=2,
+    )
+    assert diag["in3_two_basis_routing"]["eval_split"] == "val"
+    assert diag["in3_two_basis_routing"]["violations_vs_global"] == 0
+    assert diag["in3_two_basis_routing"]["violations_vs_pre_pca"] == 0
+    for rk in ("r4", "r8", "r16"):
+        row = diag["in1_in2_in6_per_r"][rk]
+        assert row["prepca_thm_abs_err"] < 1e-6
+        assert row["zkl_pre_pca"] <= row["zkl_global"]
+    assert len(diag["in5_spectral_rd_32B"]) >= 3
+
+
+
 
 

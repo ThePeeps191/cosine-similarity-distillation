@@ -1,0 +1,86 @@
+{
+  "calibration": {
+    "shared_dim": 256,
+    "r_trunc": 80,
+    "actual_2bit_r128_cos": 0.84576,
+    "trunc_cos_match_cos": 0.8437,
+    "fixed_noise_cos_match_cos": 0.84377,
+    "kmeans_k64_r116_cos": 0.85666,
+    "kmeans_k64_total_bytes_per_sent": 31.063
+  },
+  "seeds": [
+    42,
+    123,
+    456
+  ],
+  "results": {
+    "actual_2bit_r128": {
+      "n_seeds": 3,
+      "test_spearman_mean": 69.98,
+      "test_spearman_std": 0.23,
+      "test_pearson_mean": 68.53,
+      "decontam_spearman_mean": 68.23,
+      "per_seed_test_spearman": [
+        70.25,
+        69.86,
+        69.83
+      ],
+      "per_seed_decontam_spearman": [
+        68.49,
+        68.11,
+        68.07
+      ]
+    },
+    "trunc_cos_match": {
+      "n_seeds": 3,
+      "test_spearman_mean": 68.96,
+      "test_spearman_std": 0.5,
+      "test_pearson_mean": 67.19,
+      "decontam_spearman_mean": 67.27,
+      "per_seed_test_spearman": [
+        69.53,
+        68.76,
+        68.6
+      ],
+      "per_seed_decontam_spearman": [
+        67.87,
+        67.03,
+        66.9
+      ]
+    },
+    "fixed_noise_cos_match": {
+      "n_seeds": 3,
+      "test_spearman_mean": 70.22,
+      "test_spearman_std": 0.16,
+      "test_pearson_mean": 69.24,
+      "decontam_spearman_mean": 68.42,
+      "per_seed_test_spearman": [
+        70.37,
+        70.06,
+        70.22
+      ],
+      "per_seed_decontam_spearman": [
+        68.54,
+        68.26,
+        68.45
+      ]
+    },
+    "kmeans_k64_prepca": {
+      "n_seeds": 3,
+      "test_spearman_mean": 69.94,
+      "test_spearman_std": 0.42,
+      "test_pearson_mean": 68.18,
+      "decontam_spearman_mean": 68.23,
+      "per_seed_test_spearman": [
+        70.42,
+        69.65,
+        69.75
+      ],
+      "per_seed_decontam_spearman": [
+        68.73,
+        67.94,
+        68.03
+      ]
+    }
+  }
+}
