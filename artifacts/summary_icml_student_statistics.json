@@ -258,6 +258,25 @@
           }
         }
       }
+    },
+    "r32x4_r8x4": {
+      "class_mean - ce": {
+        "n_seeds": 1,
+        "mean_diff_pp": 3.0,
+        "image_bootstrap_ci95_pp": [
+          1.9,
+          4.1
+        ],
+        "per_seed": {
+          "42": {
+            "diff_pp": 3.0,
+            "a_only": 478,
+            "b_only": 328,
+            "mcnemar_p": 1.42e-07
+          }
+        }
+      }
     }
-  }
+  },
+  "locked_hypotheses": {}
 }

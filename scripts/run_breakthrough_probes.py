@@ -519,6 +519,44 @@ def run_bge_exact_cos_and_kmeans_stage(seeds: list[int] = [42, 123, 456], epochs
     print(f"\nSaved -> {out_path}", flush=True)
 
 
+def _wait_out_denied_opens(max_wait_s: float = 3600.0) -> None:
+    """macOS can briefly revoke folder access (EPERM). Retry opens instead of losing a finished run."""
+    import builtins
+    import errno
+    import time
+
+    real_open = builtins.open
+
+    def patient_open(*args: Any, **kwargs: Any) -> Any:
+        t_end = time.time() + max_wait_s
+        while True:
+            try:
+                return real_open(*args, **kwargs)
+            except PermissionError as e:
+                if e.errno != errno.EPERM or time.time() > t_end:
+                    raise
+                print(f"[WAIT] access denied to {args[0]}; retrying", flush=True)
+                time.sleep(15)
+
+    builtins.open = patient_open
+
+
+def scrambled_class_mean_logits(logits: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor, seed: int = 0) -> torch.Tensor:
+    """Class-mean logits with the non-target entries of each class randomly permuted.
+
+    Keeps each class's target logit and the multiset of its other logits, so entropy and Z-score
+    statistics are unchanged. Removes which classes the teacher finds similar.
+    """
+    K = logits.shape[1]
+    rng = np.random.RandomState(seed)
+    m = torch.stack([logits[fit_idx[y[fit_idx] == c]].float().mean(0) for c in range(K)])
+    out = m.clone()
+    for c in range(K):
+        rest = np.array([j for j in range(K) if j != c])
+        out[c, rest] = m[c, rng.permutation(rest)]
+    return out[y]
+
+
 def _file_sha1_prefix(path: str, n: int = 10) -> str:
     h = hashlib.sha1()
     with open(path, "rb") as f:
@@ -559,6 +597,8 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
     is_r56 = (stage == "r56_breakthroughs")
     extra_bytes: dict[str, int] = {}
+    td_override: dict[str, dict[str, Any]] = {}
+    bytes_override: dict[str, int] = {}
     override_ids = {"bt_r8x4_pre_pca_r16_idx7": "idx7_tr45k"}
     teacher_arch = "resnet56" if is_r56 else "resnet32x4"
     student_arch = "resnet20" if is_r56 else "resnet8x4"
@@ -577,7 +617,10 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
     if is_r56:
         res_base = {**base, **orth, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "student_bg_norm": "center_raw", "residual_mode": "class_residual", "residual_boost": 1.0, "bussgang_mode": "orth_cos"}
+        zkd_ro_w3 = {**zkd_ro, "lam_sem_nckd": 3.0}
         cands: list[tuple[str, dict[str, Any]]] = [
+            # Post hoc (added after the R8x4 class-mean result): is the null R20 class-mean result specific to w=9?
+            ("bt_r20_class_mean_w3", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro_w3}),
             # 1. "One Message, Decoded Twice" (U_from_M) + non-contradictory centroid_feat_only + Resid-Sparse
             ("bt_r20_u_from_m", dict(
                 method="offline_mixed_logit", r=60, quant="2bit_lloyd", residual_mode="class_residual",
@@ -612,7 +655,12 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         idx7_extra_bytes = (len(y_all) * 7 + 7) // 8
         y_n20, state_n20, exc_bytes = noisy_and_exception_states(f_l3, y_all, tr_45k)
 
+        td_scr = {**td, "logits": scrambled_class_mean_logits(td["logits"], y_all, tr_45k)}
+        td_override["bt_r8x4_class_mean_scrambled"] = td_scr
+        bytes_override["bt_r8x4_class_mean_scrambled"] = 2 * 100 * 100
         cands = [
+            # Post hoc control for the class-mean gain: same targets with class similarity destroyed
+            ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
             ("bt_r8x4_ce", dict(method="baseline")),
             ("bt_r8x4_class_mean", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro}),
@@ -668,12 +716,12 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
                     print(f"[SKIP] {tag} s{s} | Val Last={h['last_val_acc']:.2f}%", flush=True)
                     seed_map[str(s)] = float(h["last_val_acc"])
                     sec_map[str(s)] = float(h["sec_per_epoch"])
-                    sbytes = int(h["storage_bytes"]) + extra_bytes.get(tag, 0)
+                    sbytes = bytes_override.get(tag, int(h["storage_bytes"]) + extra_bytes.get(tag, 0))
                     sstr = format_bytes(sbytes)
                     continue
             h = train_student(
                 config=cfg, student_arch=student_arch, teacher_arch=teacher_arch, teacher_ckpt=t_ckpt,
-                teacher_data=td, seed=s, sketch_seed=0, val_fraction=0.1, val_split_seed=0,
+                teacher_data=td_override.get(tag, td), seed=s, sketch_seed=0, val_fraction=0.1, val_split_seed=0,
                 tag=tag, save_ckpt=False, save_eval_preds=True, **sched_kw, **kw,
             )
             h["bt_cfg_hash"] = chash
@@ -681,7 +729,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
                 json.dump(h, f, indent=2)
             seed_map[str(s)] = float(h["last_val_acc"])
             sec_map[str(s)] = float(h["sec_per_epoch"])
-            sbytes = int(h["storage_bytes"]) + extra_bytes.get(tag, 0)
+            sbytes = bytes_override.get(tag, int(h["storage_bytes"]) + extra_bytes.get(tag, 0))
             sstr = format_bytes(sbytes)
 
         ordered_keys = sorted(seed_map.keys(), key=lambda x: int(x))
@@ -704,6 +752,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
 
 def main() -> None:
+    _wait_out_denied_opens()
     p = argparse.ArgumentParser()
     p.add_argument(
         "--stage", required=True,
