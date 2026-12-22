@@ -112,24 +112,28 @@
     },
     "bt_r8x4_pre_pca_r16_ro": {
       "cfg_hash": "ee55999fa832",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        42
+        42,
+        123
       ],
       "seed_map": {
-        "42": 75.82
+        "42": 75.82,
+        "123": 74.22
       },
       "sec_map": {
-        "42": 19.19
+        "42": 19.19,
+        "123": 20.36
       },
-      "val_last_mean": 75.82,
-      "val_last_std": 0.0,
+      "val_last_mean": 75.02,
+      "val_last_std": 1.13,
       "per_seed_val_last": [
-        75.82
+        75.82,
+        74.22
       ],
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
-      "sec_per_epoch": 19.19
+      "sec_per_epoch": 19.78
     }
   }
 }
