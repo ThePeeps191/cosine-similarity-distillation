@@ -540,6 +540,21 @@ def _wait_out_denied_opens(max_wait_s: float = 3600.0) -> None:
 
     builtins.open = patient_open
 
+    real_save = torch.save
+
+    def patient_save(obj: Any, f: Any, *args: Any, **kwargs: Any) -> None:
+        t_end = time.time() + max_wait_s
+        while True:
+            try:
+                return real_save(obj, f, *args, **kwargs)
+            except (RuntimeError, OSError) as e:  # the zip writer reports a denied open as RuntimeError
+                if not isinstance(f, str) or time.time() > t_end or not any(t in str(e) for t in ("cannot be opened", "not permitted", "does not exist", "open file")):
+                    raise
+                print(f"[WAIT] cannot write {f}; retrying", flush=True)
+                time.sleep(15)
+
+    torch.save = patient_save
+
 
 def scrambled_class_mean_logits(logits: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor, seed: int = 0) -> torch.Tensor:
     """Class-mean logits with the non-target entries of each class randomly permuted.
