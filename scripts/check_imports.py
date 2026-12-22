@@ -29,6 +29,7 @@ MODULES = [
     "scripts.verify_icml_breakthrough_theory",
     "scripts.verify_icml_unified_metrics",
     "scripts.predict_student_ranking",
+    "scripts.build_anonymous_release",
     "scripts.verify_external_teachers",
     "scripts.run_breakthrough_probes",
     "scripts.run_icml_confirmatory",
