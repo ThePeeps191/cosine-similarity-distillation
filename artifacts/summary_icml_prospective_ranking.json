@@ -1,4 +1,37 @@
 {
   "lock": "artifacts/prereg_student_ranking.json",
-  "pairs": {}
+  "pairs": {
+    "r32x4_r8x4": {
+      "seed": 42,
+      "acc": {
+        "bt_r8x4_class_mean": 74.48,
+        "bt_r8x4_glob_r16_ro": 70.7,
+        "bt_r8x4_post_pca_r16_ro": 71.44
+      },
+      "class_mean_acc": 74.48,
+      "reference_acc": 75.3,
+      "metrics": {
+        "neg_zkl_t2": {
+          "spearman": 1.0,
+          "pearson": 0.9965,
+          "transfer_mae_pp": 2.125
+        },
+        "wc_cos": {
+          "spearman": -0.5,
+          "pearson": -0.9001,
+          "transfer_mae_pp": 2.649
+        },
+        "nt_wc_cos": {
+          "spearman": -0.5,
+          "pearson": -0.8996,
+          "transfer_mae_pp": 2.649
+        },
+        "wc_r2": {
+          "spearman": 0.5,
+          "pearson": 0.0573,
+          "transfer_mae_pp": 2.633
+        }
+      }
+    }
+  }
 }

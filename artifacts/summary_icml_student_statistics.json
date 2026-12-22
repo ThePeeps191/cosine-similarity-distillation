@@ -291,6 +291,22 @@
             "mcnemar_p": 4.17e-11
           }
         }
+      },
+      "post_pca_r16_ro - glob_r16_ro": {
+        "n_seeds": 1,
+        "mean_diff_pp": 0.74,
+        "image_bootstrap_ci95_pp": [
+          -0.34,
+          1.8
+        ],
+        "per_seed": {
+          "42": {
+            "diff_pp": 0.74,
+            "a_only": 380,
+            "b_only": 343,
+            "mcnemar_p": 0.181
+          }
+        }
       }
     }
   },
@@ -311,6 +327,18 @@
           "glob_r16_ro": 70.7,
           "class_mean": 74.48
         }
+      }
+    },
+    "PR2": {
+      "seed42": {
+        "holds": false,
+        "n_arms": 3
+      }
+    },
+    "PR3": {
+      "seed42": {
+        "holds": false,
+        "n_arms": 3
       }
     }
   }
