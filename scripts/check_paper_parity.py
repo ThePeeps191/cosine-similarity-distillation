@@ -158,6 +158,14 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     m32 = [tr["r32x4_45k"][k]["median_value"] for k in (128, 64, 32, 16)]
     check(m32[3] is None and "${}$, ${}$ and ${}$".format(*map(int, m32[:3])) in tex_main, f"R32x4 median label values {m32} in TeX")
 
+    # 2g-external. Label value on public networks
+    lx = _load_json("artifacts/summary_icml_label_value_external.json")
+    amax = max(v["value"] for n in lx["networks"].values() for v in n["value"]["alloc"])
+    check(lx["W1"] and lx["W2"] and lx["W3"] and lx["n_networks"] == 15, "Label-value criteria W1-W3 hold on 15 networks")
+    check(f"${lx['rvq']['min']}$ to ${lx['rvq']['max']}$ bits" in tex_main and f"${lx['alloc']['min']}$ to ${amax}$ bits" in tex_main
+          and f"median of ${lx['alloc']['median']:.0f}$" in tex_main and f"median of ${lx['rvq']['median']:.0f}$" in tex_main,
+          "Label-value ranges and medians on public networks in TeX")
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:

@@ -80,6 +80,37 @@ Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H
 \paragraph{What the measurements do and do not show.}
 Parts (1) and (2) concern optimal codes. Our residual quantizer is fitted greedily by $k$-means, one stage at a time, so its measured value may exceed either bound, and a value below $\log_2 K$ does not show that the code is close to optimal. A code with $k = 256$ and a rate that is not a multiple of $8$ bits uses a smaller last codebook. Class means and shared codebooks are not counted in bits per row. For $N = 50{,}000$ and four stages, logit codebooks take about $100$\,KiB, half the size of the row codes, and Section~\ref{sec:students} compares total sizes. In Figure~\ref{fig:value}(a,b) the codebooks are fitted on the rows they encode, as they would be when the table is built. In Figure~\ref{fig:value}(c) they are fitted on $30{,}000$ rows and evaluated on the other $15{,}000$. The greedy bit allocation assigns one bit at a time, up to six per coordinate, to the coordinate with the largest predicted Gaussian gain.
 
+\paragraph{Public networks.}
+Table~\ref{tab:value_external} lists the networks behind Section~\ref{sec:worth}. Features with more than $256$ dimensions are first projected on their $256$ leading principal components, which drops at most $4.5\%$ of the energy, and distortion is measured within that subspace. Before measuring at one-bit resolution we required that (W1) the value for the residual quantizer be at most $\log_2 256 = 8$ bits everywhere with a median below $\log_2 100$, (W2) the value for the bit-allocated scalar code exceed $8$ bits everywhere, and (W3) the bound of part (3) never exceed the measured value of the 2-bit code. All three hold. They replace an earlier version that interpolated between 8-bit stages, under which we had seen two of the networks.
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Bits saved by the label on 15 public CIFAR-100 networks}, ordered by within-class energy share. Ranges are over rates of $8$ to $32$ bits with the label. The last column is the guaranteed minimum of Theorem~\ref{thm:value}(3) for two bits per coordinate at ranks 2 to 16.}
+\label{tab:value_external}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Network & Within-class energy & Residual VQ & Scalar, allocated & Bound, 2-bit scalar \\
+\midrule
+ShuffleNetV2 $0.5\times$ & 0.575 & 4 to 6 & 31 to 33 & 18 to 28 \\
+ResNet-20 & 0.460 & 4 to 6 & 28 to 29 & 14 to 24 \\
+MobileNetV2 $0.5\times$ & 0.456 & 4 to 7 & 41 to 42 & 26 to 36 \\
+ResNet-32 & 0.420 & 4 to 6 & 35 to 35 & 18 to 30 \\
+ShuffleNetV2 $1.0\times$ & 0.388 & 4 to 7 & 68 to 71 & 48 to 58 \\
+ResNet-44 & 0.385 & 4 to 7 & 40 to 41 & 22 to 36 \\
+MobileNetV2 $1.0\times$ & 0.357 & 4 to 7 & 59 to 62 & 38 to 52 \\
+ResNet-56 & 0.356 & 4 to 6 & 44 to 45 & 26 to 38 \\
+ShuffleNetV2 $2.0\times$ & 0.220 & 4 to 7 & 126 to 129 & 84 to 98 \\
+RepVGG-A0 & 0.193 & 4 to 7 & 122 to 128 & 74 to 88 \\
+VGG-11 & 0.116 & 3 to 6 & 65 to 85 & 16 to 38 \\
+VGG-13 & 0.101 & 3 to 6 & 70 to 90 & 16 to 40 \\
+RepVGG-A2 & 0.086 & 4 to 7 & 214 to 215 & 122 to 140 \\
+VGG-16 & 0.031 & 3 to 6 & 153 to 207 & 72 to 92 \\
+VGG-19 & 0.023 & 3 to 7 & 192 to 246 & 104 to 110 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \paragraph{Price of a state.}
 If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, then $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters.
 
