@@ -166,6 +166,16 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
           and f"median of ${lx['alloc']['median']:.0f}$" in tex_main and f"median of ${lx['rvq']['median']:.0f}$" in tex_main,
           "Label-value ranges and medians on public networks in TeX")
 
+    # 2g-students. Label-free arms in the student table
+    r20 = _load_json("artifacts/summary_icml_r56_breakthroughs_45k.json")["candidates"]
+    for tag, cands in (("bt_r8x4_rvq4_global", low), ("bt_r20_rvq4_global", r20), ("bt_r20_rvq2_global", r20), ("bt_r20_kmeans256_r12", r20),
+                       ("bt_r20_glob_r16_ro", r20), ("bt_r20_post_pca_r16_ro", r20), ("bt_r20_pre_pca_r16_ro", r20)):
+        v = f"{cands[tag]['seed_map']['42']:.2f}"
+        check(v in tex_main, f"{tag} seed 42 = {v} in TeX")
+    tb = _load_json("artifacts/summary_icml_total_bytes.json")
+    check(f"${tb['r32x4_45k']['scalar16_global']['zkl_t2'] / tb['r32x4_45k']['rvq2_global']['zkl_t2']:.0f}\\\\times$ lower Z-KL".replace("\\\\", "\\") in tex_main,
+          "2-byte VQ against class-blind scalar Z-KL ratio in TeX")
+
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
     for tag in ("r56_45k", "r32x4_45k"):
         for row in unified["prepca_decomposition_and_two_basis"][tag]["ranks"]:

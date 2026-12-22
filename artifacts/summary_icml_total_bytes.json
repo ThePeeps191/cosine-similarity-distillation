@@ -1,0 +1,246 @@
+{
+ "r32x4_45k": {
+  "rvq1_global": {
+   "bytes": 76312,
+   "zkl_t2": 0.06973,
+   "B": 0.987,
+   "wc_cos": 0.225
+  },
+  "rvq1_class": {
+   "bytes": 86512,
+   "zkl_t2": 0.05706,
+   "B": 0.9971,
+   "wc_cos": 0.5075
+  },
+  "rvq2_global": {
+   "bytes": 152424,
+   "zkl_t2": 0.05131,
+   "B": 0.9886,
+   "wc_cos": 0.5603
+  },
+  "rvq2_class": {
+   "bytes": 162624,
+   "zkl_t2": 0.04323,
+   "B": 0.998,
+   "wc_cos": 0.637
+  },
+  "rvq3_global": {
+   "bytes": 228536,
+   "zkl_t2": 0.04281,
+   "B": 0.9895,
+   "wc_cos": 0.6683
+  },
+  "rvq3_class": {
+   "bytes": 238736,
+   "zkl_t2": 0.03427,
+   "B": 0.9986,
+   "wc_cos": 0.7118
+  },
+  "rvq4_global": {
+   "bytes": 304648,
+   "zkl_t2": 0.0374,
+   "B": 0.99,
+   "wc_cos": 0.7333
+  },
+  "rvq4_class": {
+   "bytes": 314848,
+   "zkl_t2": 0.02802,
+   "B": 0.9989,
+   "wc_cos": 0.7626
+  },
+  "rvq6_global": {
+   "bytes": 456872,
+   "zkl_t2": 0.03064,
+   "B": 0.9905,
+   "wc_cos": 0.8129
+  },
+  "rvq6_class": {
+   "bytes": 467072,
+   "zkl_t2": 0.01976,
+   "B": 0.9993,
+   "wc_cos": 0.8289
+  },
+  "scalar8_global": {
+   "bytes": 101208,
+   "zkl_t2": 1.36884,
+   "B": 0.3464,
+   "wc_cos": 0.3584
+  },
+  "scalar8_prepca": {
+   "bytes": 111408,
+   "zkl_t2": 0.06113,
+   "B": 0.9975,
+   "wc_cos": 0.507
+  },
+  "scalar16_global": {
+   "bytes": 202008,
+   "zkl_t2": 0.95041,
+   "B": 0.5859,
+   "wc_cos": 0.4707
+  },
+  "scalar16_prepca": {
+   "bytes": 212208,
+   "zkl_t2": 0.0454,
+   "B": 0.9984,
+   "wc_cos": 0.6556
+  },
+  "scalar24_global": {
+   "bytes": 302808,
+   "zkl_t2": 0.65032,
+   "B": 0.7355,
+   "wc_cos": 0.5472
+  },
+  "scalar24_prepca": {
+   "bytes": 313008,
+   "zkl_t2": 0.03436,
+   "B": 0.9989,
+   "wc_cos": 0.748
+  },
+  "scalar32_global": {
+   "bytes": 403608,
+   "zkl_t2": 0.44151,
+   "B": 0.8281,
+   "wc_cos": 0.6051
+  },
+  "scalar32_prepca": {
+   "bytes": 413808,
+   "zkl_t2": 0.02603,
+   "B": 0.9991,
+   "wc_cos": 0.8115
+  },
+  "kmeans256_r12": {
+   "bytes": 227716,
+   "zkl_t2": 0.0462,
+   "B": 0.9985,
+   "wc_cos": 0.6346
+  },
+  "class_mean": {
+   "bytes": 38000,
+   "zkl_t2": 0.09021,
+   "B": 0.9952,
+   "wc_cos": -0.001
+  }
+ },
+ "r56_45k": {
+  "rvq1_global": {
+   "bytes": 76312,
+   "zkl_t2": 0.17333,
+   "B": 0.9731,
+   "wc_cos": 0.2758
+  },
+  "rvq1_class": {
+   "bytes": 86512,
+   "zkl_t2": 0.12584,
+   "B": 0.9817,
+   "wc_cos": 0.5587
+  },
+  "rvq2_global": {
+   "bytes": 152424,
+   "zkl_t2": 0.11158,
+   "B": 0.9864,
+   "wc_cos": 0.6075
+  },
+  "rvq2_class": {
+   "bytes": 162624,
+   "zkl_t2": 0.09132,
+   "B": 0.9894,
+   "wc_cos": 0.6887
+  },
+  "rvq3_global": {
+   "bytes": 228536,
+   "zkl_t2": 0.08202,
+   "B": 0.9919,
+   "wc_cos": 0.7176
+  },
+  "rvq3_class": {
+   "bytes": 238736,
+   "zkl_t2": 0.06965,
+   "B": 0.9934,
+   "wc_cos": 0.7623
+  },
+  "rvq4_global": {
+   "bytes": 304648,
+   "zkl_t2": 0.06309,
+   "B": 0.9949,
+   "wc_cos": 0.7824
+  },
+  "rvq4_class": {
+   "bytes": 314848,
+   "zkl_t2": 0.05457,
+   "B": 0.9956,
+   "wc_cos": 0.8122
+  },
+  "rvq6_global": {
+   "bytes": 456872,
+   "zkl_t2": 0.04006,
+   "B": 0.9976,
+   "wc_cos": 0.8596
+  },
+  "rvq6_class": {
+   "bytes": 467072,
+   "zkl_t2": 0.03543,
+   "B": 0.9979,
+   "wc_cos": 0.8756
+  },
+  "scalar8_global": {
+   "bytes": 101208,
+   "zkl_t2": 0.44596,
+   "B": 0.5465,
+   "wc_cos": 0.4819
+  },
+  "scalar8_prepca": {
+   "bytes": 111408,
+   "zkl_t2": 0.12391,
+   "B": 0.9853,
+   "wc_cos": 0.5546
+  },
+  "scalar16_global": {
+   "bytes": 202008,
+   "zkl_t2": 0.25975,
+   "B": 0.7756,
+   "wc_cos": 0.6313
+  },
+  "scalar16_prepca": {
+   "bytes": 212208,
+   "zkl_t2": 0.08228,
+   "B": 0.993,
+   "wc_cos": 0.7151
+  },
+  "scalar24_global": {
+   "bytes": 302808,
+   "zkl_t2": 0.15337,
+   "B": 0.8918,
+   "wc_cos": 0.7272
+  },
+  "scalar24_prepca": {
+   "bytes": 313008,
+   "zkl_t2": 0.05385,
+   "B": 0.9965,
+   "wc_cos": 0.8153
+  },
+  "scalar32_global": {
+   "bytes": 403608,
+   "zkl_t2": 0.09523,
+   "B": 0.9496,
+   "wc_cos": 0.7879
+  },
+  "scalar32_prepca": {
+   "bytes": 413808,
+   "zkl_t2": 0.03627,
+   "B": 0.998,
+   "wc_cos": 0.8761
+  },
+  "kmeans256_r12": {
+   "bytes": 227716,
+   "zkl_t2": 0.08893,
+   "B": 0.9926,
+   "wc_cos": 0.6897
+  },
+  "class_mean": {
+   "bytes": 38000,
+   "zkl_t2": 0.20145,
+   "B": 0.9629,
+   "wc_cos": 0.0013
+  }
+ }
+}

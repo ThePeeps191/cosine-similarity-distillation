@@ -168,6 +168,29 @@ def fig_value(val: dict[str, Any], trans: dict[str, Any], ext: dict[str, Any] | 
     _save(fig, "fig_value")
 
 
+def fig_total(tot: dict[str, Any]) -> None:
+    """Predictive distortion against the full size of the stored table."""
+    _style()
+    fig, axes = plt.subplots(1, 2, figsize=(W, 2.1), gridspec_kw={"wspace": 0.22})
+    fam = [([f"scalar{r}_global" for r in (8, 16, 24, 32)], "scalar, class-blind", C_BLUE, "-o"),
+           ([f"rvq{t}_global" for t in (1, 2, 3, 4, 6)], "residual VQ, no label", C_GREEN, "-^"),
+           ([f"scalar{r}_prepca" for r in (8, 16, 24, 32)], "scalar, label before PCA", C_ORANGE, "--s"),
+           ([f"rvq{t}_class" for t in (1, 2, 3, 4, 6)], "residual VQ, label", C_PURPLE, "--d")]
+    for ax, key, title in zip(axes, ("r32x4_45k", "r56_45k"), (r"(a) R32$\times$4", "(b) R56")):
+        rows = tot[key]
+        for names, lbl, col, sty in fam:
+            ax.plot([rows[n]["bytes"] / 1024 for n in names], [rows[n]["zkl_t2"] for n in names], sty, color=col, label=lbl, ms=3.6, lw=1.1)
+        for n, lbl, mk in (("class_mean", "class means only", "X"), ("kmeans256_r12", "cluster index + scalar", "*")):
+            ax.plot([rows[n]["bytes"] / 1024], [rows[n]["zkl_t2"]], mk, color=C_BLACK, ms=6 if mk == "*" else 5, label=lbl, ls="")
+        ax.set(xscale="log", yscale="log", xlabel="total table size (KiB)", ylabel=r"training $T^2$Z-KL")
+        ax.set_xticks([50, 100, 200, 400], ["50", "100", "200", "400"])
+        ax.minorticks_off()
+        ax.set_title(title)
+    axes[0].set_ylim(0.015, 9)
+    axes[0].legend(loc="upper right", ncol=2, fontsize=6.0, columnspacing=0.9, labelspacing=0.25)
+    _save(fig, "fig_total")
+
+
 def fig2_predictor(longit: dict[str, Any], theory: dict[str, Any], ext: dict[str, Any] | None) -> None:
     _style()
     fig, axes = plt.subplots(1, 3, figsize=(W, 2.2), gridspec_kw={"wspace": 0.36})
@@ -493,6 +516,7 @@ def main() -> None:
     ext = _maybe("summary_icml_external_teachers")
     fig1_mechanism(theory)
     fig_value(_load("summary_icml_label_value"), _load("summary_icml_label_value_transition"), _maybe("summary_icml_label_value_external"))
+    fig_total(_load("summary_icml_total_bytes"))
     fig2_predictor(longit, theory, ext)
     fig3_lowrate(spec, unified)
     fig4_state(unified)
