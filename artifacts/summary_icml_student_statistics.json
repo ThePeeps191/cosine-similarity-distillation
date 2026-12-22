@@ -275,8 +275,43 @@
             "mcnemar_p": 1.42e-07
           }
         }
+      },
+      "glob_r16_ro - class_mean": {
+        "n_seeds": 1,
+        "mean_diff_pp": -3.78,
+        "image_bootstrap_ci95_pp": [
+          -4.88,
+          -2.64
+        ],
+        "per_seed": {
+          "42": {
+            "diff_pp": -3.78,
+            "a_only": 315,
+            "b_only": 504,
+            "mcnemar_p": 4.17e-11
+          }
+        }
       }
     }
   },
-  "locked_hypotheses": {}
+  "locked_hypotheses": {
+    "PR1": {
+      "seed42": {
+        "holds": false,
+        "n_seeds": 1,
+        "acc": {
+          "glob_r16_ro": 70.7,
+          "class_mean": 74.48
+        }
+      },
+      "seed_mean": {
+        "holds": false,
+        "n_seeds": 1,
+        "acc": {
+          "glob_r16_ro": 70.7,
+          "class_mean": 74.48
+        }
+      }
+    }
+  }
 }
