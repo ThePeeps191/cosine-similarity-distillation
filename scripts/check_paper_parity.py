@@ -173,7 +173,8 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         v = f"{cands[tag]['seed_map']['42']:.2f}"
         check(v in tex_main, f"{tag} seed 42 = {v} in TeX")
     tb = _load_json("artifacts/summary_icml_total_bytes.json")
-    check(f"${tb['r32x4_45k']['scalar16_global']['zkl_t2'] / tb['r32x4_45k']['rvq2_global']['zkl_t2']:.0f}\\\\times$ lower Z-KL".replace("\\\\", "\\") in tex_main,
+    ratio = tb['r32x4_45k']['scalar16_global']['zkl_t2'] / tb['r32x4_45k']['rvq2_global']['zkl_t2']
+    check(rf"${ratio:.0f}\times$ lower Z-KL" in tex_main,
           "2-byte VQ against class-blind scalar Z-KL ratio in TeX")
 
     # 2f. Pre-PCA Advantage Theorem exact algebraic check
