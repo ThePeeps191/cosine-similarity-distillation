@@ -1566,6 +1566,48 @@ def compute_ctq_imagenet_diagnostics(
 
 
 @torch.no_grad()
+def compute_label_value_by_codebook(
+    feats: torch.Tensor,
+    labels: torch.Tensor,
+    num_classes: int,
+    codebook_sizes: tuple[int, ...] = (64, 256, 1024, 4096),
+    seed: int = 0,
+    device: torch.device | str = "cpu",
+) -> dict[str, Any]:
+    """Bits the label saves a residual vector quantizer, for several codebook sizes, on held-out rows.
+
+    Class means and codebooks are fitted on two thirds of the rows and evaluated on the rest. Every
+    integer bit budget has its own code, so no value is interpolated (see scripts/verify_label_value.py).
+    A value of None means the class-blind code did not reach the distortion within its budget.
+    """
+    from scripts.verify_label_value import label_value, rvq_curve
+
+    perm = torch.randperm(len(feats), generator=torch.Generator().manual_seed(seed))
+    fit, ev = perm[: 2 * len(perm) // 3], perm[2 * len(perm) // 3 :]
+    x = feats.float().to(device)
+    y = labels.long().to(device)
+    xa, xb, ya, yb = x[fit.to(device)], x[ev.to(device)], y[fit.to(device)], y[ev.to(device)]
+    mean = xa.mean(0)
+    xa, xb = xa - mean, xb - mean
+    cnt = torch.bincount(ya, minlength=num_classes)
+    keep = cnt[yb] > 0  # classes never seen in the fit split have no mean
+    xb, yb = xb[keep], yb[keep]
+    m = torch.zeros(num_classes, x.shape[1], device=x.device).index_add_(0, ya, xa) / cnt.clamp(min=1).unsqueeze(1)
+    rows = []
+    for k in codebook_sizes:
+        if 8 * k > len(xa):
+            continue
+        b = int(math.log2(k))
+        gen = [torch.Generator(device=x.device).manual_seed(seed) for _ in range(2)]
+        cond = rvq_curve(xa - m[ya], 3 * b, gen[0], k=k, x_eval=xb - m[yb])
+        blind = rvq_curve(xa, 3 * b + 80, gen[1], k=k, x_eval=xb)
+        vals = [v["value"] for v in label_value(blind, cond, list(range(b, 3 * b + 1)))]
+        med = float(np.median([math.inf if v is None else v for v in vals]))
+        rows.append({"k": k, "codewords_per_class": round(k / num_classes, 4), "values": vals, "median_value": med if math.isfinite(med) else None})
+    return {"num_classes": num_classes, "log2_K": round(math.log2(num_classes), 3), "n_fit": len(xa), "n_eval": len(xb), "by_codebook": rows}
+
+
+@torch.no_grad()
 def run_offline_diagnostics(
     data_dir: str,
     work_dir: str,
@@ -1640,6 +1682,7 @@ def run_offline_diagnostics(
     ctq_diag = compute_ctq_imagenet_diagnostics(
         feats, labels, W_T, b_T, feats_va=feats_va, labels_va=labels_va, seed=seed,
     )
+    ctq_diag["label_value_by_codebook"] = compute_label_value_by_codebook(feats, labels, int(W_T.shape[0]), device=device)
     diag["ctq_prospective"] = ctq_diag
     diag["extract_seconds"] = round(time.time() - t0, 1)
     with open(out_path, "w") as f:
@@ -1668,6 +1711,8 @@ def run_offline_diagnostics(
         f"exception={ts['zkl']['exception']:.4f} at {ts['exception_bits_per_row']:.2f} bits/row (rate {100*ts['exception_rate']:.1f}%, "
         f"H(S|Y)={ts['entropy_state_given_label_bits']:.2f}) | WC-Cos label/exception={ts['wc_cos']['label']:.3f}/{ts['wc_cos']['exception']:.3f}"
     )
+    lv = ctq_diag["label_value_by_codebook"]
+    print(f"  LABEL VALUE (K={lv['num_classes']}, log2 K={lv['log2_K']:.2f}): " + ", ".join(f"k={r['k']}: {r['median_value']} bits" for r in lv["by_codebook"]))
     print(f"Saved -> {out_path} and {ctq_path}", flush=True)
     return diag
 

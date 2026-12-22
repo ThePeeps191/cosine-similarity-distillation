@@ -74,12 +74,12 @@ def scalar_2bit(x_fit: torch.Tensor, xs: list[torch.Tensor], r: int, gen: torch.
 
 
 def kmeans(x: torch.Tensor, k: int, gen: torch.Generator, iters: int = 15) -> torch.Tensor:
-    c = x[torch.randperm(len(x), generator=gen)[:k]].clone()
+    c = x[torch.randperm(len(x), generator=gen, device=x.device)[:k]].clone()
     for _ in range(iters):
         a = torch.cdist(x, c).argmin(1)
         n = torch.bincount(a, minlength=k)
         s = torch.zeros_like(c).index_add_(0, a, x)
-        refill = x[torch.randint(len(x), (k,), generator=gen)]
+        refill = x[torch.randint(len(x), (k,), generator=gen, device=x.device)]
         c = torch.where((n == 0)[:, None], refill, s / n.clamp(min=1)[:, None])
     return c
 

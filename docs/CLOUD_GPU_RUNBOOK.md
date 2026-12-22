@@ -24,6 +24,7 @@ Recommended primary comparison: `r=124` (1 averaged view, `40.08 MiB` Two-Basis 
   - `IN2`: Exact Pre-PCA Advantage Theorem (`OmitCent` vs `SubspRe`) holds to $<10^{-4}$ (float32 accumulation over 50k rows) and Pre-PCA cuts Z-KL & boosts `WC-Cos` over Global/Post-PCA for $r < \min(d, K-1)$.
   - `IN3`: Held-out 10k `val/` Q1–Q4 quartile stress test: Two-Basis 1-Bit `min_kl` Router (`+0.24 MiB` total for `pre_pca_global_basis` + `W_proj_global`) achieves **0 dominance violations** against BOTH Global and Pre-PCA simultaneously.
   - `IN3b`: On the stored training rows at $r=124$, the exception index (`--residual-fallback exception`: one flag per row, 10 bits of nearest-centroid state on flagged rows) has lower mean Z-KL than the two-basis bit, and its cost $1 + 10\hat\pi$ bits is below $\frac{r}{2}\log_2 G$. Reported in `training_rows_state_comparison`. Refuted if either comparison fails.
+  - `LV1`-`LV4`: Value of the label to a residual vector quantizer as a function of codebook size (`label_value_by_codebook`, use `--diag-samples 100000`). Predictions are locked in `artifacts/prereg_imagenet_label_value.json`: above $\log_2 1000$ bits at 256 codewords, below it at 4096.
   - `IN4`: Exact Contiguous-Window $k$-Sparse flat-tail lower bound $k^*$ far exceeds iso-byte sparse $k$.
   - `IN5`: Spectral RD Law $\sqrt{\Gamma(b)}$ matches $b \in \{1, 2, 4, 8\}$ at equal 32 B/img within `< 0.01` cosine.
   - `IN6`: Label-worth scalar bit amplification $\frac{r}{2}\log_2(G) \gg \log_2(1000) = 9.97$ bits.

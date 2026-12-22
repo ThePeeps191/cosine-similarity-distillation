@@ -696,3 +696,18 @@ def test_exception_index_roundtrip_and_repair(synthetic_imagenet_dir: Path, tmp_
         124, "multiview_5avg", 1, "2bit_lloyd", "class_residual", "exception", True, residual_pca_mode="pre_pca", exception_rate=0.3,
     )
     assert 39.5 < mb < 41.0
+
+
+def test_label_value_rises_when_codebook_is_smaller_than_class_count() -> None:
+    """On clustered data the label is worth about one codeword when k >= K and more when k < K."""
+    from scripts.run_imagenet_colab import compute_label_value_by_codebook
+
+    torch.manual_seed(0)
+    n, k, d = 9000, 64, 24
+    y = torch.arange(n) % k
+    x = 3.0 * F.normalize(torch.randn(k, d), dim=1)[y] + 0.15 * torch.randn(n, d)
+    out = compute_label_value_by_codebook(x, y, k, codebook_sizes=(16, 256))
+    val = {r["k"]: r["median_value"] for r in out["by_codebook"]}
+    assert out["n_fit"] == 6000 and out["n_eval"] == 3000
+    assert val[256] <= 8
+    assert val[16] is None or val[16] > val[256]

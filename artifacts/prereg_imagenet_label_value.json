@@ -1,0 +1,12 @@
+{
+  "locked_at": "2026-12-22T12:52:26-06:00",
+  "status": "Locked before any ImageNet feature was extracted. Teacher: torchvision ResNet-34 (d=512, K=1000). Measured by run_imagenet_colab.py --stage diagnose (label_value_by_codebook), held-out rows.",
+  "basis": "CIFAR-100 transition: value/log2(K) is 3.2 to 4.4 at k/K=0.32, about 2.0 at 0.64, 0.6 to 0.9 at 2.56, 0.45 to 0.6 at 5.12.",
+  "hypotheses": {
+    "LV1": "With 256 codewords (k/K=0.256) the median label value exceeds log2(1000)=9.97 bits.",
+    "LV2": "That value lies between 20 and 60 bits.",
+    "LV3": "With 4096 codewords (k/K=4.1) the median label value is below 9.97 bits.",
+    "LV4": "The value decreases monotonically over k=64, 256, 1024, 4096."
+  },
+  "caveat": "This teacher misclassifies about a fifth of its training images, so its class means explain less energy than in the CIFAR teachers. That could lower the value at 256 codewords; LV2 is the riskiest prediction."
+}
