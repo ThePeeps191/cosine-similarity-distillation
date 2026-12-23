@@ -7,28 +7,32 @@
   "candidates": {
     "bt_r20_glob_r16_ro": {
       "cfg_hash": "7faef5bb9eee",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         42,
-        456
+        456,
+        789
       ],
       "seed_map": {
         "42": 66.48,
-        "456": 67.02
+        "456": 67.02,
+        "789": 66.72
       },
       "sec_map": {
         "42": 7.08,
-        "456": 6.91
+        "456": 6.91,
+        "789": 6.91
       },
-      "val_last_mean": 66.75,
-      "val_last_std": 0.38,
+      "val_last_mean": 66.74,
+      "val_last_std": 0.27,
       "per_seed_val_last": [
         66.48,
-        67.02
+        67.02,
+        66.72
       ],
       "storage_bytes": 202008,
       "storage_str": "197.27 KB",
-      "sec_per_epoch": 7.0
+      "sec_per_epoch": 6.97
     },
     "bt_r20_post_pca_r16_ro": {
       "cfg_hash": "f2375818ee42",
@@ -212,20 +216,24 @@
     },
     "bt_r20_class_mean": {
       "cfg_hash": "610ec8072070",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        456
+        456,
+        789
       ],
       "seed_map": {
-        "456": 66.86
+        "456": 66.86,
+        "789": 67.74
       },
       "sec_map": {
-        "456": 6.92
+        "456": 6.92,
+        "789": 6.93
       },
-      "val_last_mean": 66.86,
-      "val_last_std": 0.0,
+      "val_last_mean": 67.3,
+      "val_last_std": 0.62,
       "per_seed_val_last": [
-        66.86
+        66.86,
+        67.74
       ],
       "storage_bytes": 18800,
       "storage_str": "18.36 KB",
@@ -233,24 +241,28 @@
     },
     "bt_r20_alloc32_global": {
       "cfg_hash": "f44fbc44e9ed",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        456
+        456,
+        789
       ],
       "seed_map": {
-        "456": 68.12
+        "456": 68.12,
+        "789": 67.56
       },
       "sec_map": {
-        "456": 6.91
+        "456": 6.91,
+        "789": 6.92
       },
-      "val_last_mean": 68.12,
-      "val_last_std": 0.0,
+      "val_last_mean": 67.84,
+      "val_last_std": 0.4,
       "per_seed_val_last": [
-        68.12
+        68.12,
+        67.56
       ],
       "storage_bytes": 203035,
       "storage_str": "198.28 KB",
-      "sec_per_epoch": 6.91
+      "sec_per_epoch": 6.92
     },
     "bt_r20_mid_pca_r16_ro": {
       "cfg_hash": "e0fc66bf9e7c",
