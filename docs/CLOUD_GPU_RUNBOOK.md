@@ -2,6 +2,35 @@
 
 This runbook documents the exact, budget-safe execution plan for cloud NVIDIA GPUs (e.g., 1x A100 80GB via Google Colab Pro+, Lambda, RunPod, or Vast.ai). Every script below is preemption-safe with config-verified atomic resume, non-replaying epoch RNG, persistent-worker-safe `_EpochFKDSampler` crop rotation, streaming FP64 PCA covariance (2 MiB covariance buffer; FP16 feature staging is ~1.22 GiB per view), streaming multipass mixed-bit logit packing (<128 MiB working RAM), true $O(B(r+K))$ per-minibatch packed decoding, and dataset SHA-1 alignment verification.
 
+## Current Plan (read this first)
+
+The paper asks what a class label is worth to a low-rate code. ImageNet answers it for $K = 1000$, where a standard 256-word codebook has fewer words than classes. Run the steps in this order and stop when the budget runs out. Each step is useful without the next one. Steps marked *older plan* further down are kept for reference and are not needed for the paper.
+
+1. **Label value (no student training).** Extracts ResNet-34 features for 100,000 training images and measures the bits the label saves for codebooks of 64 to 4096 words. Predictions: `artifacts/prereg_imagenet_label_value.json`. Do not edit that file.
+
+   ```bash
+   python scripts/run_imagenet_colab.py --stage diagnose --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet" --diag-samples 100000 --batch-size 256 --num-workers 4
+   ```
+
+   Read `label_value_by_codebook` in `imagenet_ctq_diagnostics.json`.
+
+2. **Time one epoch before committing to students.** Run the first command of step 3 with `--epochs 1` and a separate `--work-dir`, then multiply.
+
+3. **Students at 4 bytes per image, one view, one seed**, most informative first:
+
+   ```bash
+   for M in baseline class_mean_logits rvq_logits residual_readout_zkd global_readout_zkd rvq_class_logits; do
+     python scripts/run_imagenet_colab.py --stage both --method "$M" --r 16 --crop-mode center_1view \
+         --residual-mode $([ "$M" = residual_readout_zkd ] && echo class_residual || echo none) --residual-pca-mode pre_pca --residual-fallback none \
+         --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet_4B" --local-ckpt-dir "$LOCAL_CKPT" \
+         --num-workers 4 --max-hours 11.0 --tf32 --seed 42
+   done
+   ```
+
+   `baseline` is training without a teacher, `class_mean_logits` stores class means only, `rvq_logits` is the label-free vector code, `residual_readout_zkd` is Pre-PCA, `global_readout_zkd` is the class-blind scalar code, and `rvq_class_logits` is the vector code with the label. Runs resume from their last checkpoint if the session ends. The official validation set is evaluated only after the last epoch.
+
+4. **More seeds** only if a gap that matters is below about one point.
+
 ## Exact Full-ImageNet-1K Storage Budgets ($N = 1{,}281{,}167$, $K = 1{,}000$, $d = 512$)
 
 Because ImageNet-1K operates in the $r < \min(d, K-1)$ regime ($r \in \{60, 124\} < 512$), the runner supports both **Post-PCA** and **Pre-PCA** residual coding (full-$d$ INT8 class centroids subtracted *before* residual-subspace PCA, plus INT8 full-$d$ class logits and `min_kl` 1-bit fallback):
@@ -106,7 +135,7 @@ python scripts/run_imagenet_colab.py \
 
 ---
 
-## Step 3: 4-Phase Student-Held-Out 90k/10k ImageNet Pilot (Zero Official `val/` Peeking)
+## Step 3: *(older plan)* 4-Phase Student-Held-Out 90k/10k ImageNet Pilot (Zero Official `val/` Peeking)
 
 Draws 1,000 classes $\times$ 100 images/class strictly from `imagenet/train/` (90k train / 10k pilot-val; note that pretrained `torchvision` ResNet-34 has seen ImageNet train images, so this is a student-level holdout). Executes the 4-phase selection ladder:
 1. **Phase 1 (Crop Control):** `baseline_std`, `baseline_fkd`, and `dual_2bit_global` across `multiview_5avg`, `center_1view`, and budget-feasible `fkd_kcrop` (selecting by gain over matched CE control with 1.0 pp tie-break favoring 1x storage).
@@ -138,7 +167,7 @@ Inspect `$WORK_DIR/imagenet/locked_imagenet_config.json` before launching Step 4
 
 ---
 
-## Step 4: Full 100-Epoch ImageNet-1K Suite (Strict Final-Only Official `val/`)
+## Step 4: *(older plan)* Full 100-Epoch ImageNet-1K Suite (Strict Final-Only Official `val/`)
 
 Pass `--final-val-only` so official ImageNet 50k `val/` is evaluated strictly once at epoch 100. The unified artifact resolver automatically extracts/verifies the matching packed table per method:
 
