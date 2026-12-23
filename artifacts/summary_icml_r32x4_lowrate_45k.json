@@ -161,24 +161,28 @@
     },
     "bt_r8x4_rvq4_global": {
       "cfg_hash": "9f63d6535761",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        42
+        42,
+        456
       ],
       "seed_map": {
-        "42": 74.02
+        "42": 74.02,
+        "456": 73.96
       },
       "sec_map": {
-        "42": 19.25
+        "42": 19.25,
+        "456": 18.93
       },
-      "val_last_mean": 74.02,
-      "val_last_std": 0.0,
+      "val_last_mean": 73.99,
+      "val_last_std": 0.04,
       "per_seed_val_last": [
-        74.02
+        74.02,
+        73.96
       ],
       "storage_bytes": 304648,
       "storage_str": "297.51 KB",
-      "sec_per_epoch": 19.25
+      "sec_per_epoch": 19.09
     },
     "bt_r8x4_alloc32_global": {
       "cfg_hash": "9f63d6535761",
