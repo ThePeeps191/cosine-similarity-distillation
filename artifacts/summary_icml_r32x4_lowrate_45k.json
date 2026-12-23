@@ -204,6 +204,27 @@
       "storage_bytes": 203140,
       "storage_str": "198.38 KB",
       "sec_per_epoch": 18.93
+    },
+    "bt_r8x4_rvq4_class": {
+      "cfg_hash": "9f63d6535761",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 74.5
+      },
+      "sec_map": {
+        "456": 19.1
+      },
+      "val_last_mean": 74.5,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        74.5
+      ],
+      "storage_bytes": 314848,
+      "storage_str": "307.47 KB",
+      "sec_per_epoch": 19.1
     }
   }
 }
