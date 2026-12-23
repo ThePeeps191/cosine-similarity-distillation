@@ -30,6 +30,7 @@ MODULES = [
     "scripts.verify_icml_unified_metrics",
     "scripts.predict_student_ranking",
     "scripts.two_part_model",
+    "scripts.evaluate_final_matrix",
     "scripts.verify_label_value",
     "scripts.analyze_student_runs",
     "scripts.build_anonymous_release",
