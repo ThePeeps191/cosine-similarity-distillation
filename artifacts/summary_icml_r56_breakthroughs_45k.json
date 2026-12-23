@@ -120,24 +120,28 @@
     },
     "bt_r20_rvq4_global": {
       "cfg_hash": "f44fbc44e9ed",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        42
+        42,
+        456
       ],
       "seed_map": {
-        "42": 69.04
+        "42": 69.04,
+        "456": 68.64
       },
       "sec_map": {
-        "42": 7.05
+        "42": 7.05,
+        "456": 6.93
       },
-      "val_last_mean": 69.04,
-      "val_last_std": 0.0,
+      "val_last_mean": 68.84,
+      "val_last_std": 0.28,
       "per_seed_val_last": [
-        69.04
+        69.04,
+        68.64
       ],
       "storage_bytes": 304648,
       "storage_str": "297.51 KB",
-      "sec_per_epoch": 7.05
+      "sec_per_epoch": 6.99
     },
     "bt_r20_rvq2_global": {
       "cfg_hash": "f44fbc44e9ed",
@@ -264,6 +268,27 @@
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
       "sec_per_epoch": 6.92
+    },
+    "bt_r20_rvq4_class": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 69.88
+      },
+      "sec_map": {
+        "456": 6.89
+      },
+      "val_last_mean": 69.88,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.88
+      ],
+      "storage_bytes": 314848,
+      "storage_str": "307.47 KB",
+      "sec_per_epoch": 6.89
     }
   }
 }
