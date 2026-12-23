@@ -711,11 +711,11 @@
         }
       },
       "pre_pca_r16_ro - class_mean": {
-        "n_seeds": 1,
-        "mean_diff_pp": 1.34,
+        "n_seeds": 2,
+        "mean_diff_pp": 1.25,
         "image_bootstrap_ci95_pp": [
-          0.3,
-          2.38
+          0.51,
+          2.01
         ],
         "per_seed": {
           "42": {
@@ -723,6 +723,12 @@
             "a_only": 382,
             "b_only": 315,
             "mcnemar_p": 0.0124
+          },
+          "123": {
+            "diff_pp": 1.16,
+            "a_only": 378,
+            "b_only": 320,
+            "mcnemar_p": 0.0309
           }
         }
       },
