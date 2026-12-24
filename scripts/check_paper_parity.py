@@ -196,7 +196,9 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         check(" & ".join(cells) in tex_main, f"Contrast table row {name} in TeX")
     dmg = [p["class_damage_exploratory"]["glob_r16_ro"]["minus_ce"] for p in (p8, p20)]
     check(all(f"${x:.2f}$ and ${y:.2f}$" in tex_main for x, y in ((abs(dmg[0]["worst_quarter_pp"]), abs(dmg[1]["worst_quarter_pp"])),
-                                                               (dmg[0]["best_quarter_pp"], dmg[1]["best_quarter_pp"]), (dmg[0]["spearman"], dmg[1]["spearman"]))),
+                                                               (dmg[0]["best_quarter_pp"], dmg[1]["best_quarter_pp"]))) and all(
+        f"${x[k]:.3f}$ and ${y[k]:.3f}$" in tex_main for x, y, ks in ((dmg[0], dmg[1], ("spearman", "partial_spearman_given_no_teacher_accuracy")),
+                                                                    (*(p["class_damage_exploratory"]["alloc32_global"]["minus_ce"] for p in (p8, p20)), ("spearman",))) for k in ks),
           "Class-level damage of the class-blind code in TeX")
 
     # 2f. Pre-PCA Advantage Theorem exact algebraic check

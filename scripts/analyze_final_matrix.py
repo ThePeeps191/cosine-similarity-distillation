@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 from scipy.stats import t as student_t
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,11 +62,15 @@ def class_damage(pair: str, ok: dict[str, np.ndarray], labels: np.ndarray) -> di
         if arm in BLIND:
             out[arm]["relative_error_by_class"] = [round(float(e), 4) for e in err]
             for ref in ("ce", "mid_pca_r16_ro"):
-                change = np.array([100 * (ok[arm][:, labels == c].mean() - ok[ref][:, labels == c].mean()) for c in range(100)])
-                r = spearmanr(err, change)
+                hits = {a: np.array([int(ok[a][:, labels == c].sum()) for c in range(100)]) for a in (arm, ref, "ce")}
+                count = hits[arm] - hits[ref]  # integers, so that ties are exact when ranking
+                change = 100 * count / (len(ok[arm]) * np.bincount(labels, minlength=100))
+                r = spearmanr(err, count)
                 worst = np.argsort(err)[-25:]
                 best = np.argsort(err)[:25]
-                out[arm][f"minus_{ref}"] = {"spearman": round(float(r.statistic), 3), "p": float(f"{r.pvalue:.2g}"),
+                rk = [rankdata(v) for v in (err, count, hits["ce"])]
+                a, b, c = (np.corrcoef(rk[i], rk[j])[0, 1] for i, j in ((0, 1), (0, 2), (1, 2)))
+                out[arm][f"minus_{ref}"] = {"partial_spearman_given_no_teacher_accuracy": round(float((a - b * c) / math.sqrt((1 - b * b) * (1 - c * c))), 3), "spearman": round(float(r.statistic), 3), "p": float(f"{r.pvalue:.2g}"),
                                             "worst_quarter_pp": round(float(change[worst].mean()), 2), "best_quarter_pp": round(float(change[best].mean()), 2),
                                             "change_by_class": [round(float(v), 2) for v in change]}
     return out
