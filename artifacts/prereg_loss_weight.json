@@ -1,0 +1,53 @@
+{
+ "locked_at": "2026-12-24T15:00:30-06:00",
+ "status": "Locked before any of these students was trained. Prompted by a review of the final matrix, whose test and held-out results are known. Every final-matrix target used distillation weight 9, so the null result of the class-blind tables could depend on that weight.",
+ "design": {
+  "seeds": [
+   456,
+   789,
+   1000
+  ],
+  "metric": "Final-epoch accuracy on the 5k held-out rows. The test set is not used again.",
+  "arms": {
+   "r56_r20": [
+    "bt_r20_alloc32_global_w1",
+    "bt_r20_alloc32_global_w3",
+    "bt_r20_pre_pca_r16_ro_w1",
+    "bt_r20_pre_pca_r16_ro_w3",
+    "bt_r20_fp16_logits"
+   ],
+   "r32x4_r8x4": [
+    "bt_r8x4_alloc32_global_w3",
+    "bt_r8x4_fp16_logits"
+   ]
+  },
+  "reused_from_final_matrix": [
+   "ce",
+   "alloc32_global (w=9)",
+   "pre_pca_r16_ro (w=9)"
+  ],
+  "reporting": "All weights, seeds and arms are reported."
+ },
+ "known_held_out_means": {
+  "r56_r20": {
+   "ce": 68.07,
+   "alloc32_global_w9": 67.99,
+   "pre_pca_w9": 69.23
+  },
+  "r32x4_r8x4": {
+   "ce": 71.79,
+   "alloc32_global_w9": 71.93,
+   "pre_pca_w9": 74.18
+  }
+ },
+ "hypotheses": {
+  "LW1": "On both pairs the class-blind allocated table at its best weight has a mean at most 0.5 pp above no teacher.",
+  "LW2": "On both pairs the class-blind allocated table at its best weight has a lower mean than Pre-PCA at weight 9. The class-blind table is tuned on the evaluation rows and Pre-PCA is not, which favours the class-blind table."
+ },
+ "no_prediction": "Whether Pre-PCA on ResNet-20 does better at weight 1 or 3 than at 9, and how far the uncompressed logits are above the 4-byte tables.",
+ "decision_rule": {
+  "LW1 and LW2 hold": "Keep the claim that class-blind scalar tables do not help, and state that it holds over the weights tested.",
+  "LW1 fails, LW2 holds": "Replace 'do not help' by 'help less and need a smaller weight'.",
+  "LW2 fails": "Withdraw the claim that codes which keep the class means train better students than class-blind scalar codes in general, and report sensitivity to the loss weight instead."
+ }
+}

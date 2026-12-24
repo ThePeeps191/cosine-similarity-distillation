@@ -619,7 +619,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             "rvq4_class": lambda: residual_vq_logits(data, fit_idx, True),
             "rvq2_global": lambda: residual_vq_logits(data, fit_idx, False, stages=2),
             "kmeans256_r12": lambda: cluster_scalar_logits(data, fit_idx),
-            "alloc32_global": lambda: allocated_scalar_logits(data, fit_idx, 32),
+            **{f"alloc32_global{w}": lambda: allocated_scalar_logits(data, fit_idx, 32) for w in ("", "_w1", "_w3")},
         }
         for name, make in makers.items():
             tag = f"{prefix}_{name}"
@@ -653,12 +653,19 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         tr_45k, _ = stratified_split_indices(td["labels"].long(), 100, 0.1, 0)
         add_vector_targets("bt_r20", td, tr_45k)
         zkd_ro_w3 = {**zkd_ro, "lam_sem_nckd": 3.0}
+        pre16 = {**res_base, "r": 16, "residual_pca_mode": "pre_pca"}
         cands: list[tuple[str, dict[str, Any]]] = [
             ("bt_r20_rvq4_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_rvq4_class", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
+            # Loss-weight control and uncompressed ceiling (artifacts/prereg_loss_weight.json)
+            ("bt_r20_alloc32_global_w1", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 1.0})),
+            ("bt_r20_alloc32_global_w3", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 3.0})),
+            ("bt_r20_pre_pca_r16_ro_w1", {**pre16, **zkd_ro, "lam_sem_nckd": 1.0}),
+            ("bt_r20_pre_pca_r16_ro_w3", {**pre16, **zkd_ro_w3}),
+            ("bt_r20_fp16_logits", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             ("bt_r20_ce", dict(method="baseline")),
             ("bt_r20_class_mean", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro}),
             ("bt_r20_mid_pca_r16_ro", {**res_base, "r": 16, "residual_pca_mode": "mid_pca", **zkd_ro}),
@@ -712,6 +719,8 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
+            ("bt_r8x4_alloc32_global_w3", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 3.0})),
+            ("bt_r8x4_fp16_logits", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             ("bt_r8x4_ce", dict(method="baseline")),
             ("bt_r8x4_class_mean", {**res_base, "r": 16, "residual_pca_mode": "pre_pca", "residual_control": "centroid_only", **zkd_ro}),
             ("bt_r8x4_glob_r16_ro", {**base, **orth, "r": 16, "quant": "2bit_lloyd", "feat_norm_mode": "center_std", "residual_mode": "none", **zkd_ro}),
