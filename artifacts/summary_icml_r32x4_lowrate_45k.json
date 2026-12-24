@@ -40,36 +40,40 @@
     },
     "bt_r8x4_class_mean": {
       "cfg_hash": "7a4e3e77ed4d",
-      "n_seeds": 4,
+      "n_seeds": 5,
       "seeds": [
         42,
         123,
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "42": 74.48,
         "123": 73.06,
         "456": 74.56,
-        "789": 74.42
+        "789": 74.42,
+        "1000": 74.28
       },
       "sec_map": {
         "42": 18.96,
         "123": 19.38,
         "456": 19.29,
-        "789": 19.02
+        "789": 19.02,
+        "1000": 18.98
       },
-      "val_last_mean": 74.13,
-      "val_last_std": 0.72,
+      "val_last_mean": 74.16,
+      "val_last_std": 0.62,
       "per_seed_val_last": [
         74.48,
         73.06,
         74.56,
-        74.42
+        74.42,
+        74.28
       ],
       "storage_bytes": 38000,
       "storage_str": "37.11 KB",
-      "sec_per_epoch": 19.16
+      "sec_per_epoch": 19.13
     },
     "bt_r8x4_glob_r16_ro": {
       "cfg_hash": "ab559937ac6c",
