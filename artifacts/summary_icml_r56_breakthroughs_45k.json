@@ -353,6 +353,69 @@
       "storage_bytes": 314848,
       "storage_str": "307.47 KB",
       "sec_per_epoch": 6.9
+    },
+    "bt_r20_alloc32_global_w3": {
+      "cfg_hash": "84736f9ccecf",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 67.86
+      },
+      "sec_map": {
+        "456": 7.03
+      },
+      "val_last_mean": 67.86,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        67.86
+      ],
+      "storage_bytes": 203035,
+      "storage_str": "198.28 KB",
+      "sec_per_epoch": 7.03
+    },
+    "bt_r20_alloc32_global_w1": {
+      "cfg_hash": "227e9775f128",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 67.4
+      },
+      "sec_map": {
+        "456": 7.09
+      },
+      "val_last_mean": 67.4,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        67.4
+      ],
+      "storage_bytes": 203035,
+      "storage_str": "198.28 KB",
+      "sec_per_epoch": 7.09
+    },
+    "bt_r20_pre_pca_r16_ro_w3": {
+      "cfg_hash": "0b7e25d68c22",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 68.48
+      },
+      "sec_map": {
+        "456": 7.08
+      },
+      "val_last_mean": 68.48,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        68.48
+      ],
+      "storage_bytes": 212208,
+      "storage_str": "207.23 KB",
+      "sec_per_epoch": 7.08
     }
   }
 }
