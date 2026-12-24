@@ -168,7 +168,7 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
 
     # 2g-students. Label-free arms in the student table
     r20 = _load_json("artifacts/summary_icml_r56_breakthroughs_45k.json")["candidates"]
-    for tag, cands in (("bt_r8x4_rvq4_global", low), ("bt_r20_rvq4_global", r20), ("bt_r20_rvq2_global", r20), ("bt_r20_kmeans256_r12", r20),
+    for tag, cands in (("bt_r8x4_rvq4_global", low), ("bt_r8x4_rvq2_global", low), ("bt_r20_rvq4_global", r20), ("bt_r20_rvq2_global", r20), ("bt_r20_kmeans256_r12", r20),
                        ("bt_r20_glob_r16_ro", r20), ("bt_r20_post_pca_r16_ro", r20), ("bt_r20_pre_pca_r16_ro", r20)):
         v = f"{cands[tag]['seed_map']['42']:.2f}"
         check(v in tex_main, f"{tag} seed 42 = {v} in TeX")
