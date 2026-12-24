@@ -327,24 +327,28 @@
     },
     "bt_r20_rvq4_class": {
       "cfg_hash": "f44fbc44e9ed",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 69.88,
-        "789": 69.42
+        "789": 69.42,
+        "1000": 69.56
       },
       "sec_map": {
         "456": 6.89,
-        "789": 6.91
+        "789": 6.91,
+        "1000": 6.91
       },
-      "val_last_mean": 69.65,
-      "val_last_std": 0.33,
+      "val_last_mean": 69.62,
+      "val_last_std": 0.24,
       "per_seed_val_last": [
         69.88,
-        69.42
+        69.42,
+        69.56
       ],
       "storage_bytes": 314848,
       "storage_str": "307.47 KB",
