@@ -1,6 +1,6 @@
 """Generate the paper figures as vector PDFs at final print size, strictly from tracked JSON summaries.
 
-Main:      fig1_mechanism, fig2_predictor, fig3_lowrate, fig4_state, fig5_students, fig6_headless
+Main:      fig1_mechanism, fig2_predictor, fig3_lowrate, fig4_state, fig5_students, fig_students, fig6_headless
 Appendix:  fig_architecture, fig_epoch_trajectories, fig_sparse_floor, fig_heldout_quartiles
 """
 
@@ -386,6 +386,49 @@ def fig7_prospective() -> None:
     _save(fig, "fig7_prospective")
 
 
+def fig_students(mat: dict[str, Any], stats: dict[str, Any]) -> None:
+    """Final matrix on the CIFAR-100 test set: matched-seed gains over no teacher, and where class-blind targets hurt."""
+    _style()
+    fig, axes = plt.subplots(1, 3, figsize=(W, 2.3), gridspec_kw={"width_ratios": [1, 1, 1.12], "wspace": 0.12})
+    rows = [("glob_r16_ro", "Scalar, class-blind", C_BLUE), ("alloc32_global", "Scalar, class-blind, allocated", C_BLUE), ("class_mean", "Class means only", C_GRAY),
+            ("mid_pca_r16_ro", "Scalar + class means (Mid-PCA)", C_ORANGE), ("pre_pca_r16_ro", "Scalar, label before PCA", C_ORANGE),
+            ("rvq4_global", "Residual VQ, no label", C_GREEN), ("rvq4_class", "Residual VQ, label", C_GREEN)]
+    pairs = (("r32x4_r8x4", "ResNet-32$\\times$4 $\\rightarrow$ 8$\\times$4"), ("r56_r20", "ResNet-56 $\\rightarrow$ 20"))
+    for ax, tag, (pair, title) in zip(axes, "ab", pairs):
+        for i, (arm, _, col) in enumerate(rows):
+            d = mat["test"]["minus_no_teacher"][pair][arm]
+            y = len(rows) - 1 - i
+            ax.plot([0, d["mean"]], [y, y], color=col, lw=1.2, alpha=0.45, solid_capstyle="butt", zorder=2)
+            ax.scatter(d["per_seed"], [y] * 3, s=11, facecolor="white", edgecolor=col, linewidth=0.8, zorder=3)
+            ax.scatter([d["mean"]], [y], s=26, color=col, edgecolor="white", linewidth=0.6, zorder=4)
+        ax.axvline(0, color=C_BLACK, lw=0.7)
+        ax.set(yticks=range(len(rows)), ylim=(-0.6, len(rows) - 0.4), xlim=(-3.1, 3.5), xlabel="top-1 minus no teacher (points)")
+        ax.set_yticklabels([r[1] for r in rows][::-1] if tag == "a" else [])
+        ax.tick_params(axis="y", length=0)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(f"({tag}) {title}")
+    ax = axes[2]
+    for (pair, _), col, mk, lab in zip(pairs, (C_BLACK, C_PURPLE), "os", ("R32$\\times$4 $\\rightarrow$ R8$\\times$4", "R56 $\\rightarrow$ R20")):
+        d = stats["pairs"][pair]["class_damage_exploratory"]["glob_r16_ro"]
+        err, change = np.array(d["relative_error_by_class"]), np.array(d["minus_ce"]["change_by_class"])
+        ax.scatter(err, change, s=6, color=col, marker=mk, alpha=0.28, linewidth=0)
+        q = np.array_split(np.argsort(err), 4)
+        ax.plot([np.median(err[i]) for i in q], [change[i].mean() for i in q], color=col, marker=mk, markeredgecolor="white", markeredgewidth=0.6, label=lab)
+    ax.axhline(0, color=C_BLACK, lw=0.7)
+    ax.set_xscale("log")
+    ax.xaxis.set_major_locator(FixedLocator([0.1, 0.2, 0.4, 0.8]))
+    ax.xaxis.set_major_formatter(FixedFormatter(["0.1", "0.2", "0.4", "0.8"]))
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.yaxis.tick_right()
+    ax.yaxis.set_label_position("right")
+    ax.spines["right"].set_visible(True)
+    ax.spines["left"].set_visible(False)
+    ax.set(xlabel="error of the decoded class mean", ylabel="class accuracy minus no teacher")
+    ax.set_title("(c) Class-blind scalar code, by class")
+    ax.legend(loc="lower left", handletextpad=0.4, borderaxespad=0.1)
+    _save(fig, "fig_students")
+
+
 def fig6_headless(spec: dict[str, Any], unified: dict[str, Any]) -> None:
     _style()
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.15), gridspec_kw={"wspace": 0.28})
@@ -522,6 +565,7 @@ def main() -> None:
     fig3_lowrate(spec, unified)
     fig4_state(unified)
     fig5_students(unified)
+    fig_students(_load("summary_icml_final_matrix"), _load("summary_icml_final_matrix_stats"))
     fig6_headless(spec, unified)
     fig7_prospective()
     make_fig_architecture()

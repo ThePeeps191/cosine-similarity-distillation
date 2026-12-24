@@ -71,7 +71,7 @@ pdfkeywords={knowledge distillation, quantization, rate-distortion, neural colla
 \maketitle
 
 \begin{abstract}
-Offline knowledge distillation replaces a live teacher with a stored table of compressed targets. The student already holds the class label of every training image, and in a trained classifier the label determines most of the teacher's feature vector. We ask how many bits per image that label is worth. An ideal code can gain at most $\log_2 K$ bits from it. We show that practical codes can be far from this. We prove a sharp upper bound for optimized additive vector codes, which is about $\log_2 K$ when a codebook has at least as many words as there are classes and grows steeply when it has fewer, and a lower bound, set by the spectrum of the features, for scalar codes that spend equal bits on every retained dimension. On $15$ public CIFAR-100 networks, the label is worth $3$ to $7$ bits to a residual vector quantizer with $256$ words and $28$ to $246$ bits to a scalar code with optimized bit allocation. For scalar codes we also predict the effect of conditioning on distortion with no fitted parameters ($0.34\%$ median error) and show why, at low rates, the class means should be removed before PCA. Class identity also matters to the student. At four bytes per image, a class-blind scalar table trains students no better than no teacher, and conditioning before PCA improves on it by $5.1$ and $2.3$ points on two teacher-student pairs (one seed).
+Offline knowledge distillation replaces a live teacher with a stored table of compressed targets. The student already holds the class label of every training image, and in a trained classifier the label determines most of the teacher's feature vector. We ask how many bits per image that label is worth. An ideal code can gain at most $\log_2 K$ bits from it. We show that practical codes can be far from this. We prove a sharp upper bound for optimized additive vector codes, which is about $\log_2 K$ when a codebook has at least as many words as there are classes and grows steeply when it has fewer, and a lower bound, set by the spectrum of the features, for scalar codes that spend equal bits on every retained dimension. On $15$ public CIFAR-100 networks, the label is worth $3$ to $7$ bits to a residual vector quantizer with $256$ words and $28$ to $246$ bits to a scalar code with optimized bit allocation. For scalar codes we also predict the effect of conditioning on distortion with no fitted parameters ($0.34\%$ median error) and show why, at low rates, the class means should be removed before PCA. The class means also decide what a student learns. In a final experiment with predictions fixed in advance, three new seeds and a single evaluation of the test set, class-blind scalar tables of four bytes per image train students no better than no teacher on two teacher-student pairs. Conditioning before PCA improves on the class-blind table of equal rank by $3.7$ and $2.4$ points, and a vector code without labels does as well.
 \end{abstract}
 
 \keywords{knowledge distillation \and quantization \and rate-distortion \and neural collapse \and conditional source coding}
@@ -85,11 +85,11 @@ Knowledge distillation usually keeps the teacher in memory and runs it on every 
 
 Compressing the table is an unusual coding problem, because the receiver already holds part of the message. Every training image comes with its class label, and in a trained classifier the label says a great deal about the teacher's features, which gather around their class means~\citep{papyan2020prevalence}. A code that ignores the label pays for this information again. This paper asks how much it pays.
 
-Information theory gives a short answer for an ideal code: naming one of $K$ classes takes $\log_2 K$ bits, so the label cannot be worth more~\citep{gray1973new}. For $100$ classes that is $6.6$ bits. We find that practical codes can be far from this. A vector code pays for each codeword it needs to name the class, and with more words than classes it behaves almost like the ideal code. A scalar code pays for each dimension that the class means occupy, and the label can save it more than $200$ bits per image. At a few bytes per image, a code that loses the class gives the student targets that are no better than none.
+Information theory gives a short answer for an ideal code: naming one of $K$ classes takes $\log_2 K$ bits, so the label cannot be worth more~\citep{gray1973new}. For $100$ classes that is $6.6$ bits. We find that practical codes can be far from this. A vector code pays for each codeword it needs to name the class, and with more words than classes it behaves almost like the ideal code. A scalar code pays for each dimension that the class means occupy, and the label can save it more than $200$ bits per image. At a few bytes per image, a code that distorts the class means gives the student targets that are no better than none.
 \begin{enumerate}\setlength{\itemsep}{2pt}
     \item \textbf{The value of a label.} We define it as the number of bits saved at equal distortion and bound it for additive vector codes from above and for scalar codes from below (Theorem~\ref{thm:value}). On $15$ public networks it is $3$ to $7$ bits for a residual vector quantizer with $256$ words and $28$ to $246$ bits for scalar codes. It rises steeply when a codebook has fewer words than there are classes, in line with the bound.
     \item \textbf{Scalar codes explained.} For the scalar codes used in practice we predict the gain from conditioning with no fitted parameters, to $0.34\%$ median error on the public networks. At low rates, removing the class means before PCA instead of after it removes a second error term (Theorem~\ref{thm:prepca}).
-    \item \textbf{Consequences for students.} At four bytes per image, a class-blind scalar table trains students no better than no teacher. Tables that secure class identity, through the label, a stored cluster index or a vector codebook, train students $2$ to $5$ points better than the class-blind one. On one of two pairs their gain over no teacher is not resolved. We fixed predictions before training and report the ones that failed.
+    \item \textbf{Consequences for students.} We fixed five predictions, trained $48$ students on three new seeds, and evaluated the test set once. All five hold. At four bytes per image, tables that preserve the class means, through the label or a vector codebook, beat class-blind scalar tables in $47$ of $48$ matched comparisons, and the class-blind tables are no better than no teacher. The students lose accuracy on the classes whose means the code distorts. On one of the two pairs the gain over no teacher is small and not resolved by three seeds.
 \end{enumerate}
 
 % ============================================================================
@@ -222,52 +222,56 @@ Figure~\ref{fig:total} compares the options at equal \emph{total} size, because 
 \label{sec:students}
 % ============================================================================
 
-We train students from the stored tables with Z-score KD~\citep{sun2024logit} at $T=2$ and weight $9$ plus cross-entropy. All runs use a 45k/5k split of the CIFAR-100 training set, and we report final-epoch accuracy on the 5k held-out images. Unless noted, comparisons use one matched seed. Intervals and $p$-values cover image sampling only, not training randomness, and Pre-PCA and class means both moved by about $1.5$ points between seeds $42$ and $123$ on ResNet-8$\times$4. The two moved together, so differences at a matched seed are steadier than single accuracies. We interpret only gaps that are large or repeated.
+We train students from the stored tables with Z-score KD~\citep{sun2024logit} at $T=2$ and weight $9$ plus cross-entropy. All runs use $45{,}000$ CIFAR-100 training images, and we report final-epoch accuracy. We developed the method on seeds $42$ and $123$ with the other $5{,}000$ training images held out (Appendix~\ref{app:students}). For the comparison below we then fixed eight targets, three new seeds and five predictions, trained all $48$ students, and evaluated the CIFAR-100 test set once.
 
 \begin{table}[t]
 \centering
-\caption{\textbf{Students trained from low-rate tables (held-out top-1, seed 42).} Sizes include shared tables. The three italic groups at the bottom secure class identity in different ways. Class means are counted as INT8 logits. The ResNet-20 run stored them in FP16 ($20$\,KiB). Blank entries were not run.}
+\caption{\textbf{Students trained from low-rate tables: CIFAR-100 test top-1, mean and standard deviation over three seeds.} Sizes include shared tables. Class means are counted as INT8 logits. The last six use $4$ bytes per image.}
 \label{tab:students}
 \footnotesize
-\setlength{\tabcolsep}{4.5pt}
+\setlength{\tabcolsep}{5pt}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
  & & \multicolumn{2}{c}{R32$\times$4 $\rightarrow$ R8$\times$4} & \multicolumn{2}{c}{R56 $\rightarrow$ R20} \\
 \cmidrule(lr){3-4}\cmidrule(l){5-6}
 Stored target & Size (KiB) & Z-KL & Top-1 & Z-KL & Top-1 \\
 \midrule
-No teacher & 0 & & 71.48 & & 67.92 \\
-Class means only & 10 & 0.090 & 74.48 & 0.202 & 67.20 \\
+No teacher & 0 & & $71.96_{\pm 0.46}$ & & $67.99_{\pm 0.61}$ \\
+Class means only & 10 & 0.090 & $73.95_{\pm 0.33}$ & 0.201 & $67.03_{\pm 0.56}$ \\
 \midrule
-\multicolumn{6}{@{}l}{\emph{Class identity not secured}} \\
-Scalar, class-blind (Global) & 197 & 0.950 & 70.70 & 0.260 & 66.48 \\
-Scalar, label after PCA (Post-PCA) & 199 & 0.854 & 71.44 & 0.216 & 66.28 \\
-\midrule
-\multicolumn{6}{@{}l}{\emph{From the label}} \\
-Scalar, class means kept, blind basis (Mid-PCA) & 207 & 0.048 & 75.08 & 0.081 & \\
-Scalar, label before PCA (Pre-PCA) & 207 & 0.045 & 75.82 & 0.082 & 68.76 \\
-\multicolumn{6}{@{}l}{\emph{From a stored cluster index}} \\
-$k$-means index and scalar residual & 222 & 0.046 &  & 0.089 & 68.56 \\
-\multicolumn{6}{@{}l}{\emph{From a vector codebook}} \\
-Residual VQ, 2 bytes per row & 149 & 0.051 &  & 0.112 & 68.50 \\
-Residual VQ, 4 bytes per row & 298 & 0.037 & 74.02 & 0.063 & 69.04 \\
-\midrule
-High-rate class-residual scalar & 1538 / 745 & 0.007 & 75.30 & 0.016 & 69.50 \\
+Scalar, class-blind (Global) & 197 & 0.950 & $70.54_{\pm 0.30}$ & 0.260 & $66.32_{\pm 0.45}$ \\
+Scalar, class-blind, optimized allocation & 198 & 0.770 & $71.74_{\pm 0.24}$ & 0.222 & $67.83_{\pm 0.63}$ \\
+Scalar, class means kept, blind basis (Mid-PCA) & 207 & 0.048 & $74.18_{\pm 0.23}$ & 0.081 & $68.56_{\pm 0.21}$ \\
+Scalar, label before PCA (Pre-PCA) & 207 & 0.045 & $74.22_{\pm 0.08}$ & 0.082 & $68.76_{\pm 0.15}$ \\
+Residual VQ, no label & 298 & 0.037 & $74.48_{\pm 0.33}$ & 0.063 & $68.91_{\pm 0.39}$ \\
+Residual VQ, label & 307 & 0.028 & $74.75_{\pm 0.18}$ & 0.055 & $69.39_{\pm 0.21}$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Tables that miss the class do not help.}
-At rank 16 the class-blind scalar table trains students no better than no teacher on either pair (Table~\ref{tab:students}). On ResNet-20 it is $1.4$ points worse ($p = 0.018$). Using the label after PCA does not repair this. Mid-PCA isolates the reason on ResNet-8$\times$4. It differs from Post-PCA only in that it stores the class means at full dimension, and it raises accuracy from $71.44$ to $75.08$ ($p < 10^{-9}$).
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_students.pdf}
+\caption{\textbf{Final experiment on the CIFAR-100 test set.} (a,\,b)~Difference from training without a teacher at the same seed. Open circles are seeds and filled circles are means. (c)~The class-blind scalar code hurts the classes whose means it distorts. Each faint point is one class, averaged over seeds. The horizontal axis is the relative squared error of the decoded class mean on training images, and lines join averages over quarters of the classes.}
+\label{fig:students}
+\end{figure}
 
-\paragraph{Tables that secure it train better students.}
-Conditioning before PCA gains $5.12$ and $2.28$ points over the class-blind table at nearly the same size (both $p < 10^{-3}$). We had predicted a gain of at least one point on the first pair before training. For the second pair we had fixed a different prediction, that Pre-PCA would beat Post-PCA by less than one point, and it failed: the gap is $2.48$. The label is not the only route. A residual vector quantizer without it gains $3.32$ and $2.56$ points over the class-blind scalar table with the same $4$ bytes per row, again as predicted ($p < 10^{-4}$). On ResNet-20 a label-free table of $149$\,KiB, smaller than the class-blind one, still gains $2.02$ points, and replacing the label by a $k$-means index costs $0.20$ points ($95\%$ interval $-0.94$ to $1.34$). On ResNet-8$\times$4 the label-free vector code finishes $1.80$ points below Pre-PCA, outside the margin of $1.1$ that we had fixed and in spite of its lower Z-KL. One seed does not tell whether this gap is real.
+All five predictions hold (Table~\ref{tab:students}, Figure~\ref{fig:students}). (1)~On both pairs every table that keeps the class means has a higher mean than both class-blind scalar tables. (2)~Pre-PCA gains at least $2$ points over Global on ResNet-8$\times$4 and at least $1$ on ResNet-20. (3)~The label changes the residual vector code by less than one point. (4)~Pre-PCA has a higher mean than class means alone. (5)~Neither class-blind table is more than half a point above no teacher. On the held-out images, our secondary metric, prediction (4) fails on ResNet-8$\times$4 by $0.24$ points and the others hold.
 
-\paragraph{Class means are a strong baseline for one student.}
-A $10$\,KiB table of class means carries no information about individual images. It raises ResNet-8$\times$4 from $71.48$ to $74.48$ ($p < 10^{-6}$), close to the best low-rate tables. Pre-PCA stays ahead of it by $1.34$ and $1.16$ points at seeds $42$ and $123$. Class means do nothing for ResNet-20, also at a lower distillation weight ($68.06$ against $67.92$). One difference is fit: without a teacher, ResNet-8$\times$4 reaches $95.6\%$ training accuracy and ResNet-20 reaches $84.6\%$. Class-level targets are known to help~\citep{tang2020understanding,zhang2021ols}, and we recommend reporting them as a baseline for any offline method.
+\paragraph{Class-blind scalar tables do not help.}
+The class-blind table of rank 16 leaves students $1.42$ and $1.67$ points below no teacher. Optimizing its bit allocation repairs this but gains nothing over no teacher ($-0.22$ and $-0.16$). Tables that keep the class means beat the class-blind ones in $47$ of $48$ comparisons at matched seeds. Conditioning before PCA gains $3.67$ and $2.44$ points over the class-blind table of the same rank ($95\%$ intervals over seeds $3.00$ to $4.34$ and $1.49$ to $3.40$). Mid-PCA shows where the gain comes from. It keeps the class-blind basis and only adds the stored class means, and it comes within $0.04$ and $0.20$ points of Pre-PCA.
 
-\paragraph{Distortion is a guide, not a predictor.}
-Securing the class is not sufficient: class means do so exactly and give ResNet-20 nothing. Z-KL separates tables that secure the class from those that do not, but it does not rank the rest. We also proposed a within-class metric and two combined models, fixed their predictions before training, and saw them fail (Appendix~\ref{app:metric}).
+\paragraph{The damage falls on the distorted classes.}
+The class-blind code does not confuse the classes outright. For $99$ of $100$ classes on both pairs, the decoded class mean still has its largest logit at the right class. What it distorts is the rest of the class mean, which tells the student how classes relate. The cost follows this distortion (Figure~\ref{fig:students}c). On the quarter of classes with the largest error, students trained from the class-blind table score $3.12$ and $3.73$ points below no teacher. On the quarter with the smallest error they score $0.57$ and $0.80$ points above it. The rank correlation over all classes is $-0.53$ and $-0.47$. We added this analysis after the test evaluation, so it is exploratory.
+
+\paragraph{The label is not the only route.}
+A residual vector quantizer without the label matches the label-conditioned scalar code on both pairs ($+0.26$ and $+0.14$ points, not resolved). Adding the label to it changes accuracy by another $0.27$ and $0.49$ points, also within seed noise. This is the small effect that Theorem~\ref{thm:value} suggests for a codebook with more words than classes. The vector code with the label has the highest mean on both pairs. It beats Pre-PCA at every seed, by $0.53$ and $0.63$ points on average, but its codebooks make the table $1.5\times$ as large at this number of images.
+
+\paragraph{How much is left for the image?}
+A $10$\,KiB table of class means says nothing about individual images. For ResNet-8$\times$4 it gives $1.99$ of the $2.26$ points that Pre-PCA gains over no teacher, and the vector codes add $0.53$ and $0.80$ points to it. ResNet-20 is the reverse. Class means alone cost it $0.96$ points, and adding four bytes per image recovers $1.53$ to $2.36$. Its net gain over no teacher is therefore small, $0.57$ to $1.40$ points, and the intervals over three seeds include zero, although $11$ of $12$ runs are positive. One difference between the students is fit: without a teacher, ResNet-8$\times$4 reaches $95.8\%$ training accuracy and ResNet-20 reaches $84.9\%$. Class-level targets are known to help~\citep{tang2020understanding,zhang2021ols}, and we recommend reporting them as a baseline for any offline method.
+
+\paragraph{Distortion orders the tables but does not set the zero.}
+Averaged over seeds, Z-KL ranks the seven targets of ResNet-8$\times$4 in the exact order of their test accuracy, and those of ResNet-20 with two exchanges between neighbors. Several of these gaps are within seed noise. Z-KL does not say when a target is worth using: class means at $0.20$ leave ResNet-20 below no teacher. A metric that ignores the class means, which we proposed earlier, failed its predictions (Appendix~\ref{app:metric}).
 
 % ============================================================================
 \section{Related Work}
@@ -288,7 +292,7 @@ Coding with a variable known to both encoder and decoder is conditional rate-dis
 \label{sec:scaling}
 % ============================================================================
 
-All results are on CIFAR-100-sized problems, and the student comparisons use one seed for most settings. The measured values of the label concern our greedily fitted codebooks, not optimal ones. Our largest gains come from teachers that nearly interpolate their training set. Single-view tables also suffer when students train with stronger augmentation than the stored view~\citep{beyer2022consistent}.
+All results are on CIFAR-100-sized problems. The main student comparison has three seeds, which leaves gaps below about one point open, and one teacher per pair. The remaining student comparisons use one seed. The measured values of the label concern our greedily fitted codebooks, not optimal ones. Our largest gains come from teachers that nearly interpolate their training set. Single-view tables also suffer when students train with stronger augmentation than the stored view~\citep{beyer2022consistent}.
 
 ImageNet-1K is the natural next test, because it reverses the relation between codewords and classes. With $K = 1000$ and the usual $256$ words per codebook, Theorem~\ref{thm:value} allows a value of up to $32$ bits, against $10$ for an ideal code. We have fixed the prediction that a residual quantizer with $256$ words gains more than $\log_2 1000$ bits from the label and one with $4096$ words gains less. The ResNet-34 teacher also misclassifies many training images, which will test the cluster index and the vector code against the label. At $4$ bytes per image the row codes for one view of the full training set take $4.9$\,MiB.
 
@@ -398,6 +402,52 @@ For unlabeled data the state can be a cluster index costing at most $\log_2 K_c$
 
 \section{Further Student Experiments}
 \label{app:students}
+
+\subsection{Development Runs and Earlier Predictions}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Development runs (held-out top-1, seed 42).} Sizes include shared tables. The three italic groups at the bottom secure class identity in different ways. Class means are counted as INT8 logits. The ResNet-20 run stored them in FP16 ($20$\,KiB). Blank entries were not run.}
+\label{tab:students_dev}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{R32$\times$4 $\rightarrow$ R8$\times$4} & \multicolumn{2}{c}{R56 $\rightarrow$ R20} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Stored target & Size (KiB) & Z-KL & Top-1 & Z-KL & Top-1 \\
+\midrule
+No teacher & 0 & & 71.48 & & 67.92 \\
+Class means only & 10 & 0.090 & 74.48 & 0.202 & 67.20 \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{Class identity not secured}} \\
+Scalar, class-blind (Global) & 197 & 0.950 & 70.70 & 0.260 & 66.48 \\
+Scalar, label after PCA (Post-PCA) & 199 & 0.854 & 71.44 & 0.216 & 66.28 \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{From the label}} \\
+Scalar, class means kept, blind basis (Mid-PCA) & 207 & 0.048 & 75.08 & 0.081 & \\
+Scalar, label before PCA (Pre-PCA) & 207 & 0.045 & 75.82 & 0.082 & 68.76 \\
+\multicolumn{6}{@{}l}{\emph{From a stored cluster index}} \\
+$k$-means index and scalar residual & 222 & 0.046 &  & 0.089 & 68.56 \\
+\multicolumn{6}{@{}l}{\emph{From a vector codebook}} \\
+Residual VQ, 2 bytes per row & 149 & 0.051 &  & 0.112 & 68.50 \\
+Residual VQ, 4 bytes per row & 298 & 0.037 & 74.02 & 0.063 & 69.04 \\
+\midrule
+High-rate class-residual scalar & 1538 / 745 & 0.007 & 75.30 & 0.016 & 69.50 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These runs use one or two seeds and the $5{,}000$ held-out images. Intervals and $p$-values cover image sampling only, not training randomness. Pre-PCA and class means both moved by about $1.5$ points between seeds $42$ and $123$ on ResNet-8$\times$4, so single accuracies in Table~\ref{tab:students_dev} are less reliable than those of Table~\ref{tab:students}.
+
+\paragraph{Label after PCA.}
+Post-PCA uses the label but discards the part of the class means outside the retained basis. It trains students no better than the class-blind table on either pair. Mid-PCA differs from it only in storing the class means at full dimension, and raises ResNet-8$\times$4 from $71.44$ to $75.08$ ($p < 10^{-9}$).
+
+\paragraph{Smaller tables and a cluster index.}
+On ResNet-20 a label-free residual quantizer of $149$\,KiB, smaller than the class-blind scalar table, gains $2.02$ points over it. Replacing the label by a $k$-means index costs $0.20$ points ($95\%$ interval $-0.94$ to $1.34$).
+
+\paragraph{Predictions fixed before these runs.}
+We had predicted that Pre-PCA would beat Global by at least one point on ResNet-8$\times$4, which held ($5.12$ points). For ResNet-20 we had predicted that Pre-PCA would beat Post-PCA by less than one point, and this failed ($2.48$). We had predicted that the label-free vector code would beat Global by $3$ and $1$ points, which held ($3.32$ and $2.56$), and that it would finish within $1.1$ points of Pre-PCA on both pairs. This failed on ResNet-8$\times$4 at seed $42$ ($-1.80$). The three seeds of the final experiment do not show such a gap ($+0.26$).
 
 \begin{table}[t]
 \centering

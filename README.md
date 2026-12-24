@@ -14,12 +14,25 @@ The codec subtracts the centroid of a conditioning state (the class label, a cor
 - **The gain from conditioning is predictable.** It depends on the within-class energy fraction and the distribution of feature norms. On 15 public CIFAR-100 networks from five families, evaluated with criteria fixed in advance, the median error is 0.34% (maximum 1.71%), against 12.6% (90.6%) for the simple estimate $1/\rho_r$. Nothing is fitted. Over 23 checkpoints of our own training runs it is 0.60% (3.60%). The gain can shrink while neural collapse deepens, and the predictor follows that too.
 - **At low rates, condition before PCA.** On ResNet-32×4 at ranks 8 to 32 this lowers training KL by 17 to 22× relative to a global code. At least 97% of the reduction in truncation error over post-PCA conditioning is class-centroid energy that PCA would have dropped.
 - **A conditioning state has a value and a price.** It pays when the scalar bits it saves, $\frac{r}{2}\log_2 G$, exceed $H(S\mid Y)$. For corrupted labels this leads to an exception index that keeps clean-label fidelity at up to 40% corruption (1.7 bits per row at 10%).
-- **The gain reaches the student.** For ResNet-32×4→ResNet-8×4 at about 4 bytes per image (seed 42), conditioning before PCA trains a student to 75.82%. A class-blind code of the same rank gives 70.70%, no better than no teacher (71.48%), and conditioning after PCA gives 71.44%. On ResNet-56→ResNet-20 the same comparison gives 68.76% against 66.48% and 66.28%. At seed 123 the two drop together (74.22% and 73.06%), so Pre-PCA leads class means by 1.34 and 1.16 points at matched seeds. Class means alone (10 KiB) give 74.48%, so they are a baseline worth reporting, although they do not help ResNet-56→ResNet-20.
-- **The label is not the only way to secure the class.** On ResNet-56→ResNet-20 (seed 42), a label-free residual vector quantizer gives 69.04% at 4 bytes per image and 68.50% at 2 bytes, and a stored k-means index gives 68.56%, against 68.76% with the label and 66.48% for the class-blind scalar code. On ResNet-32×4→ResNet-8×4 the 4-byte vector code gives 74.02%, below the label-conditioned code (75.82%).
-- **A metric that failed its test.** A within-class logit cosine ordered eight ResNet-20 runs almost perfectly, so we locked its predictions for the runs above in [`artifacts/prereg_student_ranking.json`](artifacts/prereg_student_ranking.json). Four of five hypotheses failed, because the metric ignores damage to the class means. The one about Pre-PCA beating the class-blind code held.
+- **Class-blind scalar tables do not help students, and the reason is the class means.** We fixed eight targets, three new seeds and five predictions in [`artifacts/prereg_final_matrix.json`](artifacts/prereg_final_matrix.json), trained 48 students, and evaluated the CIFAR-100 test set once. All five predictions hold on the test set; one of them (Pre-PCA above class means on ResNet-8×4) fails on the held-out images. Tables that keep the class means beat class-blind scalar tables in 47 of 48 comparisons at matched seeds. Students lose accuracy mainly on the classes whose means the class-blind code distorts.
+
+  | Stored target | Size (KiB) | R32×4→R8×4 | R56→R20 |
+  | :--- | ---: | ---: | ---: |
+  | No teacher | 0 | 71.96 ± 0.46 | 67.99 ± 0.61 |
+  | Class means only | 10 | 73.95 ± 0.33 | 67.03 ± 0.56 |
+  | Scalar, class-blind | 197 | 70.54 ± 0.30 | 66.32 ± 0.45 |
+  | Scalar, class-blind, optimized allocation | 198 | 71.74 ± 0.24 | 67.83 ± 0.63 |
+  | Scalar, class means kept, blind basis | 207 | 74.18 ± 0.23 | 68.56 ± 0.21 |
+  | Scalar, label before PCA | 207 | 74.22 ± 0.08 | 68.76 ± 0.15 |
+  | Residual VQ, no label | 298 | 74.48 ± 0.33 | 68.91 ± 0.39 |
+  | Residual VQ, label | 307 | 74.75 ± 0.18 | 69.39 ± 0.21 |
+
+  Test top-1, mean and standard deviation over three seeds. On ResNet-56→ResNet-20 the gain over no teacher is not resolved by three seeds. On ResNet-32×4→ResNet-8×4 the 10 KiB table of class means already gives most of the gain.
+- **The label is not the only way to keep the class.** A residual vector quantizer without labels matches the label-conditioned scalar code on both pairs.
+- **A metric that failed its test.** A within-class logit cosine ordered eight ResNet-20 runs almost perfectly, so we locked its predictions for later runs in [`artifacts/prereg_student_ranking.json`](artifacts/prereg_student_ranking.json). Four of five hypotheses failed, because the metric ignores damage to the class means. The one about Pre-PCA beating the class-blind code held.
 - **Without labels, bit width trades against rank.** For BGE-large at 32 bytes per sentence the theory selects 2 bits at rank 128. The students match those trained on an 8× larger FP16 cache.
 
-Limits: CIFAR-100 codec comparisons currently use one seed on a 5k validation split, the largest KL ratios come from teachers that nearly interpolate their training set, and ImageNet-1K has not been run.
+Limits: the main student comparison has three seeds and one teacher per pair, other student comparisons use one seed, the largest KL ratios come from teachers that nearly interpolate their training set, and ImageNet-1K has not been run.
 
 ---
 
@@ -69,6 +82,12 @@ python main.py
 # 3. Low-rate student arms, then score the locked predictions (predict_student_ranking.py --score)
 python scripts/run_breakthrough_probes.py --stage r32x4_lowrate_prepca --seeds 42
 
+# Final matrix: 8 targets x 3 seeds x 2 pairs, then one evaluation of the test set and its statistics
+python scripts/run_breakthrough_probes.py --stage r32x4_lowrate_prepca --seeds 456 789 1000 --only bt_r8x4_{ce,class_mean,glob_r16_ro,alloc32_global,mid_pca_r16_ro,pre_pca_r16_ro,rvq4_global,rvq4_class}
+python scripts/run_breakthrough_probes.py --stage r56_breakthroughs --seeds 456 789 1000 --only bt_r20_{ce,class_mean,glob_r16_ro,alloc32_global,mid_pca_r16_ro,pre_pca_r16_ro,rvq4_global,rvq4_class}
+python scripts/evaluate_final_matrix.py --evaluate   # refuses to run if its result file exists
+python scripts/analyze_final_matrix.py
+
 # 4. Run confirmatory 3-seed unified Z-KD matrices (leak-free FINAL-epoch teachers)
 python scripts/run_icml_confirmatory.py --stage teachers
 python scripts/run_icml_confirmatory.py --stage stl10_confirm
@@ -110,6 +129,8 @@ cosine-similarity-distillation/
 │   ├── generate_icml_figures.py          # Generates the vector figures from artifacts/*.json
 │   ├── run_cifar_cuda_port_check.py      # Cloud-GPU pre-flight FP32/BF16 port check
 │   ├── run_imagenet_colab.py             # Memory-safe streaming ImageNet-1K suite (Pre-PCA + min_kl + mixed-bit)
+│   ├── evaluate_final_matrix.py          # Single test-set evaluation of the final matrix and its locked predictions
+│   ├── analyze_final_matrix.py           # Paired statistics and per-class damage from the saved predictions
 │   ├── predict_student_ranking.py        # Locks and scores predictions of student accuracy
 │   ├── verify_external_teachers.py       # Predictor test on third-party CIFAR-100 networks
 │   ├── verify_icml_unified_metrics.py    # WC-Cos, Pre-PCA terms, label-noise repairs, phase diagram
