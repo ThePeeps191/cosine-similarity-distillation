@@ -29,6 +29,7 @@ from simhash_csd.models import get_model  # noqa: E402
 
 LOCK = "artifacts/prereg_final_matrix.json"
 OUT = "artifacts/summary_icml_final_matrix.json"
+PREDICTIONS = "artifacts/final_matrix_test_predictions.npz"  # so per-image statistics never need a second pass
 PAIRS = {"r32x4_r8x4": ("bt_r8x4_", "resnet8x4"), "r56_r20": ("bt_r20_", "resnet20")}
 MEAN = torch.tensor([0.5071, 0.4867, 0.4408]).view(1, 3, 1, 1)
 STD = torch.tensor([0.2675, 0.2565, 0.2761]).view(1, 3, 1, 1)
@@ -109,10 +110,12 @@ def main() -> None:
     if not seeds:
         raise SystemExit("no complete seed")
     test_x, test_y = _load_raw_cifar100("./data", train=False)
+    preds = {f"{p}/{a}/{s}": predict(_base(p, a, s) + "_last.pth", PAIRS[p][1], test_x).astype(np.uint8) for p in PAIRS for a in arms for s in seeds}
+    np.savez_compressed(PREDICTIONS, labels=test_y.numpy().astype(np.uint8), **preds)
     res: dict[str, Any] = {"seeds": seeds, "n_test": len(test_y), "accuracy": {}}
     for pair in PAIRS:
         res["accuracy"][pair] = {
-            arm: {"test": [round(100 * float((predict(_base(pair, arm, s) + "_last.pth", PAIRS[pair][1], test_x) == test_y.numpy()).mean()), 2) for s in seeds],
+            arm: {"test": [round(100 * float((preds[f"{pair}/{arm}/{s}"] == test_y.numpy()).mean()), 2) for s in seeds],
                   "held_out": [round(held_out((pair, arm, s)), 2) for s in seeds]}
             for arm in arms}
     for split in ("test", "held_out"):
