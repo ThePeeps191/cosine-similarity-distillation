@@ -119,28 +119,32 @@
     },
     "bt_r8x4_mid_pca_r16_ro": {
       "cfg_hash": "17704e8ef765",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         42,
-        456
+        456,
+        789
       ],
       "seed_map": {
         "42": 75.08,
-        "456": 73.82
+        "456": 73.82,
+        "789": 73.68
       },
       "sec_map": {
         "42": 19.12,
-        "456": 18.98
+        "456": 18.98,
+        "789": 19.2
       },
-      "val_last_mean": 74.45,
-      "val_last_std": 0.89,
+      "val_last_mean": 74.19,
+      "val_last_std": 0.77,
       "per_seed_val_last": [
         75.08,
-        73.82
+        73.82,
+        73.68
       ],
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
-      "sec_per_epoch": 19.05
+      "sec_per_epoch": 19.1
     },
     "bt_r8x4_pre_pca_r16_ro": {
       "cfg_hash": "ee55999fa832",
