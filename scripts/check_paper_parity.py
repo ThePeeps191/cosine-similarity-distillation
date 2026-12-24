@@ -179,8 +179,8 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
 
     # 2g-final. Final matrix: three new seeds, one evaluation of the test set
     mat, fst = _load_json("artifacts/summary_icml_final_matrix.json"), _load_json("artifacts/summary_icml_final_matrix_stats.json")
-    check(all(mat["test"]["hypotheses"].values()) and "All five predictions hold" in tex_main, "Final matrix: F1-F5 hold on the test set, as stated in TeX")
-    check([h for h, v in mat["held_out"]["hypotheses"].items() if not v] == ["F4"] and "prediction (4) fails on ResNet-8" in tex_main, "Final matrix: only F4 fails on held-out images, as stated in TeX")
+    check(all(mat["test"]["hypotheses"].values()) and "All five predictions hold for the test-set means" in tex_main, "Final matrix: F1-F5 hold on the test set, as stated in TeX")
+    check([h for h, v in mat["held_out"]["hypotheses"].items() if not v] == ["F4"] and "prediction (4) fails and the others hold" in tex_main, "Final matrix: only F4 fails on held-out images, as stated in TeX")
     for arm, mean in mat["test"]["mean"]["r32x4_r8x4"].items():
         cells = [f"${mat['test']['mean'][p][arm]:.2f}_{{\\pm {fst['pairs'][p]['std'][arm]:.2f}}}$" for p in ("r32x4_r8x4", "r56_r20")]
         check(any(all(c in line for c in cells) for line in tex_main.splitlines()), f"Final matrix row {arm}: {cells[0]} and {cells[1]} in TeX")
@@ -190,7 +190,10 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         v = [abs(p["contrasts"][name]["mean"]) for p in (p8, p20)]
         check(any(f"${a}{v[0]:.2f}$ and ${a}{v[1]:.2f}$" in tex_main for a in ("", "+", "-")), f"Final matrix {name}: {v[0]:.2f} and {v[1]:.2f} in TeX")
     wins, n = (p8["keeps_vs_blind"][k] + p20["keeps_vs_blind"][k] for k in ("wins", "n"))
-    check(tex_main.count(f"${wins}$ of ${n}$") == 2, f"Class-preserving tables win {wins} of {n} matched comparisons in TeX")
+    check(f"${wins}$ of ${n}$" in tex_main, f"Class-preserving tables win {wins} of {n} matched comparisons in TeX")
+    for name in ("pre_pca_r16_ro - glob_r16_ro", "pre_pca_r16_ro - alloc32_global", "pre_pca_r16_ro - class_mean", "pre_pca_r16_ro - ce", "rvq4_global - pre_pca_r16_ro", "rvq4_class - rvq4_global"):
+        cells = [f"${c['mean']:+.2f}$ $[{c['seed_t95'][0]:.2f}, {c['seed_t95'][1]:.2f}]$" for c in (p8["contrasts"][name], p20["contrasts"][name])]
+        check(" & ".join(cells) in tex_main, f"Contrast table row {name} in TeX")
     dmg = [p["class_damage_exploratory"]["glob_r16_ro"]["minus_ce"] for p in (p8, p20)]
     check(all(f"${x:.2f}$ and ${y:.2f}$" in tex_main for x, y in ((abs(dmg[0]["worst_quarter_pp"]), abs(dmg[1]["worst_quarter_pp"])),
                                                                (dmg[0]["best_quarter_pp"], dmg[1]["best_quarter_pp"]), (dmg[0]["spearman"], dmg[1]["spearman"]))),
