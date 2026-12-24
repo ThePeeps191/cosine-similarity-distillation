@@ -7,32 +7,36 @@
   "candidates": {
     "bt_r8x4_ce": {
       "cfg_hash": "14b8341251fa",
-      "n_seeds": 3,
+      "n_seeds": 4,
       "seeds": [
         42,
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "42": 71.48,
         "456": 71.66,
-        "789": 72.08
+        "789": 72.08,
+        "1000": 71.62
       },
       "sec_map": {
         "42": 19.96,
         "456": 18.98,
-        "789": 18.83
+        "789": 18.83,
+        "1000": 18.96
       },
-      "val_last_mean": 71.74,
-      "val_last_std": 0.31,
+      "val_last_mean": 71.71,
+      "val_last_std": 0.26,
       "per_seed_val_last": [
         71.48,
         71.66,
-        72.08
+        72.08,
+        71.62
       ],
       "storage_bytes": 0,
       "storage_str": "0 B",
-      "sec_per_epoch": 19.26
+      "sec_per_epoch": 19.18
     },
     "bt_r8x4_class_mean": {
       "cfg_hash": "7a4e3e77ed4d",
