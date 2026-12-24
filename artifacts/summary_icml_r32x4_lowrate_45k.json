@@ -263,28 +263,32 @@
     },
     "bt_r8x4_rvq4_class": {
       "cfg_hash": "9f63d6535761",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 74.5,
-        "789": 74.3
+        "789": 74.3,
+        "1000": 73.96
       },
       "sec_map": {
         "456": 19.1,
-        "789": 19.25
+        "789": 19.25,
+        "1000": 19.24
       },
-      "val_last_mean": 74.4,
-      "val_last_std": 0.14,
+      "val_last_mean": 74.25,
+      "val_last_std": 0.27,
       "per_seed_val_last": [
         74.5,
-        74.3
+        74.3,
+        73.96
       ],
       "storage_bytes": 314848,
       "storage_str": "307.47 KB",
-      "sec_per_epoch": 19.18
+      "sec_per_epoch": 19.2
     }
   }
 }
