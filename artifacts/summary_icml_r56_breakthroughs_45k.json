@@ -199,28 +199,32 @@
     },
     "bt_r20_ce": {
       "cfg_hash": "db8b81782502",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 68.08,
-        "789": 67.96
+        "789": 67.96,
+        "1000": 68.18
       },
       "sec_map": {
         "456": 6.95,
-        "789": 6.88
+        "789": 6.88,
+        "1000": 6.95
       },
-      "val_last_mean": 68.02,
-      "val_last_std": 0.08,
+      "val_last_mean": 68.07,
+      "val_last_std": 0.11,
       "per_seed_val_last": [
         68.08,
-        67.96
+        67.96,
+        68.18
       ],
       "storage_bytes": 0,
       "storage_str": "0 B",
-      "sec_per_epoch": 6.92
+      "sec_per_epoch": 6.93
     },
     "bt_r20_class_mean": {
       "cfg_hash": "610ec8072070",
