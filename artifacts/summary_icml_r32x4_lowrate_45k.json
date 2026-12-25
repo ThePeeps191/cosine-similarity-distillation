@@ -342,24 +342,28 @@
     },
     "bt_r8x4_err_same": {
       "cfg_hash": "9f63d6535761",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        456
+        456,
+        789
       ],
       "seed_map": {
-        "456": 72.18
+        "456": 72.18,
+        "789": 72.38
       },
       "sec_map": {
-        "456": 18.92
+        "456": 18.92,
+        "789": 18.85
       },
-      "val_last_mean": 72.18,
-      "val_last_std": 0.0,
+      "val_last_mean": 72.28,
+      "val_last_std": 0.14,
       "per_seed_val_last": [
-        72.18
+        72.18,
+        72.38
       ],
       "storage_bytes": 0,
       "storage_str": "0 B",
-      "sec_per_epoch": 18.92
+      "sec_per_epoch": 18.89
     },
     "bt_r8x4_err_flip": {
       "cfg_hash": "9f63d6535761",
