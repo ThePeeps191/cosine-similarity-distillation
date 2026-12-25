@@ -394,11 +394,7 @@ Table~\ref{tab:law_regimes} covers convolutional and transformer teachers. The p
 \paragraph{Checkpoints.}
 We then evaluated $23$ checkpoints from three training runs (Figure~\ref{fig:longit}). Neural collapse is usually summarized by $\mathrm{NC}_1 = \frac{1}{K}\operatorname{tr}(\Sigma_W\Sigma_B^+)$, which weights each between-class direction by its inverse eigenvalue. A scalar quantizer responds instead to the ratio of energies $\rho_r$ and to norm dispersion, so the two can disagree. On STL-10 between epochs 50 and 75, $\mathrm{NC}_1$ falls from $2.68$ to $0.90$ while $\rho_r$ rises from $0.405$ to $0.426$, and the gain shrinks. The same happens on CIFAR-100 ResNet-56 between epochs 10 and 25. The predictor follows both reversals. Its relative error over all checkpoints is $0.60\%$ median, $0.87\%$ mean and $3.60\%$ maximum. The corresponding errors of $1/\rho_r$ are $1.95\%$, $3.10\%$ and $16.03\%$, and the predictor is closer on $17$ of $23$ checkpoints.
 
-\paragraph{Other code families.}
-Conditioning also helps codecs that store logits directly. Subtracting class-mean logits before top-$k$ sparsification cuts Z-KL by $7.5\times$ on ResNet-32$\times$4 and $5.1\times$ on ResNet-56, and mixed-bit PCA of residual logits has the lowest training Z-KL of any codec we tested when only logits are needed ($0.0014$ and $0.0089$). Flat-tail top-$k$ caches have a floor that no value precision can remove: matching the residual feature code would require keeping $54$ of $100$ classes on ResNet-32$\times$4 and $52$ on ResNet-56, at budgets that pay for $14$ and $6$ (Theorem~\ref{thm:sparse_lower}, Appendix~\ref{app:sparse_bytes}).
-
-
-\section{Corrupted Labels and Unlabeled Data}
+\section{Corrupted Labels}
 \label{app:corrupted}
 
 \begin{figure}[t]
@@ -414,10 +410,6 @@ If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly ov
 
 
 A one-bit repair stores, for each row, whether the global code has lower KL. It guarantees the better of the two stored codes on every encoded row, but the rows sent to the global code lose the benefit of conditioning. It is better to pay for the state itself. Our \emph{exception index} computes centroids from the given labels, reassigns each row to its nearest centroid, refits once, and stores the new state only where it differs from the label. At $r=16$ this holds training Z-KL at $0.0454$ from $0\%$ to $40\%$ corruption, where the fallback bit rises to $0.133$ at $10\%$ and $0.452$ at $40\%$ (Figure~\ref{fig:state}b). It costs $1.70$ bits per row at $10\%$ corruption with a plain fixed-length code, against an entropy of $0.98$. The experiment corrupts the conditioning labels of a teacher trained on clean ones, so it tests disagreement between label and cluster, not a teacher that has itself learned noisy labels.
-
-\paragraph{No labels.}
-For unlabeled data the state can be a cluster index costing at most $\log_2 K_c$ bits, as in inverted-file and residual quantizers for search~\citep{jegou2011pq,gao2024rabitq}. On 50{,}000 BGE-large sentence embeddings~\citep{xiao2023bge}, replacing a 32-byte global code with a 6-bit $k$-means index and a rank-116 residual code raises reconstruction cosine from $0.8458$ to $0.8567$ at $31.1$ bytes, tables included. The gain is much smaller than with class labels because the clusters explain only $28\%$ of the variance.
-
 
 \section{Further Student Experiments}
 \label{app:students}
@@ -468,192 +460,23 @@ A label-free residual quantizer of $149$\,KiB, smaller than the class-blind scal
 \paragraph{Predictions fixed before these runs.}
 We had predicted that Pre-PCA would beat Global by at least one point on ResNet-8$\times$4, which held ($5.12$ points). For ResNet-20 we had predicted that Pre-PCA would beat Post-PCA by less than one point, and this failed ($2.48$). We had predicted that the label-free vector code would beat Global by $3$ and $1$ points, which held ($3.32$ and $2.56$), and that it would finish within $1.1$ points of Pre-PCA on both pairs. This failed on ResNet-8$\times$4 at seed $42$ ($-1.80$). The three seeds of the final experiment do not show such a gap ($+0.26$).
 
-\begin{table}[t]
-\centering
-\caption{\textbf{Low-rate targets, ResNet-32$\times$4$\rightarrow$ResNet-8$\times$4 (seed 42).} $B$ is the $R^2$ of the class-mean logits after decoding. $\Delta$ is the paired difference from Pre-PCA with a $95\%$ image-bootstrap interval. The rank-124 row is a high-rate reference.}
-\label{tab:r32_lowrate}
-\footnotesize
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-Stored target & Size & Z-KL & $B$ & WC-Cos & Top-1 & $\Delta$ to Pre-PCA \\
-\midrule
-None (cross-entropy) & 0 & & & & 71.48 & \\
-Class means only & 10\,KiB & 0.090 & 0.995 & 0.000 & 74.48 & $-1.34$ $[-2.38, -0.30]$ \\
-\midrule
-Global, $r=16$ & 197\,KiB & 0.950 & 0.586 & 0.471 & 70.70 & $-5.12$ $[-6.24, -4.00]$ \\
-Post-PCA, $r=16$ & 199\,KiB & 0.854 & 0.580 & 0.646 & 71.44 & $-4.38$ $[-5.48, -3.24]$ \\
-Mid-PCA, $r=16$ & 207\,KiB & 0.048 & 0.998 & 0.645 & 75.08 & $-0.74$ $[-1.80, 0.32]$ \\
-Pre-PCA, $r=16$ & 207\,KiB & 0.045 & 0.998 & 0.656 & 75.82 & \\
-\midrule
-Class-residual, $r=124$ & 1.50\,MiB & 0.007 & 1.000 & 0.955 & 75.30 & \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{table}[t]
-\centering
-\caption{\textbf{CIFAR-100 ResNet-56$\rightarrow$ResNet-20, 5k held-out images, final epoch, seed 42.} Z-KL and WC-Cos are measured on training rows. ``+ features'' adds the feature and Gram losses decoded from the same table.}
-\label{tab:r56_factorial}
-\footnotesize
-\begin{tabular}{@{}lrrrrr@{}}
-\toprule
-Stored target & Size & Z-KL & WC-Cos & Logits only & + features \\
-\midrule
-None (cross-entropy) & 0 & & & 67.92 & \\
-\midrule
-Class centroids only & 12\,KiB & 0.201 & 0.000 & 67.00 & \\
-Class-mean logits & 20\,KiB & 0.202 & 0.000 & 67.20 & \\
-Residuals shuffled within class & 745\,KiB & 0.289 & 0.001 & 67.42 & \\
-Top-6 sparse logits & 781\,KiB & 0.601 & 0.416 & 68.20 & \\
-\midrule
-Global 2-bit, $r=16$ & 197\,KiB & 0.260 & 0.631 & 66.48 & \\
-Post-PCA 2-bit, $r=16$ & 199\,KiB & 0.216 & 0.722 & 66.28 & \\
-Pre-PCA 2-bit, $r=16$ & 207\,KiB & 0.082 & 0.715 & 68.76 & \\
-Class-residual top-6 sparse & 694\,KiB & 0.118 & 0.559 & 68.76 & \\
-\midrule
-Global 2-bit, $r=60$ & 739\,KiB & 0.038 & 0.872 & 69.48 & 70.50 \\
-Class-residual 2-bit, $r=60$ & 745\,KiB & 0.016 & 0.946 & 69.50 & 70.78 \\
-Mixed-bit residual logits & 741\,KiB & 0.009 & 0.968 & 69.90 & \\
-FP16 logits & 9.54\,MiB & 0 & 1.000 & 70.62 & \\
-Live teacher & 3.29\,MiB & 0 & 1.000 & 70.20 & \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Metrics That Failed}
+\subsection{A Metric That Failed}
 \label{app:metric}
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=\linewidth]{fig5_students.pdf}
-\caption{\textbf{Student accuracy against distortion (ResNet-56$\rightarrow$ResNet-20, one seed).} (a)~Within-class cosine orders the codecs. (b)~Total Z-KL places label-only targets ahead of the sparse cache, although they do not beat training without a teacher (dashed).}
-\label{fig:rd_student}
-\end{figure}
-
-On ResNet-20, total KL misorders targets: it ranks class means ahead of top-6 sparse logits by a factor of three, although the sparse cache finishes a point higher ($p = 0.10$). This suggested removing the class mean from the metric. Let $z_i$ and $\hat z_i$ be the standardized teacher and decoded logits with class averages $\bar z_{y_i}$ and $\bar{\hat z}_{y_i}$, and define
+On ResNet-20 at seed $42$, total Z-KL ranks class means far ahead of a top-6 sparse cache that trains a better student. This led us to propose the within-class cosine
 \begin{equation}
-    \text{WC-Cos} = \mathbb{E}_N \cos\!\big(z_i - \bar z_{y_i},\; \hat z_i - \bar{\hat z}_{y_i}\big).
+    \text{WC-Cos} = \mathbb{E}_N \cos\!\big(z_i - \bar z_{y_i},\; \hat z_i - \bar{\hat z}_{y_i}\big),
 \end{equation}
-Over the eight targets of Figure~\ref{fig:rd_student}(a), WC-Cos has Spearman correlation $0.98$ and Pearson correlation $0.976$ with accuracy, against $0.76$ and $0.608$ for negative Z-KL. We chose WC-Cos after seeing those results, so we fixed its predictions for the low-rate runs of Table~\ref{tab:r32_lowrate} in advance. They failed. WC-Cos ranks Global above class means, which finish $3.78$ points higher, and places Post-PCA beside Pre-PCA, which finishes $4.38$ points higher. Z-KL orders all five rank-16 and class-mean targets correctly. WC-Cos fails in the same way on ResNet-20 at rank 16, where it again places Post-PCA beside Pre-PCA.
+where $z_i$ and $\hat z_i$ are standardized teacher and decoded logits and bars are class averages. It removes the class means before comparing. Over the eight targets that suggested it, its Spearman correlation with accuracy is $0.98$ and its Pearson correlation is $0.976$. We then fixed its predictions for the low-rate runs on ResNet-8$\times$4, and they failed. WC-Cos places Post-PCA beside Pre-PCA, which finishes $4.38$ points higher, and ranks Global above class means, which finish $3.78$ points higher. Two models that add a cost for distorted class means, also fixed in advance, missed the rank-16 results on ResNet-20 by $1.2$ and $1.5$ points on average. We report these failures because they shaped the rest of the paper: the metric ignored exactly the part of the error that matters most at low rates.
 
-WC-Cos measures per-image signal and is blind to the class means, which Global and Post-PCA distort at rank 16 ($B \approx 0.58$ on ResNet-32$\times$4 and $0.77$ on ResNet-56). We then fitted two models that add a cost for distorted class means, one with the same cost for both students and one with a separate cost, and fixed their predictions before the rank-16 ResNet-20 runs. Both missed, with mean errors of $1.2$ and $1.5$ points. The separate-cost model expected distortion to be harmless where class means do not help. Instead, ResNet-20 gains nothing from accurate class means, yet distorted ones leave it $1.4$ to $1.6$ points below training without a teacher ($p < 0.02$). A misplaced class mean gives the student a wrong target on every image of the class. We therefore have no scalar that predicts accuracy across all targets, but the practical rule is the same for both pairs. A low-rate code should secure the class means first and spend its remaining bits on residuals, which is what Pre-PCA does. At higher rates every codec preserves the class means and the choice matters less: on ResNet-56 at $15$ bytes, residual coding cuts Z-KL by $2.4\times$ relative to Global with no change in logit-only accuracy ($69.50$ against $69.48$).
-
-
-
-\subsection{Feature Losses and Label Noise}
-
-\paragraph{Using the table twice.}
-Because the code stores features, the same bytes can supply a feature loss: an orthogonal training-only projector~\citep{miles2024vkd} and batch Gram matching. This raises accuracy by $1.02$ points for Global ($95\%$ interval $-0.02$ to $2.06$) and $1.28$ for residual codes ($0.16$ to $2.36$). A second seed of the latter gives $70.32$, for a mean of $70.55$, level with FP16 logits at one thirteenth of the size. Shuffling features within class lowers the combined arm to $68.80$, and shuffling the logit branch lowers it to $68.70$ (both $p < 0.001$), so both branches rely on per-image information. The benefit depends on the pair. On ResNet-32$\times$4$\rightarrow$ResNet-8$\times$4 the residual code reaches $75.30$ with logits only and $75.20$ with features added, and as a feature-only target it trails a rank-128 global code ($74.04$ against $74.84$). Logit-only training from the table runs at the speed of plain cross-entropy, $1.55\times$ faster per epoch than the live teacher on ResNet-56, while the combined loss costs slightly more than the live teacher on that small pair.
-
-\paragraph{Noisy labels.}
-With $10\%$ corrupted conditioning labels, ResNet-8$\times$4 falls from $75.40$ to $74.62$ and the fallback bit returns it to $75.04$. This run uses the decoupled KD loss, has one seed, and a paired McNemar test does not separate the last two numbers ($p \approx 0.40$).
-
-\section{Teachers Without Labels, and Few Classes}
-\label{sec:headless}
-% ============================================================================
-
-Embedding models have neither labels nor logits. With $\beta$ bits per row, bit width $b$ fixes the rank at $r = \beta/b$, and quantization noise trades against lost dimensions. Let $\Gamma(b) = \eta_{\beta/b}(1-D_{\mathrm{gain},b})$, where $D_{\mathrm{gain},b}$ is distortion after the best scalar rescaling.
-
-\begin{theorem}[Bits Against Rank]
-\label{thm:spectral_rd}
-For orthonormal $R$ and any decoder $\hat h_i$:
-\begin{enumerate}\setlength{\itemsep}{1pt}
-    \item $\sqrt{\Gamma(b)}$ is the aggregate cosine between $x_i$ and its reconstruction.
-    \item Doubling $b$ and halving $r$ improves $\Gamma$ iff $\log_2(\eta_r/\eta_{r/2}) < q_b = \log_2\frac{1-D_{\mathrm{gain},2b}}{1-D_{\mathrm{gain},b}}$. For Gaussian Lloyd--Max quantizers $q_1, q_2, q_4 = 0.4712, 0.1665, 0.0134$.
-    \item For top-$r$ PCA with $K-1 \le r \le d$, $K - 1 < d$, and within-class energy fraction $\rho$, $\eta_r \ge 1-\rho\frac{d-r}{d-K+1}$.
-\end{enumerate}
-\end{theorem}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\linewidth]{fig6_headless.pdf}
-\caption{\textbf{Bit width against rank at fixed bytes.} (a)~Predicted (dashed) and measured reconstruction cosine. The star adds a $k$-means state to the 2-bit code. (b)~Test Spearman of BERT students trained from BGE-large codes at 32 bytes per sentence; small points are seeds. Fidelity identifies the best code but does not order the rest.}
-\label{fig:headless}
-\end{figure}
-
-\paragraph{BGE-large.}
-At 32 bytes per sentence, $\log_2(\eta_{256}/\eta_{128}) = 0.184$ is below $q_1$ and $\log_2(\eta_{128}/\eta_{64}) = 0.288$ is above $q_2$, so the theorem selects 2 bits at rank 128. The measured cosine peaks there, at $0.8458$ against a predicted $0.8476$. Over $16$ configurations (four bit widths on each of four caches), predicted and measured cosine differ by at most $0.009$. Students distilled into BERT-mini agree on the best code but not on the full order (Table~\ref{tab:boundaries}). By cosine, 4-bit codes should beat 1-bit codes; in training, 1-bit wins. Noise spread over many dimensions seems to hurt a student less than losing dimensions. A direct test is less clear. At matched cosine, isotropic noise trains better students than zero-padded truncation ($70.22$ against $68.96$ Spearman), but truncation without padding does as well as noise ($70.72$ against $70.31$ at matched MSE). The $k$-means state of Section~\ref{sec:state} improves reconstruction without improving the student ($69.94$ against $69.98$).
-
-\begin{table}[t]
-\centering
-\caption{\textbf{BGE-large to BERT-mini, 50k unlabeled sentences, three seeds (mean and standard deviation).} STS-B test Spearman and Pearson; ``Dec.'' removes the 91 test pairs that overlap the distillation text. The four quantized tables take 1.53\,MiB each.}
-\label{tab:boundaries}
-\footnotesize
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}[t]{@{}lrrrr@{}}
-\toprule
-Target & Spearman & Pearson & Dec. & s/epoch \\
-\midrule
-1-bit, $r=256$ & $70.00_{\pm 0.86}$ & $69.02_{\pm 1.22}$ & $68.17_{\pm 0.88}$ & 19.1 \\
-2-bit, $r=128$ & $70.52_{\pm 0.42}$ & $69.79_{\pm 0.41}$ & $68.72_{\pm 0.39}$ & 19.2 \\
-4-bit, $r=64$ & $69.28_{\pm 0.29}$ & $67.85_{\pm 0.26}$ & $67.62_{\pm 0.36}$ & 19.2 \\
-INT8, $r=32$ & $68.45_{\pm 0.33}$ & $65.70_{\pm 0.19}$ & $67.29_{\pm 0.37}$ & 19.1 \\
-\midrule
-FP16, $r=128$ & $70.56_{\pm 0.44}$ & $69.92_{\pm 0.23}$ & $68.72_{\pm 0.45}$ & 19.2 \\
-Live, Gram loss & $69.06_{\pm 0.42}$ & $70.26_{\pm 0.12}$ & $67.05_{\pm 0.47}$ & 134.5 \\
-Live, both losses & $69.11_{\pm 0.33}$ & $68.16$ & $67.27_{\pm 0.40}$ & 153.4 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\paragraph{Few classes.}
-On STL-10 with $K = 10$ (Table~\ref{tab:stl10}), all distilled arms fall between $81.80$ and $82.45$ and gain $1.75$ to $2.40$ points over cross-entropy. The codecs do not separate, although their reconstruction cosines range from $0.88$ to $0.99$. FP16 logits cost only $20$ bytes per image here, so compression has little to offer.
-
-\section{Experimental Protocols and Per-Seed Results}
+\section{Experimental Protocols}
 \label{app:protocols}
 
 \paragraph{Data splits.}
-CIFAR-100 screening and dissection runs use a stratified split of the 50k training images into 45k for training and 5k for validation. Teachers, feature means, PCA bases, centroids and readout tables are fitted on the 45k images only, and the test set is not evaluated during these runs. The $48$ runs of the final experiment use the same split, and their final checkpoints were evaluated on the test set once, after all of them had finished. The CIFAR-100 test set was not untouched before that: an early phase of the project reported test accuracy for students trained on all 50k images with other targets and losses, from the same teacher and student architectures. Seed $456$ was among the seeds of that phase. We then moved to the 45k/5k split. No code, rank, loss weight or seed of the final experiment was chosen on the test set after that change, but we cannot exclude that the early results shaped which ideas we pursued. STL-10 teachers are trained with no intermediate test evaluation. Vision results are final-epoch accuracy, never the best epoch.
+CIFAR-100 screening and dissection runs use a stratified split of the 50k training images into 45k for training and 5k for validation. Teachers, feature means, PCA bases, centroids and readout tables are fitted on the 45k images only, and the test set is not evaluated during these runs. The $48$ runs of the final experiment use the same split, and their final checkpoints were evaluated on the test set once, after all of them had finished. The CIFAR-100 test set was not untouched before that: an early phase of the project reported test accuracy for students trained on all 50k images with other targets and losses, from the same teacher and student architectures. Seed $456$ was among the seeds of that phase. We then moved to the 45k/5k split. No code, rank, loss weight or seed of the final experiment was chosen on the test set after that change, but we cannot exclude that the early results shaped which ideas we pursued. Results are final-epoch accuracy, never the best epoch.
 
-\paragraph{Vision training.}
-CIFAR-100 students follow the 240-epoch schedule of \citet{tian2020crd}: SGD with momentum $0.9$, weight decay $5\times10^{-4}$ (none on the orthogonal projector), batch size $64$, and learning rate $0.05$ divided by ten at epochs 150, 180 and 210. Z-score KD uses $T = 2$ and weight $9$. The combined loss uses $\lambda_{\mathrm{rel}} = 2.5$ for the Gram term and $\lambda_{\mathrm{pt}} = 5.0$ for the projector term. The feature-only global arms use $5.0$ and $10.0$. The label-noise runs of Section~\ref{sec:students} and their clean reference ($75.40$) use decoupled KD~\citep{zhao2022dkd} at $T=4$, $\beta=8$, with the fallback bit chosen by Z-KL at $T=2$. On ResNet-56, epochs take $6.92$\,s with stored logits, $10.72$\,s with the live teacher and $11.88$\,s with the combined loss.
-
-\paragraph{Sentence embeddings.}
-\texttt{BAAI/bge-large-en-v1.5} ($d=1024$) is distilled into \texttt{google/bert\_uncased\_L-4\_H-256\_A-4} on 50k NLI sentences for 5 epochs with AdamW, learning rate $3\times 10^{-4}$, batch size $128$, BF16 autocast and similarity temperature $\tau = 0.07$. Batch order is matched across arms. The projector weight is selected on STS-B dev, and test scores are reported on all $1{,}379$ pairs and on the $1{,}288$ pairs that do not overlap the training text.
-
-\begin{table}[h]
-\centering
-\caption{\textbf{Per-seed results behind Tables~\ref{tab:boundaries} and~\ref{tab:stl10}.}}
-\label{tab:app_perseed}
-\footnotesize
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}llccc|llccc@{}}
-\toprule
-\multicolumn{5}{c|}{BGE-large $\to$ BERT-mini (STS-B Test Spearman)} & \multicolumn{5}{c}{STL-10 R56 $\to$ R20 (Final Top-1 \%)} \\
-Method & Bytes & s=42 & s=123 & s=456 & Method & Bytes & s=42 & s=123 & s=456 \\
-\midrule
-1-bit $r=256$ & 1.53\,MiB & 69.00 & 70.54 & 70.45 & Plain CE & 0\,B & 80.20 & 80.10 & 79.84 \\
-2-bit $r=128$ & 1.53\,MiB & 71.00 & 70.31 & 70.24 & 1-bit $r=128$ & 78.1\,KiB & 82.55 & 81.99 & 81.95 \\
-4-bit $r=64$ & 1.53\,MiB & 69.40 & 69.49 & 68.95 & 2-bit $r=64$ & 78.1\,KiB & 81.90 & 82.20 & 82.95 \\
-INT8 $r=32$ & 1.53\,MiB & 68.22 & 68.83 & 68.31 & 4-bit $r=32$ & 78.1\,KiB & 82.00 & 82.28 & 82.51 \\
-FP16 PCA-128 & 12.2\,MiB & 71.06 & 70.36 & 70.26 & INT8 $r=16$ & 78.1\,KiB & 82.11 & 82.75 & 82.49 \\
-Online Rel. & 1.28\,GB & 68.61 & 69.43 & 69.14 & Res.\ L / U & 74.5\,KiB & 81.47 / 81.60 & 82.34 / 81.70 & 81.96 / 82.11 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\begin{table}[h]
-\centering
-\caption{\textbf{STL-10 ResNet-56 to ResNet-20 ($K=10$), test accuracy at the final epoch, three seeds.}}
-\label{tab:stl10}
-\footnotesize
-\begin{tabular}[t]{@{}lrr@{}}
-\toprule
-Target & Size & Top-1 \\
-\midrule
-Cross-entropy & 0 & $80.05_{\pm 0.19}$ \\
-1-bit, $r=128$ & 78\,KiB & $82.16_{\pm 0.34}$ \\
-2-bit, $r=64$ & 78\,KiB & $82.35_{\pm 0.54}$ \\
-4-bit, $r=32$ & 78\,KiB & $82.26_{\pm 0.26}$ \\
-INT8, $r=16$ & 78\,KiB & $82.45_{\pm 0.32}$ \\
-Residual, logits & 74\,KiB & $81.92$ \\
-Residual, both & 74\,KiB & $81.80$ \\
-FP16, $r=64$ & 625\,KiB & $82.05_{\pm 0.45}$ \\
-FP16 logits & 98\,KiB & $81.99_{\pm 0.35}$ \\
-Live, Gram loss & 3.26\,MiB & $82.41_{\pm 0.49}$ \\
-\bottomrule
-\end{tabular}
-\end{table}
+\paragraph{Training.}
+Students follow the 240-epoch schedule of \citet{tian2020crd}: SGD with momentum $0.9$, weight decay $5\times10^{-4}$, batch size $64$, and learning rate $0.05$ divided by ten at epochs 150, 180 and 210. Z-score KD uses $T = 2$ and weight $9$ unless stated otherwise. On ResNet-56, epochs take $6.92$\,s with stored logits and $10.72$\,s with the live teacher.
 
 % ============================================================================
 \section{Additional Figures}
@@ -673,24 +496,10 @@ Live, Gram loss & 3.26\,MiB & $82.41_{\pm 0.49}$ \\
 \label{fig:app_trajectories}
 \end{figure}
 
-\begin{figure}[H]
-\centering
-\includegraphics[width=\linewidth]{fig_sparse_floor.pdf}
-\caption{\textbf{Floor for flat-tail sparse logit caches (Theorem~\ref{thm:sparse_lower}).} The black curve is the best that any top-$k$ support can achieve with exact values and a flat tail. The dashed line marks the smallest $k$ at which any support of that size matches the class-residual feature code.}
-\label{fig:app_sparse}
-\end{figure}
-
-\begin{figure}[H]
-\centering
-\includegraphics[width=\linewidth]{fig_heldout_quartiles.pdf}
-\caption{\textbf{Held-out images by teacher confidence.} Class conditioning fails on low-confidence images, where the teacher often disagrees with the label. The fallback bit removes the failure.}
-\label{fig:app_quartiles}
-\end{figure}
-
 % ============================================================================
 \section{Reproducibility}
 \label{app:repro}
 
-Every table and figure is generated from JSON summaries tracked in the repository, and a script compares the reported numbers with those files. \texttt{ctq\_reference.py} is a standalone implementation of the codecs, router and losses, tested for numerical agreement with the main library. A $74.5$\,KiB STL-10 table is included as an example. \texttt{scripts/run\_imagenet\_colab.py} and \texttt{docs/CLOUD\_GPU\_RUNBOOK.md} contain the fixed ImageNet-1K protocol.
+Every table and figure is generated from JSON summaries tracked in the repository, and a script compares the reported numbers with those files. \texttt{ctq\_reference.py} is a standalone implementation of the codecs, router and losses, tested for numerical agreement with the main library. \texttt{scripts/run\_imagenet\_colab.py} and \texttt{docs/CLOUD\_GPU\_RUNBOOK.md} contain the fixed ImageNet-1K protocol.
 
 \end{document}

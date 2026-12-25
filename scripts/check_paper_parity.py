@@ -83,33 +83,12 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         f"23-ckpt Beta max error 3.60% matches JSON ({u_long['beta_pred_max_pct']:.2f}%) & TeX",
     )
 
-    # 2b. Spectral RD BGE-large 2-bit prediction & observation
-    bge_2b = spec["spectral_rate_distortion"]["bge_large_32B"]["configs"]["2bit_r128"]
-    check(
-        f"{bge_2b['pred_sqrt_gamma']:.4f}" in tex_main and f"{bge_2b['obs_full_cos']:.4f}" in tex_main,
-        f"BGE-large 2-bit Spectral RD ({bge_2b['pred_sqrt_gamma']:.4f} vs {bge_2b['obs_full_cos']:.4f}) in TeX",
-    )
-
-    # 2c. Cert & routing zero violations
-    cert4 = spec["certificates"]["fourth_order_kl_certificate"]
-    tot_viol = int(cert4["violations"])
-    check(
-        tot_viol == 0 and int(cert4["n_rows_audited"]) == 90000 and "0/90{,}000" in tex_all,
-        f"4th-order KL cert 0/90,000 violations matches JSON (viol={tot_viol})",
-    )
+    # 2c. Fallback bit: zero violations
     mk_r56 = spec["certificates"]["min_kl_pointwise_dominance"]["r56_45k"]
     mk_r32 = spec["certificates"]["min_kl_pointwise_dominance"]["r32x4_45k"]
     check(
         int(mk_r56["violations"]) == 0 and int(mk_r32["violations"]) == 0 and "0/45{,}000" in tex_all,
         "1-bit min_kl pointwise dominance 0/45,000 violations matches JSON & TeX",
-    )
-
-    # 2d. P3 student 10% noise rescue on R32x4->R8x4
-    p3_n10 = float(mech45["candidates"]["mech_r8x4_pert10_plain"]["val_last_mean"])
-    p3_fb = float(mech45["candidates"]["mech_r8x4_pert10_fb_minkl"]["val_last_mean"])
-    check(
-        f"{p3_n10:.2f}" in tex_main and f"{p3_fb:.2f}" in tex_main,
-        f"P3 10%-noise student rescue ({p3_n10:.2f} -> {p3_fb:.2f}) matches JSON & TeX",
     )
 
     # 2e. WC-Cos correlation audit in unified JSON
@@ -229,16 +208,13 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
 
     # 4. Strict post-rewrite parity gates (Opus #5, Opus #6, Astra #8 audit list)
     check("Wyner--Ziv" not in tex_all and "Wyner-Ziv" not in tex_all, "Replace Wyner-Ziv with Gray conditional rate-distortion", strict_only=True)
-    check("0.4712" in tex_all or "0.1665" in tex_all, "Theorem 2 bit-doubling constants harmonized (0.4712/0.1665/0.0134)", strict_only=True)
-    check("16$ configurations" in tex_all, "Clarify '16 configurations across 4 caches' instead of '16 caches'", strict_only=True)
-    check("3\\times 10^{-4}" in tex_all or "3e-4" in tex_all, "Appendix F NLP LR 3e-4 & 5 epochs match run_nlp_bge_bench.py", strict_only=True)
-    check("2.5" in tex_all and "5.0" in tex_all, "Appendix F Unified feature weights (lam_rel=2.5, lam_pt=5.0) match code", strict_only=True)
-    check("1.55\\times" in tex_all, "R56 timing 1.55x (6.92 vs 10.72 s/ep) accurately reported", strict_only=True)
-    for fig in ("fig1_mechanism", "fig2_predictor", "fig3_lowrate", "fig4_state", "fig5_students", "fig6_headless"):
+    check("1.55\\times" in tex_all or ("6.92" in tex_all and "10.72" in tex_all), "R56 epoch times 6.92 s and 10.72 s reported", strict_only=True)
+    for fig in ("fig1_mechanism", "fig2_predictor", "fig3_lowrate", "fig4_state", "fig_value", "fig_total", "fig_students"):
         check(f"{fig}.pdf" in tex_main, f"{fig}.pdf cited in main TeX", strict_only=True)
+    check(not any(w in tex_all for w in ("BGE", "BERT", "STS-B")), "Sentence-embedding side study is out of the paper", strict_only=True)
     check("---" not in re.sub(r"%.*", "", tex_main) and "\u2014" not in tex_all, "No em dashes in the paper", strict_only=True)
     check("Within-Class" in tex_main or "WC-Cos" in tex_main, "WC-Cos predictor metric discussed in main TeX", strict_only=True)
-    check("k$-means" in tex_main or "k-means" in tex_main, "Unsupervised BGE k-means Pre-PCA result reported in main TeX", strict_only=True)
+    check("k$-means" in tex_main or "k-means" in tex_main, "Stored cluster index discussed in main TeX", strict_only=True)
 
     # Check every \includegraphics{...} file exists in paper/
     missing_figs = []
