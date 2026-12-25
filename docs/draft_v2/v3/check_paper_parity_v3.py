@@ -236,6 +236,18 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         sh = [f"& {se[c]['tables'][arm]['stored']['zkl_shared']:.3f} & $" for c in ("r32x4_45k", "r56_45k")]
         check(any(key in line and all(x in line for x in sh) for line in tex_body.splitlines()), f"Shared part of Z-KL for {arm} in the student table")
 
+    # 2j. Loss-weight control (locked predictions)
+    lw = _load_json("artifacts/summary_icml_locked_runs.json")["loss_weight"]
+    check(lw["complete"] and lw["verdicts"] == {"LW1": True, "LW2": True} and "with two predictions fixed in advance" in tex_body, "Loss-weight control: LW1 and LW2 hold, as stated in TeX")
+    ga, gb = (lw["contrasts"][p] for p in ("r32x4_r8x4", "r56_r20"))
+    check(f"${ga['best_blind - ce']['mean']:.2f}$ and ${gb['best_blind - ce']['mean']:.2f}$ points above no teacher" in tex_body
+          and all(f"${v['mean']:.2f}$ points" in tex_body and f"${v['t95'][0]:.2f}$ to ${v['t95'][1]:.2f}$" in tex_body for v in (ga["pre_pca_w9 - best_blind"], gb["pre_pca_w9 - best_blind"])), "Loss-weight contrasts in TeX")
+    for path, prefix in (("artifacts/summary_icml_r32x4_lowrate_45k.json", "bt_r8x4_"), ("artifacts/summary_icml_r56_breakthroughs_45k.json", "bt_r20_")):
+        cand = _load_json(path)["candidates"]
+        for arm in ("alloc32_global_w1", "alloc32_global_w3", "pre_pca_r16_ro_w1", "pre_pca_r16_ro_w3"):
+            if prefix + arm in cand:
+                check(" & ".join(f"{cand[prefix + arm]['seed_map'][s]:.2f}" for s in ("456", "789", "1000")) in tex_app, f"Loss-weight row {prefix}{arm} in TeX")
+
     # 3. Clean branding & anonymization checks
     check("SimHash-CSD" not in tex_all and "simhash_csd_reference" not in tex_all, "Zero stale SimHash-CSD branding in paper")
     check(r"\newif\ifanonymous" in tex_main, "Double-blind \\ifanonymous toggle exists in paper/template.tex")

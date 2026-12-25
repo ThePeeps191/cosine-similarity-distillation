@@ -104,6 +104,7 @@ th=th[:vi]+th[vj:]
 app+=value+"\n"+vproof+"\n"+low+th
 rest=old[old.index("\\section{Predictor Details, Training Checkpoints"):old.index("\\end{document}")]
 rest=rest.replace("\\begin{proposition}[Class-Conditional Distortion Identity]",howmuch.strip()+"\n\n\\begin{proposition}[Class-Conditional Distortion Identity]",1)
+rest=rest.replace("\\subsection{A Metric That Failed}",R("v3/app_lossweight.tex")+"\\subsection{A Metric That Failed}",1)
 app+="\n"+rest
 app=app.replace("\\ref{sec:state}","\\ref{sec:remove}").replace("\\ref{sec:law}","\\ref{sec:remove}").replace("Section~\\ref{sec:worth}","Appendix~\\ref{app:value}")
 app=app.replace("[H]","[h]")

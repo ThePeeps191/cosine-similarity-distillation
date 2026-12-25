@@ -1,0 +1,4 @@
+
+
+\paragraph{The result does not depend on the loss weight.}
+All tables above use distillation weight $9$, and a poor target might need less. We therefore trained the allocated class-blind table at weights $1$ and $3$ on ResNet-20 and at weight $3$ on ResNet-8$\times$4, with two predictions fixed in advance and accuracy measured on the held-out images. Both hold. At its best weight, the class-blind table is $0.19$ and $0.04$ points above no teacher, and its mean stays below that of Pre-PCA at weight $9$ on both pairs, by $2.20$ points (interval $0.40$ to $4.00$) and $1.11$ points ($-0.63$ to $2.86$). The second gap is not resolved. Appendix~\ref{app:lossweight} lists all runs.

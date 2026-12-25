@@ -1,0 +1,28 @@
+\subsection{Loss-Weight Control}
+\label{app:lossweight}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Held-out top-1 at different distillation weights, by seed.} The predictions were that the class-blind table at its best weight is at most half a point above no teacher, and that its mean is below that of Pre-PCA at weight $9$, on both pairs. Both hold.}
+\label{tab:lossweight}
+\footnotesize
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Pair & Stored target & Weight & Seed 456 & Seed 789 & Seed 1000 & Mean \\
+\midrule
+R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher &  & 71.66 & 72.08 & 71.62 & 71.79 \\
+ & Scalar, class-blind, allocated & 3 & 71.18 & 72.40 & 72.36 & 71.98 \\
+ & Scalar, class-blind, allocated & 9 & 72.18 & 71.58 & 72.04 & 71.93 \\
+ & Pre-PCA & 9 & 74.14 & 74.52 & 73.88 & 74.18 \\
+\midrule
+R56 $\rightarrow$ R20 & No teacher &  & 68.08 & 67.96 & 68.18 & 68.07 \\
+ & Scalar, class-blind, allocated & 1 & 67.40 & 68.18 & 68.26 & 67.95 \\
+ & Scalar, class-blind, allocated & 3 & 67.86 & 68.26 & 68.22 & 68.11 \\
+ & Scalar, class-blind, allocated & 9 & 68.12 & 67.56 & 68.30 & 67.99 \\
+ & Pre-PCA & 1 & 68.36 & 68.32 & 69.10 & 68.59 \\
+ & Pre-PCA & 3 & 68.48 & 68.86 & 69.34 & 68.89 \\
+ & Pre-PCA & 9 & 69.22 & 69.92 & 68.54 & 69.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
