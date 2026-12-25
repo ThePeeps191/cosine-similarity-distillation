@@ -40,6 +40,9 @@ C_GRAY = "#666666"
 C_LGRAY = "#B0B0B0"
 C_BLACK = "#111111"
 W = 6.75  # full text width in inches
+NET_NAMES = {"resnet20": "ResNet-20", "resnet32": "ResNet-32", "resnet44": "ResNet-44", "resnet56": "ResNet-56", "vgg11_bn": "VGG-11", "vgg13_bn": "VGG-13", "vgg16_bn": "VGG-16",
+             "vgg19_bn": "VGG-19", "mobilenetv2_x0_5": "MobileNetV2 0.5", "mobilenetv2_x1_0": "MobileNetV2 1.0", "shufflenetv2_x0_5": "ShuffleNetV2 0.5",
+             "shufflenetv2_x1_0": "ShuffleNetV2 1.0", "shufflenetv2_x2_0": "ShuffleNetV2 2.0", "repvgg_a0": "RepVGG-A0", "repvgg_a2": "RepVGG-A2"}
 
 
 def _style() -> None:
@@ -429,6 +432,61 @@ def fig_students(mat: dict[str, Any], stats: dict[str, Any]) -> None:
     _save(fig, "fig_students")
 
 
+def fig_shared(floor: dict[str, Any], transfer: dict[str, Any]) -> None:
+    """Shared error of class-blind codes against its lower bound, on 17 networks, and how much of each part students pass on."""
+    _style()
+    fig, axes = plt.subplots(1, 3, figsize=(W, 2.3), gridspec_kw={"width_ratios": [1.05, 0.95, 1.0], "wspace": 0.62})
+    ax = axes[0]
+    for cache, mk, name in (("r32x4_45k", "o", "R32$\\times$4"), ("r56_45k", "s", "R56")):
+        c = floor["caches"][cache]["codes"]
+        sc = [c[f"scalar_r{r}"] for r in (4, 8, 16, 32, 64)]
+        b = [v["bits"] / 8 for v in sc]
+        ax.plot(b, [v["floor"] for v in sc], "--", color=C_GRAY, lw=0.9, zorder=1)
+        ax.plot(b, [v["shared"] for v in sc], mk, color=C_BLUE, zorder=3)
+        ax.annotate(name, (b[1], sc[1]["shared"]), xytext=(4, 4), textcoords="offset points", fontsize=6.6, color=C_BLACK)
+        vq = [c[f"rvq_{i}"] for i in (1, 2, 3, 4)]
+        ax.plot([v["bits"] / 8 for v in vq], [v["shared"] for v in vq], mk, color=C_GREEN, zorder=3)
+    ax.plot([], [], "o", color=C_BLUE, label="scalar code")
+    ax.plot([], [], "--", color=C_GRAY, lw=0.9, label="lower bound for scalar")
+    ax.plot([], [], "o", color=C_GREEN, label="residual VQ")
+    ax.set_xscale("log", base=2)
+    ax.set_xticks([1, 2, 4, 8, 16], ["1", "2", "4", "8", "16"])
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.set(xlabel="bytes per image", ylabel="shared error / logit energy", ylim=(-0.04, 0.98))
+    ax.set_title("(a) Shared error, class-blind codes")
+    ax.legend(loc="upper right", handletextpad=0.4, borderaxespad=0.0)
+    ax = axes[1]
+    nets = sorted(floor["external"].items(), key=lambda kv: kv[1]["codes"]["scalar_r16"]["shared"])
+    for i, (_, r) in enumerate(nets):
+        c = r["codes"]
+        ax.plot([c["rvq_1"]["shared"], c["scalar_r16"]["shared"]], [i, i], color="#DDDDDD", lw=1.0, zorder=1)
+        ax.plot([c["scalar_r16"]["floor"]] * 2, [i - 0.34, i + 0.34], color=C_GRAY, lw=1.2, zorder=2)
+        ax.scatter([c["scalar_r16"]["shared"]], [i], s=13, color=C_BLUE, zorder=3)
+        ax.scatter([c["rvq_1"]["shared"]], [i], s=13, color=C_GREEN, zorder=3)
+    ax.set_yticks(range(len(nets)), [NET_NAMES.get(n, n) for n, _ in nets], fontsize=5.8)
+    ax.grid(axis="y", visible=False)
+    ax.tick_params(axis="y", length=0)
+    ax.set(xlabel="shared error / logit energy", ylim=(-0.7, len(nets) - 0.3))
+    ax.set_title("(b) Scalar, 4 bytes, and VQ, 1 byte")
+    ax = axes[2]
+    rows = [("r32x4_r8x4", "glob_r16_ro", "equal\nbits"), ("r32x4_r8x4", "alloc32_global", "allo-\ncated"),
+            ("r56_r20", "glob_r16_ro", "equal\nbits"), ("r56_r20", "alloc32_global", "allo-\ncated")]
+    for i, (pair, arm, _) in enumerate(rows):
+        for part, dx, col in (("shared", -0.19, C_BLACK), ("image", 0.19, C_LGRAY)):
+            seeds = [s[part]["slope"] for s in transfer[pair][arm]["per_seed"]]
+            ax.bar(i + dx, np.mean(seeds), 0.34, color=col, zorder=2, label={"shared": "shared", "image": "image-specific"}[part] if i == 0 else None)
+            ax.annotate(f"{np.mean(seeds):.2f}", (i + dx, np.mean(seeds)), xytext=(0, 2), textcoords="offset points", ha="center", fontsize=6.0)
+    ax.set_xticks(range(4), [r[2] for r in rows], fontsize=6.0)
+    ax.tick_params(axis="x", length=0)
+    ax.grid(axis="x", visible=False)
+    for x, t in ((0.5, "ResNet-8$\\times$4"), (2.5, "ResNet-20")):
+        ax.annotate(t, (x, 0), xycoords=("data", "axes fraction"), xytext=(0, -27), textcoords="offset points", ha="center", fontsize=6.8)
+    ax.set(ylim=(0, 0.95), ylabel="fraction of error passed on")
+    ax.set_title("(c) What students pass on")
+    ax.legend(loc="upper right", handlelength=1.0, borderaxespad=0.0)
+    _save(fig, "fig_shared")
+
+
 def fig6_headless(spec: dict[str, Any], unified: dict[str, Any]) -> None:
     _style()
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.15), gridspec_kw={"wspace": 0.28})
@@ -566,6 +624,7 @@ def main() -> None:
     fig4_state(unified)
     fig5_students(unified)
     fig_students(_load("summary_icml_final_matrix"), _load("summary_icml_final_matrix_stats"))
+    fig_shared(_load("summary_icml_shared_floor"), _load("summary_icml_error_transfer"))
     fig6_headless(spec, unified)
     fig7_prospective()
     make_fig_architecture()
