@@ -248,6 +248,22 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
             if prefix + arm in cand:
                 check(" & ".join(f"{cand[prefix + arm]['seed_map'][s]:.2f}" for s in ("456", "789", "1000")) in tex_app, f"Loss-weight row {prefix}{arm} in TeX")
 
+    # 2k. Equal-distortion test (locked predictions SE1 to SE3)
+    pr = _load_json("artifacts/summary_icml_locked_runs.json")["shared_error_primary"]
+    check(pr["verdicts"] == {"SE1": False, "SE2": True, "SE3": False} and pr["SE1_by_pair"] == {"r32x4_r8x4": False, "r56_r20": True}
+          and "It holds for ResNet-20" in tex_body and "It fails for ResNet-8$\\times$4" in tex_body, "Equal-distortion test: SE1 holds on one pair only, as stated in TeX")
+    pa, pb = (pr["contrasts"][p] for p in ("r32x4_r8x4", "r56_r20"))
+    check(f"${pb['flip - same']['mean']:.2f}$ points better ($95\\%$ interval ${pb['flip - same']['t95'][0]:.2f}$ to ${pb['flip - same']['t95'][1]:.2f}$)" in tex_body
+          and f"${-pa['flip - same']['mean']:.2f}$ points worse (${-pa['flip - same']['t95'][1]:.2f}$ to ${-pa['flip - same']['t95'][0]:.2f}$) and ${-pa['err_flip - ce']['mean']:.2f}$ points below no teacher" in tex_body
+          and f"${pa['err_same - ce']['mean']:.2f}$ and ${pb['err_same - ce']['mean']:.2f}$ points above no teacher at the three matched seeds" in tex_body, "Equal-distortion contrasts in TeX")
+    iv = [se[c]["intervention"] for c in ("r32x4_45k", "r56_45k")]
+    check(all(f"${v['same']['zkl_shared']:.3f}$ of ${v['same']['zkl']:.3f}$ against ${v['flip']['zkl_shared']:.3f}$" in tex_body for v in iv), "Shared part of the two test targets in TeX")
+    sm = _load_json("artifacts/summary_icml_sign_memory.json")
+    ma, mb = sm["r32x4_r8x4"], sm["r56_r20"]
+    check(f"${100 * ma['slope_mean']:.0f}\\%$ of the random-sign error for ResNet-8$\\times$4 and ${100 * mb['slope_mean']:.0f}\\%$ for ResNet-20" in tex_body
+          and f"(Z-KL ${ma['target']['averaged']['zkl']:.3f}$ and ${mb['target']['averaged']['zkl']:.3f}$)" in tex_body
+          and f"(${100 * ma['target']['stored']['names_label']:.0f}\\%$ of images against ${100 * mb['target']['stored']['names_label']:.0f}\\%$)" in tex_body, "Memory of random signs and averaged targets in TeX")
+
     # 3. Clean branding & anonymization checks
     check("SimHash-CSD" not in tex_all and "simhash_csd_reference" not in tex_all, "Zero stale SimHash-CSD branding in paper")
     check(r"\newif\ifanonymous" in tex_main, "Double-blind \\ifanonymous toggle exists in paper/template.tex")

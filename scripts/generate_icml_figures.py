@@ -487,6 +487,34 @@ def fig_shared(floor: dict[str, Any], transfer: dict[str, Any]) -> None:
     _save(fig, "fig_shared")
 
 
+def fig_intervention(cands: dict[str, dict[str, Any]], split: dict[str, Any], stem: str = "fig_intervention") -> None:
+    """Held-out accuracy of three targets with equal Z-KL against the part of it that a class shares."""
+    _style()
+    fig, axes = plt.subplots(1, 2, figsize=(3.35, 1.95), gridspec_kw={"wspace": 0.36})
+    for ax, tag, pre, cache, title in ((axes[0], "a", "bt_r8x4_", "r32x4_45k", "to ResNet-8$\\times$4"), (axes[1], "b", "bt_r20_", "r56_45k", "to ResNet-20")):
+        c = cands[pre]
+        iv = split[cache]["intervention"]
+        xs, ms = [], []
+        for arm in ("same", "half", "flip"):
+            x = iv[arm]["zkl_shared"] / iv[arm]["zkl"]
+            v = list(c[f"{pre}err_{arm}"]["seed_map"].values())
+            ax.scatter([x] * len(v), v, s=11, facecolor="white", edgecolor=C_BLUE, linewidth=0.8, zorder=3)
+            xs.append(x)
+            ms.append(np.mean(v))
+        ax.plot(xs, ms, "-o", color=C_BLUE, markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+        main = ("456", "789", "1000")
+        for arm, lab, ls in (("fp16_logits", "exact logits", "--"), ("ce", "no teacher", ":")):
+            m = np.mean([c[f"{pre}{arm}"]["seed_map"][k] for k in main])
+            ax.axhline(m, color=C_GRAY, lw=0.9, ls=ls, zorder=1)
+            ax.annotate(lab, (1.04, m), xytext=(0, 1.5), textcoords="offset points", ha="right", fontsize=6.0, color=C_GRAY)
+        ax.set(xlim=(-0.05, 1.07), xlabel="shared part of Z-KL")
+        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        ax.set_title(f"({tag}) {title}")
+        ax.margins(y=0.12)
+    axes[0].set_ylabel("held-out top-1")
+    _save(fig, stem)
+
+
 def fig6_headless(spec: dict[str, Any], unified: dict[str, Any]) -> None:
     _style()
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.15), gridspec_kw={"wspace": 0.28})

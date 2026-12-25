@@ -9,7 +9,8 @@ main=R('v3/main_a.tex')+"\n"+R('v3/main_b.tex'); abstract=R('v3/abstract.tex')
 def slot(t):
     def f(m):
         p=f"v3/slot_{m.group(1).lower()}.tex"; return R(p).rstrip() if os.path.exists(p) else ""
-    return re.sub(r"%SLOT-([A-Z]+)",f,t)
+    for _ in range(3): t=re.sub(r"%SLOT-([A-Z]+)",f,t)
+    return t
 main,abstract=slot(main),slot(abstract)
 pre=r'''% !TEX root = template.tex
 \documentclass{article}

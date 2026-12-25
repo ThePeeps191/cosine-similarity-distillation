@@ -1,0 +1,13 @@
+\section{Equal Distortion, Different Error}
+\label{sec:intervention}
+
+Shared error tends to come with a large total error, so correlations cannot tell which of the two harms a student. We built targets that separate them. Let $b_c$ be the shared error of the four-byte class-blind scalar code in standardized logits. The \emph{same-sign} target is the exact teacher logit vector plus $b_{y_i}$. The \emph{random-sign} target adds $g\,s_i b_{y_i}$, with $s_i = \pm 1$ drawn at random and balanced in every class, and $g$ chosen so that both targets have the same distance from the teacher in the training loss (Z-KL, Section~\ref{sec:remove}). Both keep all image-specific information. The shared part of Z-KL is $0.832$ of $0.838$ against $0.070$ for ResNet-32$\times$4, and $0.150$ of $0.151$ against $0.006$ for ResNet-56. We fixed three predictions and the rule for each outcome before training, used three seeds on ResNet-8$\times$4 and six on ResNet-20, and measured accuracy on held-out images.
+
+\paragraph{Shared error alone removes the gain.}
+With the same-sign target, students finish $0.31$ and $0.15$ points above no teacher at the three matched seeds, within the half point we had predicted.%SLOT-CEILING
+These targets contain the teacher's exact logits up to one vector per class. That vector is enough to reproduce the failure of the class-blind tables in Section~\ref{sec:students}.
+
+\paragraph{Random-sign error is not always cheaper.}
+Our main prediction was that random-sign error costs less at equal Z-KL on both pairs. It holds for ResNet-20, where it leaves students $1.55$ points better ($95\%$ interval $0.57$ to $2.54$). It fails for ResNet-8$\times$4, where it leaves them $1.63$ points worse ($0.17$ to $3.08$) and $1.31$ points below no teacher. We therefore do not claim that shared error is the more harmful kind in general.
+
+The failure is not one of averaging. On training images the students reproduce $10\%$ of the random-sign error for ResNet-8$\times$4 and $4\%$ for ResNet-20, in line with part~(1) of Theorem~\ref{thm:shared}, by which a student with more features keeps more of it. The target that is left after averaging over signs is close to the teacher (Z-KL $0.079$ and $0.008$). The noise must therefore harm training in a way that the fitted outputs do not show. The two pairs differ in the size of the error, which is $5.5$ times larger for ResNet-32$\times$4, and in how often the noisy target still names the right class ($58\%$ of images against $75\%$). Our experiments do not separate these explanations.
