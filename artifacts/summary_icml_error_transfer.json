@@ -1,0 +1,238 @@
+{
+ "r32x4_r8x4": {
+  "held_out_top1_check": {
+   "456": 73.82,
+   "789": 73.68,
+   "1000": 74.4
+  },
+  "glob_r16_ro": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.674,
+      "cos": 0.901
+     },
+     "image": {
+      "slope": 0.33,
+      "cos": 0.309
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.677,
+      "cos": 0.9
+     },
+     "image": {
+      "slope": 0.333,
+      "cos": 0.311
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.677,
+      "cos": 0.9
+     },
+     "image": {
+      "slope": 0.33,
+      "cos": 0.309
+     }
+    }
+   ],
+   "shared_slope_mean": 0.676,
+   "image_slope_mean": 0.331,
+   "error_energy_shared": 0.716
+  },
+  "alloc32_global": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.709,
+      "cos": 0.856
+     },
+     "image": {
+      "slope": 0.188,
+      "cos": 0.193
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.708,
+      "cos": 0.852
+     },
+     "image": {
+      "slope": 0.183,
+      "cos": 0.187
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.711,
+      "cos": 0.853
+     },
+     "image": {
+      "slope": 0.186,
+      "cos": 0.19
+     }
+    }
+   ],
+   "shared_slope_mean": 0.709,
+   "image_slope_mean": 0.186,
+   "error_energy_shared": 0.574
+  },
+  "rvq4_global": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.563,
+      "cos": 0.523
+     },
+     "image": {
+      "slope": -0.016,
+      "cos": -0.014
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.56,
+      "cos": 0.511
+     },
+     "image": {
+      "slope": -0.018,
+      "cos": -0.016
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.566,
+      "cos": 0.508
+     },
+     "image": {
+      "slope": -0.013,
+      "cos": -0.012
+     }
+    }
+   ],
+   "shared_slope_mean": 0.563,
+   "image_slope_mean": -0.016,
+   "error_energy_shared": 0.148
+  }
+ },
+ "r56_r20": {
+  "held_out_top1_check": {
+   "456": 68.8,
+   "789": 69.24,
+   "1000": 69.16
+  },
+  "glob_r16_ro": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.594,
+      "cos": 0.838
+     },
+     "image": {
+      "slope": 0.187,
+      "cos": 0.207
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.588,
+      "cos": 0.832
+     },
+     "image": {
+      "slope": 0.187,
+      "cos": 0.208
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.593,
+      "cos": 0.834
+     },
+     "image": {
+      "slope": 0.189,
+      "cos": 0.209
+     }
+    }
+   ],
+   "shared_slope_mean": 0.592,
+   "image_slope_mean": 0.188,
+   "error_energy_shared": 0.438
+  },
+  "alloc32_global": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.649,
+      "cos": 0.755
+     },
+     "image": {
+      "slope": 0.081,
+      "cos": 0.094
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.651,
+      "cos": 0.748
+     },
+     "image": {
+      "slope": 0.083,
+      "cos": 0.096
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.662,
+      "cos": 0.75
+     },
+     "image": {
+      "slope": 0.083,
+      "cos": 0.096
+     }
+    }
+   ],
+   "shared_slope_mean": 0.654,
+   "image_slope_mean": 0.082,
+   "error_energy_shared": 0.269
+  },
+  "rvq4_global": {
+   "per_seed": [
+    {
+     "shared": {
+      "slope": 0.072,
+      "cos": 0.036
+     },
+     "image": {
+      "slope": -0.014,
+      "cos": -0.013
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.031,
+      "cos": 0.016
+     },
+     "image": {
+      "slope": -0.018,
+      "cos": -0.017
+     }
+    },
+    {
+     "shared": {
+      "slope": 0.043,
+      "cos": 0.021
+     },
+     "image": {
+      "slope": -0.013,
+      "cos": -0.012
+     }
+    }
+   ],
+   "shared_slope_mean": 0.049,
+   "image_slope_mean": -0.015,
+   "error_energy_shared": 0.032
+  }
+ }
+}
