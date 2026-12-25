@@ -629,6 +629,9 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             "rvq4_global": lambda: residual_vq_logits(data, fit_idx, False),
             "rvq4_class": lambda: residual_vq_logits(data, fit_idx, True),
             "rvq2_global": lambda: residual_vq_logits(data, fit_idx, False, stages=2),
+            # One-byte vector table against larger class-blind scalar tables (artifacts/prereg_one_byte.json)
+            "rvq1_global": lambda: residual_vq_logits(data, fit_idx, False, stages=1),
+            "alloc64_global": lambda: allocated_scalar_logits(data, fit_idx, 64),
             "kmeans256_r12": lambda: cluster_scalar_logits(data, fit_idx),
             # Shared-error intervention and class-mean repair (artifacts/prereg_shared_error.json)
             "err_same": lambda: intervention("same"),
@@ -676,7 +679,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired")],
+            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global")],
             # Loss-weight control and uncompressed ceiling (artifacts/prereg_loss_weight.json)
             ("bt_r20_alloc32_global_w1", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 1.0})),
             ("bt_r20_alloc32_global_w3", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 3.0})),
@@ -733,7 +736,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r8x4_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired")],
+            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global")],
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!

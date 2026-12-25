@@ -324,6 +324,25 @@ def allocated_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, bits: int
     return lb.half().float() + q @ w, size
 
 
+def alloc_decode(x: torch.Tensor, bits: int) -> tuple[torch.Tensor, int]:
+    """Greedy bit allocation over the principal components of centered ``x``. Returns the decoded rows and the directions used."""
+    books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
+    dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
+    lam, V = torch.linalg.eigh(x.double().T @ x.double() / len(x))
+    lam = lam.clamp(min=1e-15).numpy()
+    alloc = np.zeros(len(lam), dtype=int)
+    for _ in range(bits):
+        alloc[int(np.argmax([v * (dist[b] - dist[b + 1]) if b < 6 else -1.0 for v, b in zip(lam, alloc)]))] += 1
+    used = np.flatnonzero(alloc)
+    z = x @ V[:, used.tolist()].float()
+    q = torch.empty_like(z)
+    for i, j in enumerate(used):
+        lv, th, _ = books[int(alloc[j])]
+        s = math.sqrt(lam[j])
+        q[:, i] = s * torch.tensor(lv, dtype=torch.float32)[torch.bucketize(z[:, i] / s, torch.tensor(th, dtype=torch.float32))]
+    return q @ V[:, used.tolist()].float().T, len(used)
+
+
 def total_bytes() -> None:
     """Predictive distortion against the size of the whole table (Figure 3)."""
     from scripts.predict_student_ranking import _readout

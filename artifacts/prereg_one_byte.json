@@ -1,0 +1,68 @@
+{
+ "locked_at": "2026-12-25T01:12:24-06:00",
+ "status": "Locked before any of these students was trained. No result of prereg_shared_error.json was available. Known: final-matrix results, seed-42 results of the two-byte vector table (74.54 and 68.50), and the target errors below.",
+ "question": "A label-free vector codebook with more words than classes has almost no class-shared error at one byte per image. Does it train better students than class-blind scalar tables several times its size?",
+ "design": {
+  "metric": "Final-epoch accuracy on the 5k held-out rows, seeds 456, 789, 1000. The test set is not used.",
+  "loss": "Z-score KD, T=2, weight 9",
+  "arms": {
+   "r32x4_r8x4": [
+    "rvq1_global (75 KiB)",
+    "alloc64_global (396 KiB)"
+   ],
+   "r56_r20": [
+    "rvq1_global (75 KiB)"
+   ]
+  },
+  "reused": "ce, class_mean, alloc32_global (198 KiB), pre_pca_r16_ro, rvq4_global"
+ },
+ "target_errors_zkl_total_and_shared": {
+  "r32x4": {
+   "rvq1_global": [
+    0.0697,
+    0.006
+   ],
+   "alloc32_global": [
+    0.7702,
+    0.6822
+   ],
+   "alloc64_global": [
+    0.3603,
+    0.2946
+   ],
+   "alloc128 (789 KiB, not trained)": [
+    0.0958,
+    0.0636
+   ],
+   "class_mean (10 KiB)": [
+    0.0903,
+    0.0195
+   ]
+  },
+  "r56": {
+   "rvq1_global": [
+    0.1733,
+    0.0316
+   ],
+   "alloc32_global": [
+    0.2215,
+    0.1027
+   ],
+   "alloc64_global": [
+    0.0891,
+    0.0274
+   ],
+   "class_mean (10 KiB)": [
+    0.2015,
+    0.0442
+   ]
+  }
+ },
+ "hypotheses": {
+  "OB1": "R32x4->R8x4: rvq1_global minus alloc64_global is at least 1.0 pp although its table is five times smaller.",
+  "OB2": "rvq1_global has a higher mean than alloc32_global on both pairs.",
+  "OB3": "rvq1_global has a higher mean than no teacher on R32x4->R8x4 by at least 1.5 pp."
+ },
+ "no_prediction": "rvq1_global against class means alone, and against no teacher on R56->R20, where class means alone fall below no teacher.",
+ "decision_rule": "Report every arm and seed. If OB1 fails, do not claim that a smaller vector table beats a larger scalar one for students. If OB2 fails on R56->R20, limit the statement to the collapsed teacher."
+}
