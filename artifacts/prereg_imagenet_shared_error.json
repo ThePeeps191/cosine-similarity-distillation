@@ -1,0 +1,52 @@
+{
+ "locked_at": "2026-12-25T01:31:26-06:00",
+ "status": "Locked before any ImageNet image was processed. Teacher: torchvision ResNet-34 (d=512, K=1000). Measured by run_imagenet_colab.py --stage diagnose --diag-samples 100000 (shared_error_by_code). It adds to prereg_imagenet_label_value.json and changes nothing there.",
+ "definitions": "Shared error: squared class mean of the logit error. Bound: between-class energy beyond the dimensions a class-blind code can reach. Both are shares of the energy of the centered logits. vq256 uses 8+8+8+8 bits, vq_wide uses 10+8+8+6 bits, so that its first codebook has 1024 words for 1000 classes.",
+ "basis": {
+  "cifar_same_word_to_class_ratio": {
+   "first codebook of 26 words, share of between-class energy left as shared error": {
+    "R32x4": 0.47,
+    "R56": 0.33
+   },
+   "shared error 4 x 26 words against 102+26+26+6 words, equal bits": {
+    "R32x4": [
+     0.0758,
+     0.0012
+    ],
+    "R56": [
+     0.049,
+     0.0084
+    ]
+   },
+   "total error, same codes": {
+    "R32x4": [
+     0.21,
+     0.0959
+    ],
+    "R56": [
+     0.2786,
+     0.2004
+    ]
+   }
+  },
+  "scalar r=16, bound over shared error": {
+   "R32x4": 0.94,
+   "R56": 0.9
+  },
+  "Z-KL repair factor, raw logits": {
+   "R32x4 scalar": 16.8,
+   "R56 scalar": 2.8,
+   "R56 allocated": 2.2
+  }
+ },
+ "hypotheses": {
+  "IS1": "One stage of 256 words leaves at least 20% of the between-class energy as shared error (vq256_s1).",
+  "IS2": "At 32 bits, vq_wide has at most half the shared error of vq256 and a lower total error.",
+  "IS3": "For the 4-byte scalar code (scalar_r16) the bound is at least 80% of the shared error.",
+  "IS4": "The repair lowers the Z-KL of scalar_r16 and of alloc_32bit by at least 1.5 times.",
+  "IS5": "The repaired alloc_32bit has a lower Z-KL than class means alone.",
+  "IS6": "vq_wide at 4 bytes has less shared error than the scalar code at 16 bytes (scalar_r64)."
+ },
+ "caveat": "This teacher misclassifies about a fifth of its training images. Clusters then mix classes more than on CIFAR-100, which makes IS2 and IS6 the riskiest predictions. The bound itself is a theorem: any violation is a bug.",
+ "decision_rule": "Report every code. If IS2 fails, do not recommend a wide first codebook beyond CIFAR-100."
+}

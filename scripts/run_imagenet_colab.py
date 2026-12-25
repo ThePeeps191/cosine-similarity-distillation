@@ -119,9 +119,17 @@ EXTENDED_IMAGENET_METHODS = [
     "rvq_logits",
     "rvq_class_logits",
     "class_mean_logits",
+    "rvq_wide_logits",
+    "alloc_logits",
+    "alloc_repaired_logits",
 ]
-# Logit targets built from teacher features by vector quantization (r // 4 one-byte stages per row) or class means alone
-VQ_LOGIT_METHODS = ("rvq_logits", "rvq_class_logits", "class_mean_logits")
+# Logit targets that decode as a sum of table rows. All but the class means use r // 4 bytes per row:
+#   rvq_logits             residual VQ, 256 words per stage, no label
+#   rvq_class_logits       the same on class residuals
+#   rvq_wide_logits        residual VQ whose first codebook has at least as many words as there are classes, no label
+#   alloc_logits           scalar code with optimized bit allocation, no label (tuned class-blind reference)
+#   alloc_repaired_logits  the same plus one INT8 row of mean logit error per class
+VQ_LOGIT_METHODS = ("rvq_logits", "rvq_class_logits", "class_mean_logits", "rvq_wide_logits", "alloc_logits", "alloc_repaired_logits")
 ALL_IMAGENET_METHODS = PRIORITY_SUITE_ORDER + EXTENDED_IMAGENET_METHODS
 _BIT_SHIFTS = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], dtype=torch.uint8)
 _TWO_BIT_SHIFTS = torch.tensor([6, 4, 2, 0], dtype=torch.uint8)
@@ -877,7 +885,84 @@ def _prepare_vq_logit_runtime(pack: dict[str, Any], device: torch.device) -> dic
         "class_logits": dequantize_fingerprints(pack["class_logits"], device=device) if "class_logits" in pack else None,
         "mean_logits": pack["mean_logits"].to(device=device, dtype=torch.float32).unsqueeze(0),
         "num_crops": int(pack["num_crops"]),
+        "stage_bits": [int(b) for b in pack["stage_bits"]] if "stage_bits" in pack else None,
     }
+
+
+def _wide_stage_bits(n_bytes: int, num_classes: int) -> list[int]:
+    """Bits per stage for ``n_bytes`` per row when the first codebook has at least ``num_classes`` words."""
+    first = min(16, max(8, math.ceil(math.log2(max(2, num_classes)))))
+    left = 8 * n_bytes - first
+    if left < 0:
+        raise ValueError(f"{n_bytes} bytes cannot hold an index over {num_classes} classes")
+    return [first] + [8] * (left // 8) + ([left % 8] if left % 8 else [])
+
+
+def _pack_stage_indices(index: torch.Tensor, bits: list[int]) -> torch.Tensor:
+    """(N, stages) indices to (N, sum(bits) / 8) bytes, first stage in the lowest bits."""
+    assert sum(bits) % 8 == 0 and sum(bits) <= 56
+    word = torch.zeros(len(index), dtype=torch.int64, device=index.device)
+    shift = 0
+    for st, b in enumerate(bits):
+        word |= index[:, st].long() << shift
+        shift += b
+    return torch.stack([(word >> (8 * j)) & 255 for j in range(sum(bits) // 8)], 1).to(torch.uint8)
+
+
+def _unpack_stage_indices(codes: torch.Tensor, bits: list[int]) -> torch.Tensor:
+    word = torch.zeros(len(codes), dtype=torch.int64, device=codes.device)
+    for j in range(codes.shape[1]):
+        word |= codes[:, j].long() << (8 * j)
+    out, shift = [], 0
+    for b in bits:
+        out.append((word >> shift) & ((1 << b) - 1))
+        shift += b
+    return torch.stack(out, 1)
+
+
+def _allocated_byte_code(lam: torch.Tensor, n_bytes: int) -> list[list[tuple[int, int, torch.Tensor, torch.Tensor]]]:
+    """Greedy bit allocation for a Gaussian with variances ``lam``, packed so that every byte holds whole coordinates.
+
+    Returns, per byte, tuples (coordinate, bits, levels, thresholds). Coordinates get at most 6 bits. If the
+    coordinates do not fit into the bytes exactly, the last bits are given to the best coordinates that do fit.
+    """
+    from simhash_csd.core import _gaussian_lloyd_max_codebook
+
+    books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
+    dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
+    v = lam.clamp_min(1e-15).double().cpu().numpy()
+    bits = np.zeros(len(v), dtype=int)
+
+    def fits(b: np.ndarray) -> list[list[int]] | None:
+        room, groups = [8] * n_bytes, [[] for _ in range(n_bytes)]
+        for i in sorted(np.flatnonzero(b), key=lambda j: -b[j]):  # best fit, largest first
+            ok = [g for g in range(n_bytes) if room[g] >= b[i]]
+            if not ok:
+                return None
+            g = min(ok, key=lambda h: room[h])
+            room[g] -= int(b[i])
+            groups[g].append(int(i))
+        return groups
+
+    while bits.sum() < 8 * n_bytes:
+        gain = [x * (dist[b] - dist[b + 1]) if b < 6 else -1.0 for x, b in zip(v, bits)]
+        for i in np.argsort(gain)[::-1]:
+            trial = bits.copy()
+            trial[i] += 1
+            if gain[i] > 0 and fits(trial) is not None:
+                bits = trial
+                break
+        else:
+            break
+    out = []
+    for group in fits(bits) or []:
+        rows = []
+        for i in group:
+            lv, th, _ = books[int(bits[i])]
+            sd = math.sqrt(v[i])
+            rows.append((i, int(bits[i]), sd * torch.tensor(lv, dtype=torch.float32), sd * torch.tensor(th, dtype=torch.float32)))
+        out.append(rows)
+    return out
 
 
 def _unpack_batch_vq_logits(
@@ -892,9 +977,14 @@ def _unpack_batch_vq_logits(
         if rt["num_crops"] > 1:
             assert crop_k is not None, "crop_k required for multi-crop tables"
             row = row * rt["num_crops"] + crop_k.to(device).long()
-        codes = rt["codes"][row].long()  # (B, stages)
-        for st in range(codes.shape[1]):
-            out = out + rt["words"][256 * st + codes[:, st]]
+        codes = rt["codes"][row].long()  # (B, bytes per row)
+        bits = rt.get("stage_bits") or [8] * codes.shape[1]
+        if any(b != 8 for b in bits):
+            codes = _unpack_stage_indices(codes, bits)
+        first = 0
+        for st, b in enumerate(bits):
+            out = out + rt["words"][first + codes[:, st]]
+            first += 1 << b
     return out
 
 
@@ -1642,6 +1732,69 @@ def compute_label_value_by_codebook(
 
 
 @torch.no_grad()
+def compute_shared_error_by_code(
+    feats: torch.Tensor,
+    labels: torch.Tensor,
+    W: torch.Tensor,
+    bias: torch.Tensor,
+    seed: int = 0,
+    device: torch.device | str = "cpu",
+) -> dict[str, Any]:
+    """Class-shared and image-specific error of low-rate codes for the teacher logits, their lower bound, and class-mean repair.
+
+    Predictions are in artifacts/prereg_imagenet_shared_error.json. Squared errors are shares of the energy of
+    the centered logits. The bound is the between-class energy beyond the dimensions a class-blind code can reach
+    (see scripts/verify_shared_floor.py). Z-KL is measured at T = 2 before and after adding one INT8 row of mean
+    logit error per class. All statistics use the same rows, which is what a stored table contains.
+    """
+    from scripts.shared_error import class_means, error_split, int8_rows
+    from scripts.verify_label_value import alloc_decode, kmeans, pca, scalar_2bit
+    from scripts.verify_shared_floor import between_eigenvalues, center, error_shares
+
+    y = labels.long().to(device)
+    present, y = torch.unique(y, return_inverse=True)  # class statistics need at least one row per class
+    logits = feats.float().to(device) @ W.float().to(device).T + bias.float().to(device)
+    x = center(logits)
+    offset, energy = logits - x, float(x.pow(2).sum(1).mean())
+    ev = between_eigenvalues(x, y)
+    n_cls, rank = len(present), min(feats.shape[1], x.shape[1], len(x))
+    codes: dict[str, dict[str, Any]] = {}
+    zkl: dict[str, dict[str, Any]] = {}
+
+    def add(name: str, dec: torch.Tensor, bits: int, dims: int, students: bool = False) -> None:
+        codes[name] = {"bits": bits, "dimensions": dims, **error_shares(x, dec, y), "bound": float(ev[dims:].sum()) / energy}
+        if students:
+            stored = dec + offset
+            fixed = stored + int8_rows(class_means(logits, y) - class_means(stored, y))[y]
+            zkl[name] = {"stored": error_split(logits, stored, y), "repaired": error_split(logits, fixed, y)}
+
+    for r in (8, 16, 32, 64):
+        if r <= rank:
+            add(f"scalar_r{r}", scalar_2bit(x, [x], r, torch.Generator().manual_seed(seed))[0], 2 * r, r, r == 16)
+    dec, used = alloc_decode(x, 32)
+    add("alloc_32bit", dec, 32, used, True)
+    basis = pca(x, rank)
+    k_wide = _wide_stage_bits(4, W.shape[0])
+    for name, stage_bits in (("vq256", [8] * 4), ("vq_wide", k_wide), ("vq4096", [12])):
+        if 4 << max(stage_bits) > len(x):
+            continue
+        gen = torch.Generator(device=x.device).manual_seed(seed)
+        res, total = x @ basis, torch.zeros(len(x), basis.shape[1], device=x.device)
+        for st, b in enumerate(stage_bits):
+            c = kmeans(res, 1 << b, gen)
+            q = c[torch.cdist(res, c).argmin(1)]
+            res, total = res - q, total + q
+            spent = stage_bits[: st + 1]
+            add(f"{name}_s{st + 1}", total @ basis.T, sum(spent), sum((1 << v) - 1 for v in spent), sum(spent) == 32)
+    means = int8_rows(class_means(logits, y))[y]
+    return {
+        "num_classes_present": n_cls, "n_rows": len(x), "between_class_share": float(ev.sum()) / energy, "codes": codes,
+        "zkl": {"class_means_only": {"stored": error_split(logits, means, y)}, **zkl},
+        "bound_violations": sum(c["shared"] < c["bound"] - 1e-5 for c in codes.values()),
+    }
+
+
+@torch.no_grad()
 def run_offline_diagnostics(
     data_dir: str,
     work_dir: str,
@@ -1717,6 +1870,7 @@ def run_offline_diagnostics(
         feats, labels, W_T, b_T, feats_va=feats_va, labels_va=labels_va, seed=seed,
     )
     ctq_diag["label_value_by_codebook"] = compute_label_value_by_codebook(feats, labels, int(W_T.shape[0]), device=device)
+    ctq_diag["shared_error_by_code"] = compute_shared_error_by_code(feats, labels, W_T, b_T, device=device)
     diag["ctq_prospective"] = ctq_diag
     diag["extract_seconds"] = round(time.time() - t0, 1)
     with open(out_path, "w") as f:
@@ -1747,6 +1901,12 @@ def run_offline_diagnostics(
     )
     lv = ctq_diag["label_value_by_codebook"]
     print(f"  LABEL VALUE (K={lv['num_classes']}, log2 K={lv['log2_K']:.2f}): " + ", ".join(f"k={r['k']}: {r['median_value']} bits" for r in lv["by_codebook"]))
+    se = ctq_diag["shared_error_by_code"]
+    print(f"  SHARED ERROR (between-class share {se['between_class_share']:.3f}, bound violations {se['bound_violations']})")
+    for name, c in se["codes"].items():
+        print(f"    {name:12s} {c['bits']:3d} bits | total {c['total']:.4f} | shared {c['shared']:.4f} | bound {c['bound']:.4f}")
+    for name, z in se["zkl"].items():
+        print(f"    {name:16s} " + " | ".join(f"Z-KL {k} {v['zkl']:.4f} (shared {v['zkl_shared']:.4f})" for k, v in z.items()))
     print(f"Saved -> {out_path} and {ctq_path}", flush=True)
     return diag
 
@@ -2685,7 +2845,7 @@ def extract_imagenet_vq_logits(
     teacher_model: nn.Module | None = None,
     fit_rows: int = 200_000,
 ) -> str:
-    """Residual-VQ logit targets (256 words per stage), with or without the label, or class means alone.
+    """Additive logit targets: residual VQ with or without the label, allocated scalar codes, or class means alone.
 
     Codebooks are fitted on teacher features. Only their INT8 logit contributions are stored, so the
     table holds ``stages`` bytes per row plus shared tables. Class means use every row; codebooks use at
@@ -2753,7 +2913,7 @@ def extract_imagenet_vq_logits(
     mean = (total / rows).float()
     pack: dict[str, Any] = {"mean_logits": (W @ mean + bias).half().cpu(), "num_crops": M}
     centers = torch.zeros(num_classes, d, device=device)
-    if method != "rvq_logits":
+    if method in ("rvq_class_logits", "class_mean_logits"):
         c_sum = torch.zeros(num_classes, d, dtype=torch.float64, device=device)
         for s0 in range(0, rows, chunk):
             c_sum.index_add_(0, y_rows[s0 : s0 + chunk].to(device), (feats[s0 : s0 + chunk].to(device).float() - mean).double())
@@ -2770,22 +2930,58 @@ def extract_imagenet_vq_logits(
         x_fit = source(fit)
         basis = pca(x_fit, min(256, d))
         r_fit = x_fit @ basis
-        words = []
-        for _ in range(stages):
-            c = kmeans(r_fit, min(256, len(r_fit)), gen)
-            if len(c) < 256:  # tiny smoke-test datasets only
-                c = torch.cat([c, c[:1].expand(256 - len(c), -1)])
-            r_fit = r_fit - c[torch.cdist(r_fit, c).argmin(1)]
-            words.append(c)
-        codes = torch.empty((rows, stages), dtype=torch.uint8)
-        for s0 in range(0, rows, chunk):
-            res = source(slice(s0, s0 + chunk)) @ basis
-            for st, c in enumerate(words):
-                a = torch.cdist(res, c).argmin(1)
-                codes[s0 : s0 + chunk, st] = a.to(torch.uint8).cpu()
-                res = res - c[a]
-        pack["codes"] = codes
+        words: list[torch.Tensor] = []
+        bits = _wide_stage_bits(stages, num_classes) if method == "rvq_wide_logits" else [8] * stages
+        if method.startswith("alloc"):
+            groups = _allocated_byte_code(r_fit.pow(2).mean(0), stages)
+            for group in groups:
+                w, value, shift = torch.zeros(256, basis.shape[1], device=device), torch.arange(256, device=device), 0
+                for i, b, lv, _ in group:
+                    w[:, i] = lv.to(device)[(value >> shift) & ((1 << b) - 1)]
+                    shift += b
+                words.append(w)
+
+            def encode(res: torch.Tensor) -> torch.Tensor:
+                out = torch.zeros((len(res), stages), dtype=torch.long, device=device)
+                for g, group in enumerate(groups):
+                    shift = 0
+                    for i, b, _, th in group:
+                        out[:, g] |= torch.bucketize(res[:, i].contiguous(), th.to(device)) << shift
+                        shift += b
+                return out
+        else:
+            for b in bits:
+                k = 1 << b
+                c = kmeans(r_fit, min(k, len(r_fit)), gen)
+                if len(c) < k:  # tiny smoke-test datasets only
+                    c = torch.cat([c, c[:1].expand(k - len(c), -1)])
+                r_fit = r_fit - c[torch.cdist(r_fit, c).argmin(1)]
+                words.append(c)
+
+            def encode(res: torch.Tensor) -> torch.Tensor:
+                out = []
+                for c in words:
+                    out.append(torch.cdist(res, c).argmin(1))
+                    res = res - c[out[-1]]
+                return torch.stack(out, 1)
+
         pack["word_logits"] = quantize_fingerprints((torch.cat(words) @ basis.T @ W.T).cpu(), mode="int8")
+        if any(b != 8 for b in bits):
+            pack["stage_bits"] = torch.tensor(bits, dtype=torch.uint8)
+        table = dequantize_fingerprints(pack["word_logits"], device=device)
+        first = torch.tensor([sum(1 << b for b in bits[:st]) for st in range(len(bits))], device=device)
+        codes = torch.empty((rows, stages), dtype=torch.uint8)
+        err = torch.zeros(num_classes, W.shape[0], dtype=torch.float64, device=device)
+        for s0 in range(0, rows, chunk):
+            x = source(slice(s0, s0 + chunk))
+            index = encode(x @ basis)
+            codes[s0 : s0 + chunk] = _pack_stage_indices(index, bits).cpu()
+            if method == "alloc_repaired_logits":
+                err.index_add_(0, y_rows[s0 : s0 + chunk].to(device), (x @ W.T - table[index + first].sum(1)).double())
+        pack["codes"] = codes
+        if method == "alloc_repaired_logits":
+            count = torch.bincount(y_rows, minlength=num_classes).clamp(min=1).to(device).unsqueeze(1)
+            pack["class_logits"] = quantize_fingerprints((err / count).float().cpu(), mode="int8")
     payload = compute_pack_bytes({k: v for k, v in pack.items() if k != "num_crops"})
     _atomic_torch_save({
         "codec": method, "pack": pack, "num_samples": n, "samples_sha1": sha1, "crop_mode": crop_mode, "num_crops": M,

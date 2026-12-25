@@ -71,6 +71,17 @@ def audit(logits: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     return res
 
 
+def few_words(logits: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
+    """One and two stages with fewer or more words than classes. The bound allows s(k - 1) dimensions."""
+    x = center(logits)
+    ev, energy = between_eigenvalues(x, y), float(x.pow(2).sum(1).mean())
+    res = {}
+    for k in (8, 16, 32, 64, 128, 256):
+        for i, d in enumerate(residual_vq(x, [x], 2, torch.Generator().manual_seed(0), k=k, dim=99)[0]):
+            res[f"k{k}_s{i + 1}"] = {"dimensions": (i + 1) * (k - 1), **error_shares(x, d, y), "floor": float(ev[(i + 1) * (k - 1) :].sum()) / energy}
+    return res
+
+
 def show(name: str, r: dict[str, Any]) -> None:
     print(name, f"between {r['between_share']:.3f}", *(f"{k}: {c['total']:.3f}/{c['shared']:.4f}/{c['floor']:.4f}" for k, c in r["codes"].items()), flush=True)
 
@@ -114,9 +125,11 @@ def main() -> None:
             td, y, tr = load_pair(cache)
             out["caches"][cache] = audit(td["logits"][tr], y[tr])
             show(cache, out["caches"][cache])
+            out["caches"][cache]["few_words"] = few_words(td["logits"][tr], y[tr])
+            print("  few words", {k: (round(v["shared"], 4), round(v["floor"], 4)) for k, v in out["caches"][cache]["few_words"].items()})
     everything = [*out["caches"].values(), *out.get("external", {}).values()]
-    out["floor_violations"] = sum(c["shared"] < c["floor"] - 1e-6 for r in everything for c in r["codes"].values())
-    print("floor violations", out["floor_violations"], "over", sum(len(r["codes"]) for r in everything))
+    out["floor_violations"] = sum(c["shared"] < c["floor"] - 1e-6 for r in everything for c in [*r["codes"].values(), *r.get("few_words", {}).values()])
+    print("floor violations", out["floor_violations"], "over", sum(len(r["codes"]) + len(r.get("few_words", {})) for r in everything))
     with open(OUT, "w") as fh:
         json.dump(out, fh, indent=1)
 

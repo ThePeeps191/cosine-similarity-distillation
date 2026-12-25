@@ -1,0 +1,283 @@
+\section{Shared Error: Proof of Theorem~\ref{thm:shared}}
+\label{app:shared}
+
+\begin{proof}
+Write $B$ and $\Xi$ for the $N$-row matrices of $b_{y_i}$ and $\xi_i$. The columns of $B$ are constant on classes, so $PB = B$, and every class sum of $\Xi$ is zero, so $P\Xi = 0$. Hence $\langle B, \Xi\rangle = 0$, and the two parts add up.
+
+\emph{Part (1).} The functions constant on classes lie in the student's space, so $HB = B$, and $\langle HB, H\Xi\rangle = \langle HB, \Xi\rangle = \langle B, \Xi\rangle = 0$. This gives $\|H(B+\Xi)\|_F^2 = \|B\|_F^2 + \|H\Xi\|_F^2$. For random signs let $D = \operatorname{diag}(s_i)$ with a uniformly random balanced assignment in every class, independent between classes. Then $PDB = 0$, so $HDB = (H-P)DB$. Balanced signs have $\mathbb{E}\,s_i s_j = -1/(n-1)$ for $i \ne j$ in one class and $0$ for different classes. With $M = H - P$, which is a projection because $HP = PH = P$,
+\begin{equation*}
+    \mathbb{E}\|MDB\|_F^2 = \sum_c \|b_c\|^2\, \mathbb{E}\, s_c^\top M_{cc} s_c = \sum_c \|b_c\|^2 \Big( \tfrac{n}{n-1}\operatorname{tr} M_{cc} - \tfrac{1}{n-1} \mathbf{1}^\top M_{cc}\mathbf{1} \Big),
+\end{equation*}
+where $s_c$ and $M_{cc}$ are restricted to class $c$. Since $MP = 0$, the indicator of class $c$ lies in the kernel of $M$, and $\mathbf{1}^\top M_{cc}\mathbf{1} = 0$. Finally $\sum_c \operatorname{tr} M_{cc} = \operatorname{tr} H - \operatorname{tr} P = p - K$.
+
+\emph{Part (2).} The class means $\hat\mu_c$ of the decoded targets lie in the same affine subspace $\mathcal{A}$, and $b_c = \hat\mu_c - \mu_c$. Therefore $E_{\mathrm{sh}} \ge \sum_c p_c \operatorname{dist}(\mu_c, \mathcal{A})^2$. The best affine subspace of dimension $m$ for the weighted points $\mu_c$ passes through their mean along the top $m$ eigenvectors of the between-class covariance, and leaves $\sum_{j>m}\lambda_j$. Projecting the targets on that subspace attains the bound. A scalar code decodes to a fixed affine image of $r$ coordinates. An additive code with word matrices $W_1,\dots,W_s$ decodes into $\sum_t w_{t1} + \operatorname{span}\{w_{tj} - w_{t1}\}$, whose dimension is at most $s(k-1)$. The class means span at most $K-1$ dimensions, so that $\lambda_j = 0$ for $j \ge K$.
+
+\emph{Part (3).} $\hat z_i - b_{y_i} - z_i = \xi_i$.
+\end{proof}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Shared error of class-blind codes, as a share of the energy of the centered logits (training rows).} ``Bound'' is Theorem~\ref{thm:shared}(2) for the number of directions used. For residual VQ with $256$ words it is zero.}
+\label{tab:floor}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+ & Between- & \multicolumn{2}{c}{Scalar, 4 B} & \multicolumn{2}{c}{Allocated, 4 B} & Scalar & \multicolumn{2}{c}{Residual VQ} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){8-9}
+Network & class share & Bound & Shared & Bound & Shared & 16 B & 1 B & 4 B \\
+\midrule
+Our R32$\times$4 & 0.87 & 0.312 & 0.330 & 0.190 & 0.268 & 0.039 & 0.0000 & 0.0004 \\
+Our R56 & 0.70 & 0.141 & 0.157 & 0.081 & 0.121 & 0.020 & 0.0001 & 0.0007 \\
+\midrule
+ResNet-20 & 0.61 & 0.075 & 0.093 & 0.043 & 0.070 & 0.019 & 0.0077 & 0.0016 \\
+ResNet-32 & 0.64 & 0.102 & 0.118 & 0.057 & 0.089 & 0.019 & 0.0025 & 0.0008 \\
+ResNet-44 & 0.67 & 0.130 & 0.144 & 0.067 & 0.112 & 0.019 & 0.0006 & 0.0007 \\
+ResNet-56 & 0.69 & 0.153 & 0.166 & 0.073 & 0.123 & 0.019 & 0.0001 & 0.0007 \\
+VGG-11 & 0.92 & 0.085 & 0.124 & 0.031 & 0.099 & 0.045 & 0.0000 & 0.0001 \\
+VGG-13 & 0.93 & 0.093 & 0.127 & 0.029 & 0.093 & 0.045 & 0.0000 & 0.0001 \\
+VGG-16 & 0.98 & 0.036 & 0.094 & 0.005 & 0.083 & 0.068 & 0.0000 & 0.0000 \\
+VGG-19 & 0.98 & 0.003 & 0.068 & 0.007 & 0.024 & 0.071 & 0.0000 & 0.0000 \\
+MobileNetV2 0.5 & 0.63 & 0.124 & 0.136 & 0.067 & 0.105 & 0.016 & 0.0020 & 0.0008 \\
+MobileNetV2 1.0 & 0.70 & 0.190 & 0.204 & 0.119 & 0.163 & 0.021 & 0.0000 & 0.0007 \\
+ShuffleNetV2 0.5 & 0.55 & 0.085 & 0.100 & 0.055 & 0.080 & 0.016 & 0.0095 & 0.0028 \\
+ShuffleNetV2 1.0 & 0.67 & 0.207 & 0.222 & 0.128 & 0.176 & 0.025 & 0.0000 & 0.0008 \\
+ShuffleNetV2 2.0 & 0.80 & 0.326 & 0.342 & 0.207 & 0.275 & 0.046 & 0.0000 & 0.0007 \\
+RepVGG-A0 & 0.83 & 0.294 & 0.311 & 0.176 & 0.244 & 0.033 & 0.0000 & 0.0007 \\
+RepVGG-A2 & 0.92 & 0.387 & 0.407 & 0.247 & 0.346 & 0.060 & 0.0000 & 0.0003 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Numerical check.} We projected the error of the rank-16 class-blind table on the features of a student trained without a teacher, together with the class indicators ($p = 356$ for ResNet-8$\times$4 and $164$ for ResNet-20). The decomposition of part (1) holds to rounding error. With random signs, $0.0057$ and $0.0014$ of the shared error remain, and $(p-K)/N$ is $0.0057$ and $0.0014$. The bound of part (2) holds for all codes and networks of Table~\ref{tab:floor}.
+
+\section{Exact Conditional Distortion, PCA Truncation, and Pre-PCA Residual Subspaces}
+\label{app:cond_distortion}
+
+\subsection{Setup, Empirical Orthogonality, and Proof of Proposition~\ref{prop:cond_dist}}
+
+Let $f_i \in \mathbb{R}^d$ ($i = 1, \dots, N$) denote cached teacher penultimate representations fitted on a training index set $\mathcal{I}$ (with $|\mathcal{I}| = N$ unless otherwise stated), with conditioning labels $y_i \in \{1, \dots, K\}$. Define the empirical average $\mathbb{E}_N[\cdot] = \frac{1}{N}\sum_{i\in\mathcal{I}}(\cdot)$, global mean $\bar{f} = \mathbb{E}_N[f_i]$, RMS scale $s_x = (\mathbb{E}_N\|f_i - \bar{f}\|_2^2)^{1/2} > 0$, normalized features $x_i = (f_i - \bar{f})/s_x$, and orthonormal projection $h_i = R^\top x_i \in \mathbb{R}^r$ where $R \in \mathbb{R}^{d\times r}$ satisfies $R^\top R = I_r$. Write $\eta_r = \mathbb{E}_N\|h_i\|_2^2 > 0$, projected class centroids $\mu_c = \mathbb{E}_N[h_i \mid y_i = c]$, exact within-class residuals $u_i = h_i - \mu_{y_i}$, within-class projected energy fraction $\rho_r = \mathbb{E}_N\|u_i\|_2^2 / \eta_r$, quantized centroids $\tilde{\mu}_c$, centroid quantization error $\delta_c = \tilde{\mu}_c - \mu_c$ with relative energy $\varepsilon_\mu = \mathbb{E}_N\|\delta_{y_i}\|_2^2 / \eta_r$, and deployed residual inputs $v_i = h_i - \tilde{\mu}_{y_i}$. For any quantizer $Q$ acting on vectors $X = \{a_i\}_{i\in\mathcal{I}}$, define its empirical normalized distortion $D(X, Q) = \sum_{i\in\mathcal{I}}\|Q(a_i) - a_i\|_2^2 / \sum_{i\in\mathcal{I}}\|a_i\|_2^2$.
+
+\begin{lemma}[Empirical Class-Conditional Orthogonality]
+\label{lem:emp_orth}
+On the centroid-fitting index set $\mathcal{I}$, for any class-indexed vectors $\{w_c\}_{c=1}^K \subset \mathbb{R}^r$, $\mathbb{E}_N\langle u_i, w_{y_i}\rangle = 0$.
+\end{lemma}
+\begin{proof}
+Let $\mathcal{I}_c = \{i \in \mathcal{I} : y_i = c\}$ and $N_c = |\mathcal{I}_c|$. By definition of $\mu_c$, $\sum_{i\in \mathcal{I}_c} u_i = \sum_{i\in \mathcal{I}_c} h_i - N_c \mu_c = 0$ for every nonempty class $c$. Summing over classes gives $\mathbb{E}_N\langle u_i, w_{y_i}\rangle = \frac{1}{N}\sum_c \langle \sum_{i\in \mathcal{I}_c} u_i, w_c\rangle = 0$. (Note: on held-out rows $i \notin \mathcal{I}$, class means differ from training centroids, so exact orthogonality holds strictly on $\mathcal{I}$.)
+\end{proof}
+
+\begin{restate}[Proposition~\ref{prop:cond_dist}: Exact Class-Conditional Distortion Identity]
+Let $D_G = D(\{h_i\}, Q_G)$ and $D_R = D(\{v_i\}, Q_R)$ be the empirical normalized distortions of global quantization $\hat{h}_i^G = Q_G(h_i)$ and residual quantization $\hat{h}_i^R = \tilde{\mu}_{y_i} + Q_R(v_i)$. Then on $\mathcal{I}$, the projected-space MSEs $\mathcal{E}_G = \mathbb{E}_N\|\hat{h}_i^G - h_i\|_2^2$ and $\mathcal{E}_R = \mathbb{E}_N\|\hat{h}_i^R - h_i\|_2^2$ satisfy
+\begin{equation}
+    \mathcal{E}_G = \eta_r D_G, \qquad \mathcal{E}_R = \eta_r(\rho_r + \varepsilon_\mu) D_R, \qquad G_{\mathrm{proj}} = \frac{\mathcal{E}_G}{\mathcal{E}_R} = \frac{D_G}{(\rho_r + \varepsilon_\mu)D_R},
+\end{equation}
+and the full-space MSEs $\mathcal{E}_G^{\mathrm{full}} = \mathbb{E}_N\|x_i - R\hat{h}_i^G\|_2^2$ and $\mathcal{E}_R^{\mathrm{full}} = \mathbb{E}_N\|x_i - R\hat{h}_i^R\|_2^2$ satisfy
+\begin{equation}
+    G_{\mathrm{full}} = \frac{1 - \eta_r + \mathcal{E}_G}{1 - \eta_r + \mathcal{E}_R}, \qquad G_{\mathrm{full}} - 1 = (G_{\mathrm{proj}} - 1)\frac{\mathcal{E}_R}{1 - \eta_r + \mathcal{E}_R}.
+\end{equation}
+\end{restate}
+\begin{proof}
+Applying Lemma~\ref{lem:emp_orth} with $w_c = \mu_c$ yields $\eta_r = \mathbb{E}_N\|\mu_{y_i} + u_i\|_2^2 = \mathbb{E}_N\|\mu_{y_i}\|_2^2 + \rho_r\eta_r$. Since $v_i = u_i - \delta_{y_i}$, applying Lemma~\ref{lem:emp_orth} with $w_c = \delta_c$ gives
+\begin{equation}
+    \mathbb{E}_N\|v_i\|_2^2 = \mathbb{E}_N\|u_i\|_2^2 + \mathbb{E}_N\|\delta_{y_i}\|_2^2 - 2\mathbb{E}_N\langle u_i, \delta_{y_i}\rangle = \eta_r(\rho_r + \varepsilon_\mu).
+\end{equation}
+Because the encoder subtracts the identical decoded centroid $\tilde{\mu}_{y_i}$ that the decoder adds back, $\hat{h}_i^R - h_i = \tilde{\mu}_{y_i} + Q_R(v_i) - h_i = Q_R(v_i) - v_i$, so there is no independent additive centroid error term. Substituting the definition of $D(\cdot, Q)$ yields $\mathcal{E}_G$, $\mathcal{E}_R$, and $G_{\mathrm{proj}}$.
+
+For full-space reconstruction in $\mathbb{R}^d$, $P = RR^\top$ is an orthogonal projector satisfying $R^\top(I_d - P) = 0$. By Pythagoras, $\|x_i - R\hat{h}_i\|_2^2 = \|(I_d - P)x_i\|_2^2 + \|h_i - \hat{h}_i\|_2^2$. Since $\mathbb{E}_N\|x_i\|_2^2 = 1$, $\mathbb{E}_N\|(I_d - P)x_i\|_2^2 = 1 - \eta_r$, giving $\mathcal{E}_G^{\mathrm{full}} = 1 - \eta_r + \mathcal{E}_G$, $\mathcal{E}_R^{\mathrm{full}} = 1 - \eta_r + \mathcal{E}_R$, and the attenuation identity for $G_{\mathrm{full}} - 1$. Neither identity assumes Gaussian coordinates or independent quantization noise.
+\end{proof}
+
+\subsection{Pre-PCA Residual Subspaces: Proof of Theorem~\ref{thm:prepca}}
+\label{app:prepca}
+
+Let $\Sigma_B = \mathbb{E}_N[M_{y_i}M_{y_i}^\top]$ and $\Sigma_W = \mathbb{E}_N[(x_i - M_{y_i})(x_i - M_{y_i})^\top]$ with exact full-dimensional class means $M_c = \mathbb{E}_N[x_i \mid y_i = c]$. Lemma~\ref{lem:emp_orth} in $\mathbb{R}^d$ gives $\Sigma_T = \mathbb{E}_N[x_i x_i^\top] = \Sigma_B + \Sigma_W$.
+
+\begin{restate}[Theorem~\ref{thm:prepca}: Pre-PCA Advantage Decomposition]
+Let $P_T$ and $P_W$ be top-$r$ principal projectors of $\Sigma_T$ and $\Sigma_W$. Without quantization, coding class residuals in the total-feature basis with projected centroids (Post-PCA) and coding them in the residual basis with full-dimensional centroids (Pre-PCA) have truncation errors satisfying
+\begin{equation}
+    E_{\mathrm{Post}} - E_{\mathrm{Pre}} = \operatorname{tr}[(I-P_T)\Sigma_B] + \operatorname{tr}[(P_W - P_T)\Sigma_W],
+\end{equation}
+with both terms nonnegative. The intermediate codec that keeps full-dimensional centroids and the total-feature basis (Mid-PCA) removes exactly the first term.
+\end{restate}
+\begin{proof}
+Post-PCA reconstructs $P_T x_i$, so $E_{\mathrm{Post}} = \operatorname{tr}[(I-P_T)\Sigma_T]$. Pre-PCA reconstructs $M_{y_i} + P_W(x_i - M_{y_i})$, so $E_{\mathrm{Pre}} = \operatorname{tr}[(I-P_W)\Sigma_W]$. Substituting $\Sigma_T = \Sigma_B + \Sigma_W$ and adding and subtracting $\operatorname{tr}[P_T\Sigma_W]$ gives the identity. The first term is nonnegative because $I - P_T$ and $\Sigma_B$ are positive semidefinite. The second is nonnegative because $P_W$ maximizes $\operatorname{tr}[P\Sigma_W]$ over rank-$r$ orthogonal projectors (Ky Fan). Mid-PCA reconstructs $M_{y_i} + P_T(x_i - M_{y_i})$ with error $\operatorname{tr}[(I-P_T)\Sigma_W]$, which differs from $E_{\mathrm{Post}}$ by the first term only.
+\end{proof}
+
+The theorem replaces a dimensional rule with a spectral one. The condition $r < K-1$ permits $P_T$ to miss centroid energy but does not force it: the first term is large only when $\Sigma_B$ has energy outside the top-$r$ span of $\Sigma_T$, the second can be positive without it, and the gain vanishes when that span already contains the centroids and the leading eigenspaces of $\Sigma_W$ and $\Sigma_T$ agree. With INT8 centroids and a 2-bit residual code, the deployed Pre-PCA error is
+\begin{equation}
+    \mathcal{E}_{\mathrm{Pre\text{-}PCA}}^{\mathrm{full}} = \rho_{\mathrm{full}}\!\left[(1 - \eta_r^{\mathrm{res}}) + \eta_r^{\mathrm{res}} D_R^{\mathrm{res}}\right],
+\end{equation}
+where $\rho_{\mathrm{full}} = \mathbb{E}_N\|x_i - \tilde{M}_{y_i}\|_2^2$ includes the deployed centroid error and $\eta_r^{\mathrm{res}}$ is the residual energy fraction retained by $R_u$. A readout-only cache stores INT8 class logits $Q_8(s_x \tilde{M} W_T^\top)$ ($K(K+2)$\,B) and $Q_8(s_x W_T R_u)$ ($K(r+2)$\,B). Decoding features as well requires $\tilde{M}$ ($K(d+2)$\,B) and FP16 $R_u$ ($2dr$\,B). On ResNet-32$\times$4 ($d=256$, $K=100$, $\rho_{\mathrm{full}}=0.149$), Pre-PCA lowers full-space MSE relative to Post-PCA by $5.62\times$, $4.92\times$ and $4.65\times$ at $r = 16, 28, 32$, and by $1.02\times$ at $r=124$.
+
+\subsection{Centroid Scaling}
+For $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} gives $\mathbb{E}_N\|h_i(\alpha)\|_2^2 = \eta_r[\rho_r + \alpha^2(1-\rho_r)]$ and $\rho_r(\alpha) = \rho_r / [\rho_r + \alpha^2(1-\rho_r)]$. With exact centroids, residual MSE does not depend on $\alpha$. Global input energy grows with $\alpha^2$, but global \emph{distortion} need not be monotone for every distribution, because it depends on where coordinates fall relative to the thresholds. The monotone growth in Figure~\ref{fig:mechanism}(b) is a measurement on these features.
+
+\subsection{Value of a Label: Proof of Theorem~\ref{thm:value}}
+\label{app:value}
+
+\begin{proof}
+(1) Ignoring $Y$ is allowed, so $R_{X\mid Y}(D) \le R_X(D)$. Take any test channel feasible for the conditional problem and marginalize over $Y$ given $X$. The distortion is unchanged and
+\begin{equation}
+    I(X;\hat X) \le I(X; Y, \hat X) = I(X;Y) + I(X;\hat X \mid Y).
+\end{equation}
+Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H(Y) \le \log_2 K$.
+
+(2) \emph{Upper bound.} Let $\mu_1,\dots,\mu_K$ be the class means. Use $m-1$ codebooks of $k$ words and one of $K - (m-1)(k-1) \le k$ words. Each of the first $m-1$ holds the zero vector and the differences $\mu_c - \mu_K$ for $k-1$ classes $c < K$. The last holds the zero vector and the differences for the remaining $K - 1 - (m-1)(k-1)$ classes. Add $\mu_K$ to every word of one codebook. A row of class $c < K$ takes its difference from the codebook that holds it and zero from the others, and a row of class $K$ takes zero everywhere, so the $m$ words sum to the class mean. Append the optimal $s$-stage code for $X - \mathbb{E}[X \mid Y]$, whose codebooks are shared by all classes. The result is an additive code for $X$ with the distortion of the conditioned code and $V_{\max}$ more bits. The encoder does not need the label, because choosing the nearest sum of words cannot do worse than these assignments. If only full stages are allowed, $m\log_2 k$ replaces $V_{\max}$. The same argument, with the $m$ full stages placed first, gives $m \log_2 k$ at budgets that end in a partial stage.
+
+\emph{Lower bound.} The sums of one word from each of $n$ codebooks of $k$ words lie in an affine subspace of dimension at most $n(k-1)$: fix one reference word per codebook, and every sum is the sum of references plus one difference per codebook. For centered $X$ the best affine subspace of dimension $q$ leaves distortion $1-\eta_q$, so reaching $D$ needs $n(k-1) \ge q(D)$.
+
+\emph{Sharpness.} Let $X$ be the direct sum of the $K$ vertices of a regular simplex, indexed by a uniform $Y$, and $s$ independent centered simplices with $k$ vertices each. With the label, $s$ stages reach zero distortion. Without it, zero distortion requires the sums of words to contain the support of $X$, whose affine dimension is $K - 1 + s(k-1)$. A code with $n$ full stages and a last codebook of $w \le k$ words spans at most $n(k-1) + w - 1$ dimensions, so it needs $n \ge s + m - 1$, and $w \ge K - (m-1)(k-1)$ when $n = s+m-1$.
+
+(3) A scalar code of rank $q$ reconstructs in a subspace of dimension $q$, so its distortion is at least $1-\eta_q$ whatever its quantizer. Reaching $D$ without the label needs $q \ge q(D)$ and at least $\beta\,q(D)$ bits. With the label it used $\beta r$.
+\end{proof}
+
+\paragraph{What the measurements do and do not show.}
+Part (1) and the upper bound in part (2) concern optimal codes. Our residual quantizer is fitted greedily by $k$-means, one stage at a time, so its measured value may exceed either bound, and a value below $\log_2 K$ does not show that the code is close to optimal. A code with $k = 256$ and a rate that is not a multiple of $8$ bits uses a smaller last codebook. Class means and shared codebooks are not counted in bits per row. For $N = 50{,}000$ and four stages, logit codebooks take about $100$\,KiB, half the size of the row codes, and Section~\ref{sec:students} compares total sizes. In Figure~\ref{fig:value}(a,b) the codebooks are fitted on the rows they encode, as they would be when the table is built. In Figure~\ref{fig:value}(c) they are fitted on $30{,}000$ rows and evaluated on the other $15{,}000$. The greedy bit allocation assigns one bit at a time, up to six per coordinate, to the coordinate with the largest predicted Gaussian gain.
+
+\paragraph{Public networks.}
+Table~\ref{tab:value_external} lists the networks behind Section~\ref{sec:worth}. Features with more than $256$ dimensions are first projected on their $256$ leading principal components, which drops at most $4.5\%$ of the energy, and distortion is measured within that subspace. Before measuring at one-bit resolution we required that (W1) the value for the residual quantizer be at most $\log_2 256 = 8$ bits everywhere with a median below $\log_2 100$, (W2) the value for the bit-allocated scalar code exceed $8$ bits everywhere, and (W3) the bound of part (3) never exceed the measured value of the 2-bit code. All three hold. They replace an earlier version that interpolated between 8-bit stages, under which we had seen two of the networks.
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Bits saved by the label on 15 public CIFAR-100 networks}, ordered by within-class energy share. Ranges are over rates of $8$ to $32$ bits with the label. The last column is the guaranteed minimum of Theorem~\ref{thm:value}(3) for two bits per coordinate at ranks 2 to 16.}
+\label{tab:value_external}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Network & Within-class energy & Residual VQ & Scalar, allocated & Bound, 2-bit scalar \\
+\midrule
+ShuffleNetV2 $0.5\times$ & 0.575 & 4 to 6 & 31 to 33 & 18 to 28 \\
+ResNet-20 & 0.460 & 4 to 6 & 28 to 29 & 14 to 24 \\
+MobileNetV2 $0.5\times$ & 0.456 & 4 to 7 & 41 to 42 & 26 to 36 \\
+ResNet-32 & 0.420 & 4 to 6 & 35 & 18 to 30 \\
+ShuffleNetV2 $1.0\times$ & 0.388 & 4 to 7 & 68 to 71 & 48 to 58 \\
+ResNet-44 & 0.385 & 4 to 7 & 40 to 41 & 22 to 36 \\
+MobileNetV2 $1.0\times$ & 0.357 & 4 to 7 & 59 to 62 & 38 to 52 \\
+ResNet-56 & 0.356 & 4 to 6 & 44 to 45 & 26 to 38 \\
+ShuffleNetV2 $2.0\times$ & 0.220 & 4 to 7 & 126 to 129 & 84 to 98 \\
+RepVGG-A0 & 0.193 & 4 to 7 & 122 to 128 & 74 to 88 \\
+VGG-11 & 0.116 & 3 to 6 & 65 to 85 & 16 to 38 \\
+VGG-13 & 0.101 & 3 to 6 & 70 to 90 & 16 to 40 \\
+RepVGG-A2 & 0.086 & 4 to 7 & 214 to 215 & 122 to 140 \\
+VGG-16 & 0.031 & 3 to 6 & 153 to 207 & 72 to 92 \\
+VGG-19 & 0.023 & 3 to 7 & 192 to 246 & 104 to 110 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Price of a state.}
+If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, then $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters.
+
+% ============================================================================
+\section{Finite-Rank Spherical Quantization Predictor}
+\label{app:spherical}
+
+Let $Q_2(z)$ denote the symmetric 4-level Gaussian Lloyd-Max quantizer~\citep{max1960quantizing,lloyd1982least} with threshold $t = 0.98159883$ and levels $\pm \ell_1 = \pm 0.45278004$, $\pm \ell_2 = \pm 1.51041761$ (standard Gaussian distortion $D_2 = 0.11748185$), and let $Q_s(a) = s Q_2(a/s)$ with global RMS scale $s = \max\{10^{-8}, (\frac{1}{Nr}\sum_{i\in\mathcal{I}} \|a_i\|_2^2)^{1/2}\}$.
+
+\begin{lemma}[Beta Marginal of a Haar-Rotated Coordinate~\citep{vargaftik2022eden,zandieh2025turboquant}]
+\label{lem:haar_beta}
+Let $O$ be Haar-distributed on $\mathcal{O}(r)$ ($r \ge 2$). For any fixed vector $a \in \mathbb{R}^r$ with norm $n = \|a\|_2 > 0$, every coordinate $(Oa)_j$ has distribution $n U$, where $\operatorname{sign}(U)$ is uniform on $\{-1,+1\}$ independent of $|U|$, and $U^2 \sim \operatorname{Beta}(\frac{1}{2}, \frac{r-1}{2})$.
+\end{lemma}
+\begin{proof}
+By Haar invariance, $Oa/n$ is uniform on $\mathbb{S}^{r-1}$ and equals $G/\|G\|_2$ in law for $G \sim \mathcal{N}(0, I_r)$. Setting $X = G_1^2 \sim \operatorname{Gamma}(\frac{1}{2}, 2)$ and $Y = \sum_{j=2}^r G_j^2 \sim \operatorname{Gamma}(\frac{r-1}{2}, 2)$ independent, $V = X/(X+Y)$ has density $v^{-1/2}(1-v)^{(r-3)/2}/\mathrm{B}(\frac{1}{2}, \frac{r-1}{2})$ on $(0,1)$, and $\operatorname{sign}(G_1)$ is symmetric and independent of $G_1^2$. (In code, \texttt{torch.linalg.qr} without diagonal sign correction differs from exact Haar by column sign flips, which cancel because $Q_2$ is odd.)
+\end{proof}
+
+\begin{restate}[Proposition~\ref{prop:spherical_pred}: Zero-Parameter Finite-Rank Spherical Distortion Predictor]
+Under $O \sim \operatorname{Haar}(\mathcal{O}(r))$, the exact expected 2-bit MSE on $X = \{a_i\}_{i\in\mathcal{I}}$ with norms $n_i = \|a_i\|_2$ and rotation-invariant scale $s$ is $\mathcal{D}_r(X) = \frac{1}{N}\sum_{i\in\mathcal{I}} \Psi_r(n_i; s)$, where $\Psi_r(0; s) = r s^2 \ell_1^2$ and for $n > 0$, with $\nu = \frac{r-1}{2}$, $z_n = \min\{1, ts/n\}$, $M_m(z) = \mathrm{B}_{z^2}(\frac{m+1}{2}, \nu)/\mathrm{B}(\frac{1}{2}, \nu)$, and $m_r = M_1(1) = \Gamma(r/2)/[\sqrt{\pi}\Gamma((r+1)/2)]$,
+\begin{equation}
+    \Psi_r(n; s) = n^2 + r s^2\!\left[\ell_1^2 M_0(z_n) + \ell_2^2(1 - M_0(z_n))\right] - 2rns\!\left[\ell_1 M_1(z_n) + \ell_2(m_r - M_1(z_n))\right].
+\end{equation}
+\end{restate}
+\begin{proof}
+Because $\|Oa_i\|_2 = n_i$ is invariant under $O \in \mathcal{O}(r)$, $s$ is deterministic. Linearity of expectation and coordinate exchangeability (requiring no independence across rows or coordinates) yield $\mathcal{D}_r(X) = \frac{1}{N}\sum_i r\,\mathbb{E}[(n_i U - s Q_2(n_i U / s))^2]$. Expanding the events $|U| \le z_n$ (quantized to $\pm s\ell_1$) and $|U| > z_n$ (quantized to $\pm s\ell_2$) using Lemma~\ref{lem:haar_beta} gives $\Psi_r(n; s)$.
+\end{proof}
+
+\paragraph{Qualifications.}
+In Proposition~\ref{prop:cond_dist}, naive $1/\rho_r$ overestimates $G_{\mathrm{proj}}$ iff $(\rho_r + \varepsilon_\mu) D_R > \rho_r D_G$, which for $\varepsilon_\mu \sim 10^{-5}$ is effectively $D_R > D_G$ (this occurs when residual norms are more heavy-tailed than global norms; early in training the reverse can hold, e.g., R56 epoch~5 has $D_R = 0.1367 < D_G = 0.1413$). The Haar expectation is exact for inputs fixed independently of $O$. INT8 centroids are quantized after rotation, so $v_i(O)$ depends weakly on $O$, and the reported predictions take the measured $\varepsilon_\mu \sim 10^{-5}$ as input. The formula predicts a ratio of expected errors, which we compare with errors averaged over five rotations. Finally, the core codec fits PCA on up to $15{,}000$ rows while the offline predictor uses all training rows. Empirically, $\mathcal{D}_r(H)/\mathcal{D}_r(U)$ predicts observed gains within $0.13\%$--$0.44\%$ across all six primary teacher caches ($1.37\%$ at $r=64$ on R32$\times$4), and with $0.60\%$ median ($0.87\%$ mean, $3.60\%$ max at STL-10 epoch~50) relative error across all $23$ longitudinal training checkpoints.
+
+\subsection{Public Networks}
+\begin{table}[h]
+\centering
+\caption{\textbf{Gain of class conditioning on 15 public CIFAR-100 networks (50k training rows).} Weights from \citet{chen2020cifarmodels}. For each rank: the estimate $1/\rho_r$, the prediction $\hat G$ of Proposition~\ref{prop:spherical_pred}, and the measured gain $G$. ResNet features have 64 dimensions, so rank 124 does not apply.}
+\label{tab:external}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+ & & & \multicolumn{3}{c}{$r=16$} & \multicolumn{3}{c}{$r=60$} & \multicolumn{3}{c}{$r=124$} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(l){10-12}
+Network & $d$ & Top-1 & $1/\rho_r$ & $\hat G$ & $G$ & $1/\rho_r$ & $\hat G$ & $G$ & $1/\rho_r$ & $\hat G$ & $G$ \\
+\midrule
+ResNet-20 & 64 & 68.8 & 2.86 & 2.77 & 2.78 & 2.18 & 2.16 & 2.15 &  &  &  \\
+ResNet-32 & 64 & 70.2 & 3.09 & 2.87 & 2.88 & 2.39 & 2.28 & 2.29 &  &  &  \\
+ResNet-44 & 64 & 71.6 & 3.35 & 3.07 & 3.06 & 2.60 & 2.45 & 2.44 &  &  &  \\
+ResNet-56 & 64 & 72.6 & 3.60 & 3.23 & 3.20 & 2.82 & 2.60 & 2.59 &  &  &  \\
+VGG-11 & 512 & 70.8 & 10.23 & 7.25 & 7.18 & 8.93 & 6.32 & 6.35 & 8.78 & 6.29 & 6.24 \\
+VGG-13 & 512 & 74.6 & 11.64 & 7.72 & 7.73 & 10.20 & 6.78 & 6.78 & 10.06 & 6.77 & 6.71 \\
+VGG-16 & 512 & 74.0 & 45.52 & 24.37 & 24.47 & 33.34 & 18.16 & 18.02 & 32.78 & 18.04 & 17.96 \\
+VGG-19 & 512 & 73.9 & 53.51 & 28.08 & 28.08 & 46.14 & 25.21 & 25.39 & 44.42 & 24.53 & 24.49 \\
+MobileNetV2 $0.5\times$ & 1280 & 71.2 & 3.09 & 2.86 & 2.82 & 2.30 & 2.19 & 2.19 & 2.25 & 2.15 & 2.15 \\
+MobileNetV2 $1.0\times$ & 1280 & 74.3 & 3.73 & 3.37 & 3.35 & 2.96 & 2.78 & 2.75 & 2.90 & 2.73 & 2.72 \\
+ShuffleNetV2 $0.5\times$ & 1024 & 67.8 & 2.60 & 2.44 & 2.45 & 1.91 & 1.84 & 1.84 & 1.78 & 1.72 & 1.72 \\
+ShuffleNetV2 $1.0\times$ & 1024 & 72.6 & 3.71 & 3.36 & 3.39 & 2.84 & 2.64 & 2.65 & 2.65 & 2.48 & 2.48 \\
+ShuffleNetV2 $2.0\times$ & 2048 & 75.5 & 6.22 & 5.17 & 5.21 & 4.98 & 4.30 & 4.35 & 4.67 & 4.07 & 4.07 \\
+RepVGG-A0 & 1280 & 75.3 & 6.63 & 5.69 & 5.63 & 5.54 & 4.88 & 4.88 & 5.29 & 4.69 & 4.70 \\
+RepVGG-A2 & 1408 & 77.5 & 13.52 & 10.94 & 11.13 & 12.39 & 10.22 & 10.20 & 11.86 & 9.85 & 9.83 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The criteria fixed in advance were a median error below $1\%$, a smaller error than $1/\rho_r$ in at least two thirds of settings, and agreement of Theorem~\ref{thm:prepca} with direct measurement to $10^{-4}$. All three hold.
+
+% ============================================================================
+\section{Conditioning on Wrong Labels}
+\label{app:readout_kl}
+
+\label{app:routing}
+Let $\mathcal{M}$ be the subset of mis-conditioned rows with fraction $\pi = \Pr_N(\mathcal{M})$ and clean complement $\mathcal{C} = \mathcal{M}^c$. Writing $a_D(\pi) = D_{G,\mathcal{C}} - D_{R,\mathcal{C}}$, $b_D(\pi) = D_{R,\mathcal{M}} - D_{G,\mathcal{M}}$, $a_L(\pi) = L_{G,\mathcal{C}} - L_{R,\mathcal{C}}$, and $b_L(\pi) = L_{R,\mathcal{M}} - L_{G,\mathcal{M}}$ (which depend implicitly on $\pi$ because centroids and $s_R$ are refitted on the conditioning labels), total expectation gives the implicit failure condition under which residual coding simultaneously lowers average feature MSE yet worsens average predictive Z-KL:
+\begin{equation}
+    \frac{a_L(\pi)}{a_L(\pi) + b_L(\pi)} < \pi < \frac{a_D(\pi)}{a_D(\pi) + b_D(\pi)} \qquad (a_D, b_D, a_L, b_L > 0).
+\end{equation}
+Because every 2-bit output satisfies $\|Q_s(v)\|_2 \le \ell_2 s\sqrt{r}$, any row whose conditioning label $c'$ differs from its true cluster $c$ incurs the saturation floor $\|e_i^R\|_2^2 \ge (\|\mu_c^\star - \tilde{\mu}_{c'}\|_2 - \|u_i\|_2 - \ell_2 s_R \sqrt{r})_+^2$. Two repairs are available.
+\begin{enumerate}\setlength{\itemsep}{2pt}
+    \item \textbf{Fallback bit.} Store $g_i = \mathbf{1}\{\mathcal{K}_{T,i}^G < \mathcal{K}_{T,i}^R\}$ ($0.125$\,B/row plus a 4\,B global scale) and merge the two already-packed fixed-scale streams. By construction $\mathcal{K}_{T,i}^{g} = \min\{\mathcal{K}_{T,i}^G, \mathcal{K}_{T,i}^R\}$ on every encoded row; the count of $0/45{,}000$ violations on each architecture is an implementation check. The guarantee refers to the fallback stream that is actually stored. A one-basis Pre-PCA router falls back to global coding \emph{in the residual basis} $R_u$, so it can still lose to the separately fitted Global codec: at $r=16$ and $10\%$ corruption this happens on $5.2\%$ of ResNet-32$\times$4 rows and $6.3\%$ of ResNet-56 rows. Storing the total-feature basis and its readout head as well (two-basis router) removes these rows, while mean Z-KL changes little ($0.1341 \to 0.1334$ and $0.0956 \to 0.0944$).
+    \item \textbf{Exception index.} Fit centroids on the given labels, reassign each row to its nearest centroid, refit once, and store the resulting state $S_i$ only where $S_i \ne y_i$: one flag per row and $\lceil\log_2 K\rceil$ bits per flagged row, i.e.\ $1 + \hat{\pi}\lceil\log_2 K\rceil$ bits. This plain fixed-length code sits $0.4$--$0.9$ bits above $H(S \mid Y)$ in the noisy settings of Table~\ref{tab:exception}. The decoder never discards the conditioning, so clean-label fidelity returns.
+\end{enumerate}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Repairing corrupted conditioning labels at $r=16$ (training rows, $T^2$Z-KL at $T=2$).} Global coding without labels gives $0.9504$ (R32$\times$4) and $0.2598$ (R56). Values from \texttt{artifacts/summary\_icml\_unified\_metrics.json}.}
+\label{tab:exception}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & \multicolumn{4}{c}{$T^2$Z-KL} & \multicolumn{2}{c}{WC-Cos} & Exception \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+Label noise $\pi$ & Pre-PCA & 1-basis bit & 2-basis bit & Exception & Pre-PCA & Exception & bits / $H(S|Y)$ \\
+\midrule
+R32$\times$4, $0\%$ & 0.0454 & 0.0454 & 0.0454 & 0.0454 & 0.656 & 0.655 & 1.00 / 0.00 \\
+R32$\times$4, $5\%$ & 0.1750 & 0.0885 & 0.0872 & 0.0454 & 0.607 & 0.655 & 1.35 / 0.50 \\
+R32$\times$4, $10\%$ & 0.2762 & 0.1341 & 0.1334 & 0.0454 & 0.557 & 0.655 & 1.70 / 0.98 \\
+R32$\times$4, $20\%$ & 0.4159 & 0.2336 & 0.2326 & 0.0454 & 0.479 & 0.655 & 2.40 / 1.87 \\
+R32$\times$4, $40\%$ & 0.5981 & 0.4546 & 0.4521 & 0.0454 & 0.393 & 0.655 & 3.80 / 3.44 \\
+\midrule
+R56, $10\%$ & 0.1334 & 0.0956 & 0.0944 & 0.0822 & 0.671 & 0.716 & 1.73 / 1.01 \\
+R56, $40\%$ & 0.1972 & 0.1609 & 0.1607 & 0.0823 & 0.597 & 0.715 & 3.82 / 3.46 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The teacher here was trained on clean labels and only the conditioning labels are corrupted. The exception index therefore repairs disagreement between the label and the teacher's cluster. It does not repair a teacher that has itself fitted noisy labels.
+
+% ============================================================================
+\section{Storage Formulas}
+\label{app:sparse_bytes}
+Let $L = N M$ be the stored row count ($M=1$ for single/averaged views, $M=K_{\mathrm{crop}}$ for multi-crop FKD), $K$ the class count, $r$ the feature rank, and $B_{\mathrm{row}} = \sum_{j=1}^m b_j$ the active stream bits per row of mixed-bit logit PCA. Payload formulas exclude serialization container headers and assume training labels are already in the data loader:
+\begin{align}
+    S_{\mathrm{Global\text{-}2bit}} &= L\lceil r/4 \rceil + 8, \\
+    S_{\mathrm{Post\text{-}PCA+RO}} &= L\lceil r/4 \rceil + K(2r + 6) + 12, \qquad S_{\mathrm{Post+FB}} = S_{\mathrm{Post\text{-}PCA+RO}} + \lceil L/8 \rceil + 4, \\
+    S_{\mathrm{Pre\text{-}PCA\text{-}RO}} &= L\lceil r/4 \rceil + K(K + r + 6) + 12, \qquad S_{\mathrm{Pre\text{-}PCA\text{-}Uni}} = S_{\mathrm{Pre\text{-}PCA\text{-}RO}} + K(d+2) + 2dr, \\
+    S_{\mathrm{Mixed\text{-}Bit}} &= K(K + 2) + m(K + 5) + \lceil L B_{\mathrm{row}}/8 \rceil, \\
+    S_{\mathrm{Sparse\text{-}INT8}} &= L(2k + 4) \;\; (K \le 256), \qquad L(3k + 4) \;\; (256 < K \le 32768).
+\end{align}
+

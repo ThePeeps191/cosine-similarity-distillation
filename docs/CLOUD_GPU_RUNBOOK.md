@@ -4,22 +4,29 @@ This runbook documents the exact, budget-safe execution plan for cloud NVIDIA GP
 
 ## Current Plan (read this first)
 
-The paper asks what a class label is worth to a low-rate code. ImageNet answers it for $K = 1000$, where a standard 256-word codebook has fewer words than classes. Run the steps in this order and stop when the budget runs out. Each step is useful without the next one. Steps marked *older plan* further down are kept for reference and are not needed for the paper.
+The paper splits the error of a stored target table into a part that every image of a class shares and a part specific to the image. Class-blind codes with few dimensions must have shared error, and one table of class corrections removes it. ImageNet tests this at $K = 1000$, where the usual 256-word codebook has fewer words than classes. Run the steps in this order and stop when the budget runs out. Each step is useful without the next one. Steps marked *older plan* further down are kept for reference and are not needed for the paper.
 
-1. **Label value (no student training).** Extracts ResNet-34 features for 100,000 training images and measures the bits the label saves for codebooks of 64 to 4096 words. Predictions: `artifacts/prereg_imagenet_label_value.json`. Do not edit that file.
+1. **Diagnosis (no student training).** Extracts ResNet-34 features for 100,000 training images in one pass and measures everything below.
 
    ```bash
    python scripts/run_imagenet_colab.py --stage diagnose --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet" --diag-samples 100000 --batch-size 256 --num-workers 4
    ```
 
-   Read `label_value_by_codebook` in `imagenet_ctq_diagnostics.json`.
+   Results are in `imagenet_ctq_diagnostics.json`:
+
+   | Key | What it holds | Locked predictions (do not edit) |
+   | :--- | :--- | :--- |
+   | `shared_error_by_code` | Total and shared error of scalar and vector codes, the lower bound, and Z-KL before and after class-mean repair | `IS1`-`IS6` in `artifacts/prereg_imagenet_shared_error.json` |
+   | `label_value_by_codebook` | Bits the label saves for codebooks of 64 to 4096 words | `LV1`-`LV4` in `artifacts/prereg_imagenet_label_value.json` |
+
+   `bound_violations` must be 0. The bound is a theorem, so any violation is a bug.
 
 2. **Time one epoch before committing to students.** Run the first command of step 3 with `--epochs 1` and a separate `--work-dir`, then multiply.
 
 3. **Students at 4 bytes per image, one view, one seed**, most informative first:
 
    ```bash
-   for M in baseline class_mean_logits rvq_logits residual_readout_zkd global_readout_zkd rvq_class_logits; do
+   for M in baseline alloc_logits rvq_wide_logits class_mean_logits alloc_repaired_logits rvq_logits residual_readout_zkd; do
      python scripts/run_imagenet_colab.py --stage both --method "$M" --r 16 --crop-mode center_1view \
          --residual-mode $([ "$M" = residual_readout_zkd ] && echo class_residual || echo none) --residual-pca-mode pre_pca --residual-fallback none \
          --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet_4B" --local-ckpt-dir "$LOCAL_CKPT" \
@@ -27,7 +34,17 @@ The paper asks what a class label is worth to a low-rate code. ImageNet answers 
    done
    ```
 
-   `baseline` is training without a teacher, `class_mean_logits` stores class means only, `rvq_logits` is the label-free vector code, `residual_readout_zkd` is Pre-PCA, `global_readout_zkd` is the class-blind scalar code, and `rvq_class_logits` is the vector code with the label. Runs resume from their last checkpoint if the session ends. The official validation set is evaluated only after the last epoch.
+   | Method | Table | Shared error |
+   | :--- | :--- | :--- |
+   | `baseline` | none, training without a teacher | |
+   | `alloc_logits` | class-blind scalar code with optimized bit allocation, the tuned reference | high |
+   | `rvq_wide_logits` | label-free vector code, first codebook of 1024 words (10+8+8+6 bits) | low |
+   | `class_mean_logits` | class means only, no row codes | none |
+   | `alloc_repaired_logits` | `alloc_logits` plus one INT8 row of mean logit error per class | none |
+   | `rvq_logits` | label-free vector code, four codebooks of 256 words | in between |
+   | `residual_readout_zkd` | scalar code that uses the label before PCA (Pre-PCA) | none |
+
+   `alloc_logits` and `rvq_logits` have exactly the same size, 4 bytes per row and four tables of 256 INT8 rows. `rvq_wide_logits` adds 576 rows and `alloc_repaired_logits` adds 1000. Lock the student predictions before this step. Runs resume from their last checkpoint if the session ends. The official validation set is evaluated only after the last epoch.
 
 4. **More seeds** only if a gap that matters is below about one point.
 
@@ -53,11 +70,11 @@ Recommended primary comparison: `r=124` (1 averaged view, `40.08 MiB` Two-Basis 
   - `IN2`: Exact Pre-PCA Advantage Theorem (`OmitCent` vs `SubspRe`) holds to $<10^{-4}$ (float32 accumulation over 50k rows) and Pre-PCA cuts Z-KL & boosts `WC-Cos` over Global/Post-PCA for $r < \min(d, K-1)$.
   - `IN3`: Held-out 10k `val/` Q1–Q4 quartile stress test: Two-Basis 1-Bit `min_kl` Router (`+0.24 MiB` total for `pre_pca_global_basis` + `W_proj_global`) achieves **0 dominance violations** against BOTH Global and Pre-PCA simultaneously.
   - `IN3b`: On the stored training rows at $r=124$, the exception index (`--residual-fallback exception`: one flag per row, 10 bits of nearest-centroid state on flagged rows) has lower mean Z-KL than the two-basis bit, and its cost $1 + 10\hat\pi$ bits is below $\frac{r}{2}\log_2 G$. Reported in `training_rows_state_comparison`. Refuted if either comparison fails.
-  - `LV1`-`LV4`: Value of the label to a residual vector quantizer as a function of codebook size (`label_value_by_codebook`, use `--diag-samples 100000`). Predictions are locked in `artifacts/prereg_imagenet_label_value.json`: above $\log_2 1000$ bits at 256 codewords, below it at 4096. Derived after the lock: the counting bound for optimized codebooks ($V_{\max}$ in Theorem 1) is 32 bits at 256 codewords and 10 at 1024 or more.
+  - `LV1`-`LV4`: Value of the label to a residual vector quantizer as a function of codebook size (`label_value_by_codebook`, use `--diag-samples 100000`). Predictions are locked in `artifacts/prereg_imagenet_label_value.json`: above $\log_2 1000$ bits at 256 codewords, below it at 4096. Derived after the lock: the counting bound for optimized codebooks ($V_{\max}$ in the label-value theorem) is 32 bits at 256 codewords and 10 at 1024 or more.
   - `IN4`: Exact Contiguous-Window $k$-Sparse flat-tail lower bound $k^*$ far exceeds iso-byte sparse $k$.
   - `IN5`: Spectral RD Law $\sqrt{\Gamma(b)}$ matches $b \in \{1, 2, 4, 8\}$ at equal 32 B/img within `< 0.01` cosine.
   - `IN6`: Label-worth scalar bit amplification $\frac{r}{2}\log_2(G) \gg \log_2(1000) = 9.97$ bits.
-- **First student comparison (four arms, one view, 4 bytes per image):** `baseline`, `global_readout_zkd`, `residual_readout_zkd` (Pre-PCA, no fallback) and `rvq_logits`, all at `--r 16`; then `rvq_class_logits` and `class_mean_logits`. The VQ methods store `r // 4` one-byte stages per row plus about 1 MB of shared logit tables. Run this before the 76 MiB comparison.
+  - `IS1`-`IS6`: Shared error of low-rate codes, its bound and its repair (`shared_error_by_code`). Predictions are locked in `artifacts/prereg_imagenet_shared_error.json`.
 - **IN7–IN9 (Full 100-ep Student Training in `--stage suite`):**
   - `IN7`: Pre-PCA Readout (`L`) beats Global Readout (`G_L`) & Flat Sparse (`P`) at equal bytes while training at plain-CE throughput (`1.5–2.0×` faster than Live Online Z-KD).
   - `IN8`: Unified `U` (Feature + Logit from one cache) adds feature-geometry gain over pure logit readout `L`.

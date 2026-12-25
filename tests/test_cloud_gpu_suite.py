@@ -728,7 +728,7 @@ def test_vq_logit_targets_extract_decode_and_train(synthetic_imagenet_dir: Path,
         true = teacher(imgs)
     idx = torch.arange(len(ds))
     err = {}
-    for method in ("class_mean_logits", "rvq_logits", "rvq_class_logits"):
+    for method in ("class_mean_logits", "rvq_logits", "rvq_class_logits", "rvq_wide_logits", "alloc_logits", "alloc_repaired_logits"):
         common = dict(method=method, data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), r=16, num_crops=2,
                       batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=teacher)
         path = _resolve_or_extract_artifact(crop_mode="center_1view", **common)
@@ -748,3 +748,57 @@ def test_vq_logit_targets_extract_decode_and_train(synthetic_imagenet_dir: Path,
         assert s["completed"] is True
     assert err["rvq_logits"] < 0.2 * err["class_mean_logits"]
     assert err["rvq_class_logits"] < 0.2 * err["class_mean_logits"]
+
+
+def test_stage_indices_pack_into_whole_bytes() -> None:
+    from scripts.run_imagenet_colab import _pack_stage_indices, _unpack_stage_indices, _wide_stage_bits
+
+    assert _wide_stage_bits(4, 1000) == [10, 8, 8, 6] and _wide_stage_bits(4, 100) == [8, 8, 8, 8]
+    bits = _wide_stage_bits(4, 1000)
+    g = torch.Generator().manual_seed(0)
+    idx = torch.stack([torch.randint(1 << b, (500,), generator=g) for b in bits], 1)
+    idx[0], idx[1] = 0, torch.tensor([(1 << b) - 1 for b in bits])
+    packed = _pack_stage_indices(idx, bits)
+    assert packed.shape == (500, 4) and packed.dtype == torch.uint8
+    assert torch.equal(_unpack_stage_indices(packed, bits), idx)
+
+
+def test_allocated_byte_code_holds_whole_coordinates() -> None:
+    from scripts.run_imagenet_colab import _allocated_byte_code
+
+    for decay in (0.5, 0.9, 0.99):
+        groups = _allocated_byte_code(decay ** torch.arange(60.0), 4)
+        assert len(groups) == 4 and all(sum(b for _, b, _, _ in g) == 8 for g in groups)
+        coords = [i for g in groups for i, *_ in g]
+        assert len(coords) == len(set(coords))
+
+
+def test_shared_error_diagnostic_on_clustered_features() -> None:
+    """The bound holds, a codebook with a word per class has little shared error, and the repair removes it."""
+    from scripts.run_imagenet_colab import compute_shared_error_by_code
+
+    g = torch.Generator().manual_seed(0)
+    n, k, d = 12000, 300, 64
+    y = torch.arange(n) % k
+    f = 3.0 * F.normalize(torch.randn(k, d, generator=g), dim=1)[y] + 0.1 * torch.randn(n, d, generator=g)
+    out = compute_shared_error_by_code(f, y, torch.randn(k, d, generator=g), torch.zeros(k))
+    c = out["codes"]
+    assert out["bound_violations"] == 0 and out["num_classes_present"] == k
+    assert c["vq_wide_s1"]["bits"] == 9 and c["vq_wide_s1"]["shared"] < 0.7 * c["vq256_s1"]["shared"]
+    assert c["scalar_r16"]["shared"] > 5 * c["vq_wide_s4"]["shared"]
+    for z in ("scalar_r16", "alloc_32bit"):
+        assert out["zkl"][z]["repaired"]["zkl_shared"] < 0.1 * out["zkl"][z]["stored"]["zkl_shared"]
+
+
+def test_wide_first_codebook_decodes_with_the_right_word_offsets() -> None:
+    from scripts.run_imagenet_colab import _pack_stage_indices, _prepare_vq_logit_runtime, _unpack_batch_vq_logits
+    from simhash_csd.core import quantize_fingerprints
+
+    bits, g, cpu = [10, 8, 8, 6], torch.Generator().manual_seed(0), torch.device("cpu")
+    words = torch.randn(sum(1 << b for b in bits), 7, generator=g)
+    idx = torch.stack([torch.randint(1 << b, (40,), generator=g) for b in bits], 1)
+    pack = {"codes": _pack_stage_indices(idx, bits), "word_logits": quantize_fingerprints(words, mode="int8"), "mean_logits": torch.zeros(7),
+            "stage_bits": torch.tensor(bits, dtype=torch.uint8), "num_crops": 1}
+    dec = _unpack_batch_vq_logits(_prepare_vq_logit_runtime(pack, cpu), torch.arange(40), torch.zeros(40), cpu)
+    first = torch.tensor([0, 1024, 1280, 1536])
+    assert torch.allclose(dec, words[idx + first].sum(1), atol=0.1)

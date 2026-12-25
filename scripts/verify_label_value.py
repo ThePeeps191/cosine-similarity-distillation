@@ -63,7 +63,7 @@ def pca(x: torch.Tensor, r: int) -> torch.Tensor:
 
 def scalar_2bit(x_fit: torch.Tensor, xs: list[torch.Tensor], r: int, gen: torch.Generator) -> list[torch.Tensor]:
     """Top-r PCA, random rotation, 2-bit Lloyd-Max at one global scale."""
-    R = pca(x_fit, r) @ torch.linalg.qr(torch.randn(r, r, generator=gen))[0]
+    R = pca(x_fit, r) @ torch.linalg.qr(torch.randn(r, r, generator=gen))[0].to(x_fit.device)
     s = (x_fit @ R).pow(2).mean().sqrt()
     lo, hi = float(LLOYD_2BIT_LEVELS[2]), float(LLOYD_2BIT_LEVELS[3])
     out = []
@@ -329,7 +329,7 @@ def alloc_decode(x: torch.Tensor, bits: int) -> tuple[torch.Tensor, int]:
     books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
     dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
     lam, V = torch.linalg.eigh(x.double().T @ x.double() / len(x))
-    lam = lam.clamp(min=1e-15).numpy()
+    lam = lam.clamp(min=1e-15).cpu().numpy()
     alloc = np.zeros(len(lam), dtype=int)
     for _ in range(bits):
         alloc[int(np.argmax([v * (dist[b] - dist[b + 1]) if b < 6 else -1.0 for v, b in zip(lam, alloc)]))] += 1
@@ -339,7 +339,8 @@ def alloc_decode(x: torch.Tensor, bits: int) -> tuple[torch.Tensor, int]:
     for i, j in enumerate(used):
         lv, th, _ = books[int(alloc[j])]
         s = math.sqrt(lam[j])
-        q[:, i] = s * torch.tensor(lv, dtype=torch.float32)[torch.bucketize(z[:, i] / s, torch.tensor(th, dtype=torch.float32))]
+        levels, cuts = (torch.tensor(v, dtype=torch.float32, device=x.device) for v in (lv, th))
+        q[:, i] = s * levels[torch.bucketize((z[:, i] / s).contiguous(), cuts)]
     return q @ V[:, used.tolist()].float().T, len(used)
 
 

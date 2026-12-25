@@ -33,7 +33,7 @@ T = 2.0
 
 def class_means(v: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     k = int(y.max()) + 1
-    return torch.zeros(k, v.shape[1]).index_add_(0, y, v.float()) / torch.bincount(y, minlength=k)[:, None]
+    return torch.zeros(k, v.shape[1], device=v.device).index_add_(0, y, v.float()) / torch.bincount(y, minlength=k)[:, None]
 
 
 def _soft(logits: torch.Tensor) -> torch.Tensor:
