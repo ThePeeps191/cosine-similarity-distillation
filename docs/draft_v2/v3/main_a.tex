@@ -1,0 +1,122 @@
+\section{Introduction}
+\label{sec:intro}
+
+Offline distillation runs the teacher once, stores its outputs, and trains any number of students from the stored table~\citep{shen2022fkd,wu2022tinyvit,xiao2024lpld}. The table then becomes the bottleneck. FP16 logits for ImageNet-1K take $2{,}000$ bytes per view of an image, or $2.39$\,GiB for one view of the training set. Codes for this table are usually compared by a distortion averaged over images, such as squared error or KL divergence.
+
+We argue that such an average hides the distinction that matters most at low rates. Suppose a code moves the target of every image of a class by the same vector. A student that fits the class will learn that vector, because all its images agree on it. Suppose instead that the errors point in unrelated directions from image to image. They are as large, but a student cannot fit them with a smooth function, and much of them averages out. We call the first kind \emph{shared} error and the second \emph{image-specific} error.
+
+Which kind a code makes depends on its construction. A code that never looks at the label and stores a few numbers per image has to place the $K$ class means in a space of low dimension. We show that this forces a certain amount of shared error, whatever the quantizer. On the teachers we study, it is most of the error of a class-blind scalar code at four bytes per image. A vector codebook with at least $K$ words has no such limit.
+\begin{enumerate}\setlength{\itemsep}{1pt}\setlength{\topsep}{2pt}
+    \item \textbf{Theory.} For least-squares students, shared error passes to the fitted values in full, and the same error with random signs is reduced by a factor of about $(p-K)/N$ for $p$ features and $N$ images. We give the least shared error that a class-blind code of given dimension can have (Theorem~\ref{thm:shared}). On $15$ of the $17$ networks we measured, this bound accounts for more than half of the shared error of a four-byte scalar code.
+    %SLOT-CONTRIB
+    \item \textbf{Codes.} The theory suggests two remedies. One table of $K$ class corrections, $10$\,KiB for $100$ classes, repairs any finished table and lowers the divergence of scalar and top-$k$ tables by $2$ to $17$ times. Without labels, a first codebook with at least $K$ words lowers the shared error by $6$ and $64$ times at the same number of bits.
+    \item \textbf{Students.} In an experiment with predictions fixed in advance ($48$ students, two teacher-student pairs, three seeds), tables with little shared error train better students than class-blind scalar tables in $47$ of $48$ matched comparisons. The class-blind tables show no mean gain over training without a teacher.
+\end{enumerate}
+
+\section{Shared Error}
+\label{sec:shared}
+
+Let $z_i \in \mathbb{R}^K$ be the teacher's target for image $i$ with class $y_i$, and $\hat z_i$ what the student reads from the table. We split the error $e_i = \hat z_i - z_i$ into its class mean and the rest,
+\begin{equation}
+\label{eq:split}
+    e_i = b_{y_i} + \xi_i, \qquad b_c = \mathbb{E}_N[e_i \mid y_i = c],
+\end{equation}
+and call $E_{\mathrm{sh}} = \mathbb{E}_N\|b_{y_i}\|^2$ the shared error and $E_{\mathrm{im}} = \mathbb{E}_N\|\xi_i\|^2$ the image-specific error. They add up to the total.
+
+\begin{theorem}[Shared Error]
+\label{thm:shared}
+Let $\lambda_1 \ge \lambda_2 \ge \dots$ be the eigenvalues of the between-class covariance of the targets.
+\begin{enumerate}\setlength{\itemsep}{1pt}
+    \item \textbf{What a student keeps.} Let the student fit $\hat z$ by least squares over a $p$-dimensional space of functions that contains those constant on each class, and let $H$ be its projection. The error of its fitted values is $E_{\mathrm{sh}} + \tfrac1N\|H\xi\|_F^2$. If the sign of $b_{y_i}$ is instead drawn at random for each image, balanced within classes of size $n$, the expected error is
+    \begin{equation}
+    \label{eq:pass}
+        \tfrac{n}{n-1}\, \tfrac{1}{N}\textstyle\sum_{c} \|b_c\|^2 \operatorname{tr}(H - P)_{cc},
+    \end{equation}
+    where $P$ projects on the functions constant on classes. This equals $\tfrac{n}{n-1}\tfrac{p-K}{N} E_{\mathrm{sh}}$ if all classes have the same $\|b_c\|$ or the same leverage.
+    \item \textbf{What a code must lose.} If all decoded targets lie in an affine subspace of dimension $m$, then $E_{\mathrm{sh}} \ge \sum_{j>m}\lambda_j$, and some code of this kind attains the bound. A class-blind scalar code on $r$ directions has $m = r$. An additive vector code with $s$ codebooks of $k$ words has $m \le s(k-1)$, and its bound is zero once $s(k-1) \ge K-1$.
+    \item \textbf{What a small table restores.} Adding back the $K$ vectors $-b_c$ after decoding leaves exactly $E_{\mathrm{im}}$.
+\end{enumerate}
+\end{theorem}
+
+The proof is in Appendix~\ref{app:shared}. Part~(1) concerns the fitted values of a linear student and says nothing about accuracy. We test what it suggests on networks. Part~(2) is why the kind of code matters. A scalar code buys one direction at a time, and the means of $K$ classes fill $K-1$ of them. One vector codebook with $k \ge K$ words costs $\log_2 k$ bits and has room for all of them.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_shared.pdf}
+\caption{\textbf{Shared error in class-blind codes and in students.} (a)~Shared error of the 2-bit scalar code follows its lower bound from Theorem~\ref{thm:shared}. Residual vector quantization (VQ) with $256$ words has almost none from the first byte. (b)~The same on $15$ public networks. The scalar code (blue) uses four times the bytes of the vector code (green). Gray ticks mark the scalar bound. (c)~Fraction of each part of a table's error found in the outputs of trained students on held-out images, averaged over three seeds.}
+\label{fig:shared}
+\end{figure*}
+
+\paragraph{Codes at a few bytes per image.}
+We measured both parts on the logits of our two CIFAR-100 teachers, ResNet-32$\times$4 and ResNet-56, and of $15$ classifiers trained by others~\citep{chen2020cifarmodels} (Figure~\ref{fig:shared}a,\,b, Table~\ref{tab:floor}). The scalar code projects on the leading $r$ principal components, rotates at random and spends two bits on each coordinate. At four bytes its shared error is $0.330$ of the energy of the logits on ResNet-32$\times$4 and $0.157$ on ResNet-56, against bounds of $0.312$ and $0.141$. The number of directions therefore forces most of it, and finer levels could remove only the small rest. Greedy allocation of the bits lowers the bound but does not remove it. Residual VQ with $256$ words, also without labels, has a shared error of at most $0.0001$ at one byte. On all $15$ public networks it is lower at one byte than that of the scalar code at sixteen.
+
+\paragraph{Words against classes.}
+The advantage of the vector code should end when it has too few words, and it does. On ResNet-32$\times$4 the shared error of a single codebook is $0.506$ with $16$ words, $0.197$ with $64$, $0.039$ with $128$ and below $0.0001$ with $256$. The bound reaches zero at $100$ words.
+
+\paragraph{What students pass on.}
+For trained networks, we compared the outputs of students trained from a class-blind table with those of students trained at the same seed from a table with little shared error (Mid-PCA, Section~\ref{sec:remove}), on $5{,}000$ images that neither had seen. We regressed the difference on each part of the table's error. The shared part arrives with slopes of $0.59$ to $0.71$ and the image-specific part with slopes of $0.08$ to $0.33$ (Figure~\ref{fig:shared}c). Seeds agree to within $0.02$. Image-specific error is not lost altogether, because part of it is a smooth function of the image. For residual VQ its slope is $-0.02$. We added this analysis after the students were trained.
+
+%SLOT-INTERVENTION
+
+\section{Removing Shared Error}
+\label{sec:remove}
+
+We measure predictive distortion by the standardized KL of \citet{sun2024logit}, which is also the training loss of our students,
+\begin{equation}
+    \text{Z-KL} = T^2\, \mathbb{E}_N\, \mathrm{KL}\big(\sigma(z(\ell_i)/T) \,\|\, \sigma(z(\hat\ell_i)/T)\big),\;\; T = 2,
+\end{equation}
+where $\sigma$ is the softmax and $z$ subtracts the mean of a logit vector and divides by its standard deviation.
+
+\paragraph{Repair a finished table.}
+By part~(3) of the theorem, one correction per class removes the shared error of any table. Stored as INT8 rows, the corrections take $10$\,KiB for $100$ classes, about $5\%$ of a table with four bytes per image. They need the class means of the teacher's logits and nothing else. Table~\ref{tab:repair} shows the effect on scalar codes and on caches of the largest $k$ softened probabilities, the most common format~\citep{shen2022fkd}. Every repaired table is closer to the teacher than the class means alone, which cost the same $10$\,KiB. Before the repair, no scalar or top-$k$ table was, on either network.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Repairing finished tables with one INT8 row per class.} Z-KL on training rows before and after. Top-$k$ caches keep exact values and spread the remaining mass evenly.}
+\label{tab:repair}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{ResNet-32$\times$4} & \multicolumn{2}{c}{ResNet-56} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Table & Stored & Repaired & Stored & Repaired \\
+\midrule
+Scalar, 4 B & 0.950 & 0.057 & 0.260 & 0.094 \\
+Scalar, allocated, 4 B & 0.770 & 0.067 & 0.221 & 0.102 \\
+Top-3 & 0.785 & 0.075 & 1.283 & 0.180 \\
+Top-6 & 0.469 & 0.055 & 0.732 & 0.142 \\
+Residual VQ, 4 B & 0.037 & 0.031 & 0.063 & 0.062 \\
+\midrule
+Class means only & 0.090 & & 0.202 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Make the first codebook wide.}
+Without labels, the first codebook should have at least $K$ words. The usual $256$ words suffice for $100$ classes but not for $1000$. To test the rule at ImageNet's ratio of words to classes, we compared four codebooks of $26$ words with codebooks of $102$, $26$, $26$ and $6$ words, which use the same number of bits. The wide first codebook lowers the shared error from $0.076$ to $0.001$ on ResNet-32$\times$4 and from $0.049$ to $0.008$ on ResNet-56, and Z-KL from $0.170$ to $0.064$ and from $0.177$ to $0.124$.
+
+\paragraph{Use the label inside the code.}
+The encoder can also subtract the class mean, code the residual, and let the decoder add the mean back. For scalar codes the order matters. Center the teacher features $f_i \in \mathbb{R}^d$ and scale them to $x_i$ with $\mathbb{E}_N\|x_i\|^2 = 1$. \emph{Global} projects $x_i$ on $r$ principal components and quantizes. \emph{Post-PCA} subtracts the class mean after that projection, which leaves the shared error of the projection in place. \emph{Pre-PCA} subtracts full class means first and fits PCA to the residuals. Let $\Sigma_T = \Sigma_B + \Sigma_W$ be the total, between-class and within-class covariances of $x_i$.
+
+\begin{theorem}[Pre-PCA Advantage]
+\label{thm:prepca}
+Let $P_T$ and $P_W$ project onto the top-$r$ eigenspaces of $\Sigma_T$ and $\Sigma_W$. Before quantization, the truncation errors of Post-PCA and Pre-PCA satisfy
+\begin{equation}
+\label{eq:pre_pca}
+    E_{\mathrm{Post}} - E_{\mathrm{Pre}} = \underbrace{\operatorname{tr}[(I-P_T)\Sigma_B]}_{\text{shared error of PCA}} + \underbrace{\operatorname{tr}[(P_W-P_T)\Sigma_W]}_{\text{better residual basis}},
+\end{equation}
+and both terms are nonnegative.
+\end{theorem}
+
+On ResNet-32$\times$4 the first term is $0.470$ at $r=16$ and the second $0.006$. An intermediate code that stores full class means but keeps the original basis (\emph{Mid-PCA}) should then recover nearly the whole gain, and it does: its Z-KL is $0.048$, against $0.045$ for Pre-PCA and $0.854$ for Post-PCA (Appendix~\ref{app:lowrate}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_total.pdf}
+\caption{\textbf{Z-KL against total table size} for $50{,}000$ rows, shared tables included. Codes with little shared error lie close together. Class-blind scalar codes stay far above them, also with optimized bit allocation.}
+\label{fig:total}
+\end{figure*}
+
+\paragraph{Equal total size.}
+Codebooks and class tables are not free, so Figure~\ref{fig:total} compares codes at equal total size. A label-free residual quantizer at two bytes per image takes $149$\,KiB and has $19\times$ lower Z-KL on ResNet-32$\times$4 than the $197$\,KiB class-blind scalar table. Near $300$\,KiB the label-free vector code and Pre-PCA are close ($0.037$ and $0.034$), and the vector code that uses the label is best ($0.028$). If some labels are wrong, storing the correct class only where it differs costs $1.7$ bits per row at $10\%$ corruption and restores the clean result (Appendix~\ref{app:corrupted}).

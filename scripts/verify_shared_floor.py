@@ -29,8 +29,8 @@ from typing import Any
 
 import torch
 
-from scripts.shared_error import class_means
-from scripts.verify_label_value import alloc_decode, residual_vq, scalar_2bit
+from scripts.shared_error import class_means, error_split
+from scripts.verify_label_value import alloc_decode, kmeans, pca, residual_vq, scalar_2bit
 
 OUT = "artifacts/summary_icml_shared_floor.json"
 RANKS = (4, 8, 16, 32, 64)
@@ -82,6 +82,29 @@ def few_words(logits: torch.Tensor, y: torch.Tensor) -> dict[str, Any]:
     return res
 
 
+def wide_first(logits: torch.Tensor, y: torch.Tensor, n_seeds: int = 3) -> dict[str, Any]:
+    """Four equal codebooks against a first codebook with a word per class, at the same number of bits.
+
+    The sizes keep ImageNet's ratio of words to classes (256 and 1024 words for 1000 classes) at 100 classes.
+    """
+    x = center(logits)
+    offset, basis = logits.float() - x, pca(x, 99)
+    res: dict[str, Any] = {}
+    for name, sizes in (("equal_26_26_26_26", (26, 26, 26, 26)), ("wide_102_26_26_6", (102, 26, 26, 6))):
+        runs = []
+        for seed in range(n_seeds):
+            gen, r, total = torch.Generator().manual_seed(seed), x @ basis, 0.0
+            for k in sizes:
+                c = kmeans(r, k, gen)
+                q = c[torch.cdist(r, c).argmin(1)]
+                r, total = r - q, total + q
+            dec = total @ basis.T
+            z = error_split(logits.float(), dec + offset, y)
+            runs.append({**error_shares(x, dec, y), "zkl": z["zkl"], "zkl_shared": z["zkl_shared"]})
+        res[name] = {"bits": sum(torch.log2(torch.tensor(float(k))).item() for k in sizes), **{m: sum(v[m] for v in runs) / n_seeds for m in runs[0]}, "per_seed": runs}
+    return res
+
+
 def show(name: str, r: dict[str, Any]) -> None:
     print(name, f"between {r['between_share']:.3f}", *(f"{k}: {c['total']:.3f}/{c['shared']:.4f}/{c['floor']:.4f}" for k, c in r["codes"].items()), flush=True)
 
@@ -126,6 +149,8 @@ def main() -> None:
             out["caches"][cache] = audit(td["logits"][tr], y[tr])
             show(cache, out["caches"][cache])
             out["caches"][cache]["few_words"] = few_words(td["logits"][tr], y[tr])
+            out["caches"][cache]["wide_first"] = wide_first(td["logits"][tr], y[tr])
+            print("  wide first", {k: {m: round(v[m], 4) for m in ("bits", "total", "shared", "zkl")} for k, v in out["caches"][cache]["wide_first"].items()})
             print("  few words", {k: (round(v["shared"], 4), round(v["floor"], 4)) for k, v in out["caches"][cache]["few_words"].items()})
     everything = [*out["caches"].values(), *out.get("external", {}).values()]
     out["floor_violations"] = sum(c["shared"] < c["floor"] - 1e-6 for r in everything for c in [*r["codes"].values(), *r.get("few_words", {}).values()])

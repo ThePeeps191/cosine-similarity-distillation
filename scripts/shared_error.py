@@ -69,6 +69,12 @@ def repair(teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor, fit_id
     return zd + int8_rows(b)[y]
 
 
+def repair_logits(teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor) -> torch.Tensor:
+    """The same correction in raw logits, where it is exact before INT8 rounding. The student runs used ``repair``."""
+    b = class_means(teacher.float()[fit_idx], y[fit_idx]) - class_means(decoded.float()[fit_idx], y[fit_idx])
+    return decoded.float() + int8_rows(b)[y]
+
+
 def random_signs(y: torch.Tensor, seed: int = 0, every: int = 2) -> torch.Tensor:
     """-1 on one in ``every`` random rows of each class (to within one row) and +1 on the others."""
     g = torch.Generator().manual_seed(seed)
@@ -140,7 +146,8 @@ def main() -> None:
         }
         arms = {}
         for k, d in dec.items():
-            arms[k] = {"stored": error_split(lg[tr], d[tr], yt), "repaired": error_split(lg[tr], repair(lg, d, y, tr)[tr], yt)}
+            arms[k] = {"stored": error_split(lg[tr], d[tr], yt), "repaired": error_split(lg[tr], repair(lg, d, y, tr)[tr], yt),
+                       "repaired_logits": error_split(lg[tr], repair_logits(lg, d, y, tr)[tr], yt)}
         pair, gain = shared_error_logits(lg, dec["glob_r16_ro"], y, tr)
         res[cache] = {"tables": arms, "intervention": {"scale": {k: round(v, 4) for k, v in gain.items()}, **{k: error_split(lg[tr], v[tr], yt) for k, v in pair.items()}}}
         for k, v in arms.items():
