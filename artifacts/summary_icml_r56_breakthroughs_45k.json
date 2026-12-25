@@ -469,6 +469,52 @@
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
       "sec_per_epoch": 7.0
+    },
+    "bt_r20_err_same": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 2,
+      "seeds": [
+        456,
+        789
+      ],
+      "seed_map": {
+        "456": 68.38,
+        "789": 67.96
+      },
+      "sec_map": {
+        "456": 6.9,
+        "789": 6.9
+      },
+      "val_last_mean": 68.17,
+      "val_last_std": 0.3,
+      "per_seed_val_last": [
+        68.38,
+        67.96
+      ],
+      "storage_bytes": 0,
+      "storage_str": "0 B",
+      "sec_per_epoch": 6.9
+    },
+    "bt_r20_err_flip": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 69.12
+      },
+      "sec_map": {
+        "456": 6.88
+      },
+      "val_last_mean": 69.12,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.12
+      ],
+      "storage_bytes": 0,
+      "storage_str": "0 B",
+      "sec_per_epoch": 6.88
     }
   }
 }
