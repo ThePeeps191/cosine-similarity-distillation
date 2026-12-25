@@ -5,122 +5,172 @@
     "stored": {
      "zkl": 0.0902717337012291,
      "zkl_shared": 0.019491400569677353,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.903688907623291,
+     "true_class_prob": 0.2647871971130371
     },
     "repaired": {
      "zkl": 0.090717613697052,
      "zkl_shared": 0.019937004894018173,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.901945114135742,
+     "true_class_prob": 0.26532676815986633
     }
    },
    "glob_r16_ro": {
     "stored": {
      "zkl": 0.9504140615463257,
      "zkl_shared": 0.8808349370956421,
-     "top1_agreement": 0.9140444397926331
+     "top1_agreement": 0.9140444397926331,
+     "entropy": 4.447165489196777,
+     "true_class_prob": 0.047970838844776154
     },
     "repaired": {
      "zkl": 0.07265319675207138,
      "zkl_shared": 0.005286626983433962,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 4.088407039642334,
+     "true_class_prob": 0.20751848816871643
     }
    },
    "alloc32_global": {
     "stored": {
      "zkl": 0.770190954208374,
      "zkl_shared": 0.682228684425354,
-     "top1_agreement": 0.989644467830658
+     "top1_agreement": 0.989644467830658,
+     "entropy": 4.438205242156982,
+     "true_class_prob": 0.05911880359053612
     },
     "repaired": {
      "zkl": 0.09682223200798035,
      "zkl_shared": 0.015211266465485096,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 4.129805088043213,
+     "true_class_prob": 0.19340398907661438
     }
    },
    "mid_pca_r16_ro": {
     "stored": {
      "zkl": 0.04753924161195755,
      "zkl_shared": 0.00642351433634758,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.9631781578063965,
+     "true_class_prob": 0.24674570560455322
     },
     "repaired": {
      "zkl": 0.0460839681327343,
      "zkl_shared": 0.005149387288838625,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.9704201221466064,
+     "true_class_prob": 0.24451011419296265
     }
    },
    "pre_pca_r16_ro": {
     "stored": {
      "zkl": 0.04540262743830681,
      "zkl_shared": 0.00580940954387188,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.9667961597442627,
+     "true_class_prob": 0.24562282860279083
     },
     "repaired": {
      "zkl": 0.044073235243558884,
      "zkl_shared": 0.004669229965656996,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.9735138416290283,
+     "true_class_prob": 0.24357178807258606
     }
    },
    "rvq4_global": {
     "stored": {
      "zkl": 0.03739547356963158,
      "zkl_shared": 0.009374258108437061,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 4.094532489776611,
+     "true_class_prob": 0.20353572070598602
     },
     "repaired": {
      "zkl": 0.030494889244437218,
      "zkl_shared": 0.002627755282446742,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.987016201019287,
+     "true_class_prob": 0.2386247217655182
     }
    },
    "rvq4_class": {
     "stored": {
      "zkl": 0.02801680564880371,
      "zkl_shared": 0.002434868598356843,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.991328477859497,
+     "true_class_prob": 0.23729988932609558
     },
     "repaired": {
      "zkl": 0.02761017717421055,
      "zkl_shared": 0.002153561683371663,
-     "top1_agreement": 0.9998666644096375
+     "top1_agreement": 0.9998666644096375,
+     "entropy": 3.9919075965881348,
+     "true_class_prob": 0.2370765209197998
     }
    },
    "top3": {
     "stored": {
      "zkl": 0.7848907709121704,
      "zkl_shared": 0.6859597563743591,
-     "top1_agreement": 1.0
+     "top1_agreement": 1.0,
+     "entropy": 3.0214054584503174,
+     "true_class_prob": 0.48586127161979675
     },
     "repaired": {
      "zkl": 0.10309132933616638,
      "zkl_shared": 0.007413403131067753,
-     "top1_agreement": 0.9995333552360535
+     "top1_agreement": 0.9995333552360535,
+     "entropy": 3.9902961254119873,
+     "true_class_prob": 0.2252233475446701
     }
    },
    "top6": {
     "stored": {
      "zkl": 0.4690108001232147,
      "zkl_shared": 0.3950018286705017,
-     "top1_agreement": 1.0
+     "top1_agreement": 1.0,
+     "entropy": 3.321013927459717,
+     "true_class_prob": 0.41418468952178955
     },
     "repaired": {
      "zkl": 0.07339201122522354,
      "zkl_shared": 0.003788147121667862,
-     "top1_agreement": 0.999666690826416
+     "top1_agreement": 0.999666690826416,
+     "entropy": 4.026495933532715,
+     "true_class_prob": 0.21694448590278625
     }
    }
   },
   "intervention": {
-   "flip_gain": 1.3709,
+   "scale": {
+    "half": 1.13,
+    "flip": 1.3709
+   },
    "same": {
     "zkl": 0.8382288217544556,
     "zkl_shared": 0.8319886922836304,
-    "top1_agreement": 0.7728666663169861
+    "top1_agreement": 0.7728666663169861,
+    "entropy": 4.432814598083496,
+    "true_class_prob": 0.051509201526641846
+   },
+   "half": {
+    "zkl": 0.8382288217544556,
+    "zkl_shared": 0.2873603105545044,
+    "top1_agreement": 0.6593111157417297,
+    "entropy": 4.271230220794678,
+    "true_class_prob": 0.10751456022262573
    },
    "flip": {
     "zkl": 0.8382287621498108,
     "zkl_shared": 0.07023240625858307,
-    "top1_agreement": 0.5848000049591064
+    "top1_agreement": 0.5848000049591064,
+    "entropy": 4.103706359863281,
+    "true_class_prob": 0.16768410801887512
    }
   }
  },
@@ -130,122 +180,172 @@
     "stored": {
      "zkl": 0.20150481164455414,
      "zkl_shared": 0.04416252672672272,
-     "top1_agreement": 0.9994444251060486
+     "top1_agreement": 0.9994444251060486,
+     "entropy": 4.302695274353027,
+     "true_class_prob": 0.12668520212173462
     },
     "repaired": {
      "zkl": 0.20196093618869781,
      "zkl_shared": 0.04461847245693207,
-     "top1_agreement": 0.9994444251060486
+     "top1_agreement": 0.9994444251060486,
+     "entropy": 4.301962375640869,
+     "true_class_prob": 0.12709002196788788
     }
    },
    "glob_r16_ro": {
     "stored": {
      "zkl": 0.25974762439727783,
      "zkl_shared": 0.15767106413841248,
-     "top1_agreement": 0.7943111062049866
+     "top1_agreement": 0.7943111062049866,
+     "entropy": 4.46513032913208,
+     "true_class_prob": 0.038684044033288956
     },
     "repaired": {
      "zkl": 0.1015317291021347,
      "zkl_shared": 0.0008494221838191152,
-     "top1_agreement": 0.999311089515686
+     "top1_agreement": 0.999311089515686,
+     "entropy": 4.397992134094238,
+     "true_class_prob": 0.08391095697879791
     }
    },
    "alloc32_global": {
     "stored": {
      "zkl": 0.22149617969989777,
      "zkl_shared": 0.102727010846138,
-     "top1_agreement": 0.9017999768257141
+     "top1_agreement": 0.9017999768257141,
+     "entropy": 4.459678649902344,
+     "true_class_prob": 0.04396386817097664
     },
     "repaired": {
      "zkl": 0.11566133797168732,
      "zkl_shared": 0.002907179296016693,
-     "top1_agreement": 0.9988444447517395
+     "top1_agreement": 0.9988444447517395,
+     "entropy": 4.407305717468262,
+     "true_class_prob": 0.0787765383720398
     }
    },
    "mid_pca_r16_ro": {
     "stored": {
      "zkl": 0.0806741863489151,
      "zkl_shared": 0.006904399488121271,
-     "top1_agreement": 0.9994444251060486
+     "top1_agreement": 0.9994444251060486,
+     "entropy": 4.3628411293029785,
+     "true_class_prob": 0.10095329582691193
     },
     "repaired": {
      "zkl": 0.07776778191328049,
      "zkl_shared": 0.0037878863513469696,
-     "top1_agreement": 0.9994444251060486
+     "top1_agreement": 0.9994444251060486,
+     "entropy": 4.370993614196777,
+     "true_class_prob": 0.0971621498465538
     }
    },
    "pre_pca_r16_ro": {
     "stored": {
      "zkl": 0.08227815479040146,
      "zkl_shared": 0.0072753638960421085,
-     "top1_agreement": 0.9994666576385498
+     "top1_agreement": 0.9994666576385498,
+     "entropy": 4.361779689788818,
+     "true_class_prob": 0.10133053362369537
     },
     "repaired": {
      "zkl": 0.07930511236190796,
      "zkl_shared": 0.004099711775779724,
-     "top1_agreement": 0.9994666576385498
+     "top1_agreement": 0.9994666576385498,
+     "entropy": 4.3699164390563965,
+     "true_class_prob": 0.0976363942027092
     }
    },
    "rvq4_global": {
     "stored": {
      "zkl": 0.06308915466070175,
      "zkl_shared": 0.00511826341971755,
-     "top1_agreement": 0.9954666495323181
+     "top1_agreement": 0.9954666495323181,
+     "entropy": 4.364513397216797,
+     "true_class_prob": 0.09836762398481369
     },
     "repaired": {
      "zkl": 0.06102537363767624,
      "zkl_shared": 0.0027404739521443844,
-     "top1_agreement": 0.9952222108840942
+     "top1_agreement": 0.9952222108840942,
+     "entropy": 4.370913028717041,
+     "true_class_prob": 0.09515982866287231
     }
    },
    "rvq4_class": {
     "stored": {
      "zkl": 0.0545680932700634,
      "zkl_shared": 0.0044047595001757145,
-     "top1_agreement": 0.999488890171051
+     "top1_agreement": 0.999488890171051,
+     "entropy": 4.366742134094238,
+     "true_class_prob": 0.0975874662399292
     },
     "repaired": {
      "zkl": 0.052239079028367996,
      "zkl_shared": 0.001987188123166561,
-     "top1_agreement": 0.999488890171051
+     "top1_agreement": 0.999488890171051,
+     "entropy": 4.374191761016846,
+     "true_class_prob": 0.09378906339406967
     }
    },
    "top3": {
     "stored": {
      "zkl": 1.2832221984863281,
      "zkl_shared": 1.0000395774841309,
-     "top1_agreement": 1.0
+     "top1_agreement": 1.0,
+     "entropy": 3.4418270587921143,
+     "true_class_prob": 0.3696691393852234
     },
     "repaired": {
      "zkl": 0.33158546686172485,
      "zkl_shared": 0.045433834195137024,
-     "top1_agreement": 0.48875555396080017
+     "top1_agreement": 0.48875555396080017,
+     "entropy": 4.2404398918151855,
+     "true_class_prob": 0.09190526604652405
     }
    },
    "top6": {
     "stored": {
      "zkl": 0.7320892214775085,
      "zkl_shared": 0.5200691223144531,
-     "top1_agreement": 1.0
+     "top1_agreement": 1.0,
+     "entropy": 3.817265272140503,
+     "true_class_prob": 0.26691919565200806
     },
     "repaired": {
      "zkl": 0.2218812108039856,
      "zkl_shared": 0.01662556082010269,
-     "top1_agreement": 0.7561777830123901
+     "top1_agreement": 0.7561777830123901,
+     "entropy": 4.3025689125061035,
+     "true_class_prob": 0.08690620213747025
     }
    }
   },
   "intervention": {
-   "flip_gain": 1.1573,
+   "scale": {
+    "half": 1.0661,
+    "flip": 1.1573
+   },
    "same": {
     "zkl": 0.15135963261127472,
     "zkl_shared": 0.14976000785827637,
-    "top1_agreement": 0.6499333381652832
+    "top1_agreement": 0.6499333381652832,
+    "entropy": 4.455565929412842,
+    "true_class_prob": 0.04005316272377968
+   },
+   "half": {
+    "zkl": 0.15135961771011353,
+    "zkl_shared": 0.04569043591618538,
+    "top1_agreement": 0.6869555711746216,
+    "entropy": 4.4195756912231445,
+    "true_class_prob": 0.05988036096096039
    },
    "flip": {
     "zkl": 0.15135961771011353,
     "zkl_shared": 0.00577970314770937,
-    "top1_agreement": 0.7464666962623596
+    "top1_agreement": 0.7464666962623596,
+    "entropy": 4.380028247833252,
+    "true_class_prob": 0.08176673203706741
    }
   }
  }

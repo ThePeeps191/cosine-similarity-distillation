@@ -1,0 +1,125 @@
+{
+ "locked_at": "2026-12-25T01:03:51-06:00",
+ "status": "Locked before any of these students was trained. The final-matrix results, the per-table error split, the held-out transfer slopes and an outside design review were known. The loss-weight control had 14 of 15 runs finished and had not been analysed.",
+ "question": "At equal total Z-KL, does error that every image of a class shares cost a student more accuracy than error of random sign? Does removing the shared error of a finished class-blind table with one 10 KiB table of class corrections make it useful?",
+ "design": {
+  "metric": "Final-epoch accuracy on the 5k held-out rows. The test set is not used.",
+  "loss": "Z-score KD, T=2, weight 9",
+  "arms": {
+   "err_same": "teacher logits + b_c (class-mean error of the rank-16 class-blind scalar table, Z-scored logits)",
+   "err_half": "sign of b_c reversed on a random quarter of each class, scaled to equal Z-KL",
+   "err_flip": "sign reversed on a random half, scaled to equal Z-KL",
+   "alloc32_repaired": "class-blind table with optimized allocation plus INT8 class-mean corrections",
+   "fp16_logits": "uncompressed teacher logits (reference)"
+  },
+  "signs": "drawn anew for each training seed",
+  "seeds": {
+   "all arms": [
+    456,
+    789,
+    1000
+   ],
+   "r56_r20 err_same and err_flip, in addition": [
+    1,
+    2,
+    3
+   ]
+  },
+  "reused": "ce, class_mean, alloc32_global and pre_pca_r16_ro at seeds 456, 789, 1000",
+  "reporting": "Every arm and seed is reported. Contrasts are paired by training seed with 95% t intervals."
+ },
+ "target_statistics": {
+  "r32x4_45k": {
+   "scale": {
+    "half": 1.13,
+    "flip": 1.3709
+   },
+   "same": {
+    "zkl": 0.8382,
+    "zkl_shared": 0.832,
+    "top1_agreement": 0.7729,
+    "entropy": 4.4328,
+    "true_class_prob": 0.0515
+   },
+   "half": {
+    "zkl": 0.8382,
+    "zkl_shared": 0.2874,
+    "top1_agreement": 0.6593,
+    "entropy": 4.2712,
+    "true_class_prob": 0.1075
+   },
+   "flip": {
+    "zkl": 0.8382,
+    "zkl_shared": 0.0702,
+    "top1_agreement": 0.5848,
+    "entropy": 4.1037,
+    "true_class_prob": 0.1677
+   }
+  },
+  "r56_45k": {
+   "scale": {
+    "half": 1.0661,
+    "flip": 1.1573
+   },
+   "same": {
+    "zkl": 0.1514,
+    "zkl_shared": 0.1498,
+    "top1_agreement": 0.6499,
+    "entropy": 4.4556,
+    "true_class_prob": 0.0401
+   },
+   "half": {
+    "zkl": 0.1514,
+    "zkl_shared": 0.0457,
+    "top1_agreement": 0.687,
+    "entropy": 4.4196,
+    "true_class_prob": 0.0599
+   },
+   "flip": {
+    "zkl": 0.1514,
+    "zkl_shared": 0.0058,
+    "top1_agreement": 0.7465,
+    "entropy": 4.38,
+    "true_class_prob": 0.0818
+   }
+  }
+ },
+ "known_held_out_means": {
+  "r32x4_r8x4": {
+   "ce": 71.79,
+   "class_mean": 74.42,
+   "glob_r16_ro": 70.97,
+   "alloc32_global": 71.93,
+   "mid_pca_r16_ro": 73.97,
+   "pre_pca_r16_ro": 74.18
+  },
+  "r56_r20": {
+   "ce": 68.07,
+   "class_mean": 67.25,
+   "glob_r16_ro": 66.64,
+   "alloc32_global": 67.99,
+   "mid_pca_r16_ro": 69.07,
+   "pre_pca_r16_ro": 69.23
+  }
+ },
+ "hypotheses": {
+  "SE1": "Primary. err_flip minus err_same is at least 1.0 pp on R32x4->R8x4 (3 seeds) and at least 0.5 pp on R56->R20 (6 seeds), and both 95% intervals exclude zero.",
+  "SE2": "Secondary. err_same is at most 0.5 pp above no teacher on both pairs.",
+  "SE3": "err_flip has a higher mean than no teacher on both pairs.",
+  "SE4": "alloc32_repaired minus alloc32_global is at least 1.5 pp on R32x4->R8x4 and at least 0.5 pp on R56->R20.",
+  "SE4b": "alloc32_repaired has a higher mean than class_mean on R56->R20. No prediction on R32x4->R8x4, where class means alone already have the lower Z-KL (0.090 against 0.097).",
+  "SE5": "The mean of err_half lies between those of err_same and err_flip on both pairs."
+ },
+ "decision_rules": {
+  "SE1 holds on both": "State that at equal Z-KL class-shared error costs more accuracy than random-sign error.",
+  "SE1 holds on one pair": "Limit the claim to that pair and report the other as not resolved or opposite.",
+  "SE1 fails on both": "Drop the mechanism from the main text, report the experiment, and propose no replacement metric from these runs.",
+  "SE4 holds, SE4b fails": "Recommend storing class means and do not claim that a repaired table adds value.",
+  "SE2 fails, SE1 holds": "Say that shared error costs accuracy, not that it erases the benefit of distillation."
+ },
+ "limits_known_in_advance": [
+  "Random signs make error that cannot be predicted from the image. Real image-specific code error is partly predictable, so err_flip bounds the best case.",
+  "The arms also differ in top-1 agreement, entropy and true-class probability, listed under target_statistics. Agreement favours err_same on R32x4 and err_flip on R56.",
+  "A ridge probe on no-teacher student features was tried as a measure of learnable error. It did not order the seven finished tables better than Z-KL, so it is not proposed as a metric."
+ ]
+}

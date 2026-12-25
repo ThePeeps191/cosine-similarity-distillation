@@ -3,9 +3,9 @@
 
 Targets are compared after Z-scoring, as in Z-score KD. The shared part is what remains after averaging
 the softened targets of a class. ``repair`` removes most of it with one K x K table of INT8 corrections.
-``shared_error_logits`` builds the two intervention targets: teacher logits plus the class-level error of
-the class-blind scalar code, with the same sign for every image of a class ("same") or a balanced random
-sign per image ("flip"). The flipped error is scaled so that both tables have equal Z-KL.
+``shared_error_logits`` builds the intervention targets: teacher logits plus the class-level error of the
+class-blind scalar code, with the same sign for every image of a class ("same") or with the sign reversed on a
+random quarter ("half") or half ("flip") of them. The last two are scaled to the Z-KL of the first.
 All class statistics use the fitting rows only.
 """
 
@@ -52,6 +52,8 @@ def error_split(teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor) -
         "zkl": T**2 * float(_kl(p, q).mean()),
         "zkl_shared": T**2 * float((weight * _kl(class_means(p, y), class_means(q, y))).sum()),
         "top1_agreement": float((teacher.argmax(1) == decoded.argmax(1)).float().mean()),
+        "entropy": float(-(q * q.clamp_min(1e-12).log()).sum(1).mean()),
+        "true_class_prob": float(q.gather(1, y[:, None]).mean()),
     }
 
 
@@ -67,33 +69,38 @@ def repair(teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor, fit_id
     return zd + int8_rows(b)[y]
 
 
-def balanced_signs(y: torch.Tensor, seed: int = 0) -> torch.Tensor:
-    """Random +-1 per row; within a class the two signs differ in number by at most one."""
+def random_signs(y: torch.Tensor, seed: int = 0, every: int = 2) -> torch.Tensor:
+    """-1 on one in ``every`` random rows of each class (to within one row) and +1 on the others."""
     g = torch.Generator().manual_seed(seed)
     s = torch.ones(len(y))
     for c in range(int(y.max()) + 1):
         i = (y == c).nonzero()[:, 0]
-        s[i[torch.randperm(len(i), generator=g)][1::2]] = -1.0
+        s[i[torch.randperm(len(i), generator=g)][every - 1 :: every]] = -1.0
     return s
 
 
-def shared_error_logits(teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor, seed: int = 0) -> tuple[dict[str, torch.Tensor], float]:
+def shared_error_logits(
+    teacher: torch.Tensor, decoded: torch.Tensor, y: torch.Tensor, fit_idx: torch.Tensor, seed: int = 0,
+) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
+    """Return the three targets by name and the scale of each sign-changed error."""
     zt, zd = logit_standardize(teacher.float()), logit_standardize(decoded.float())
     b = (class_means(zd[fit_idx], y[fit_idx]) - class_means(zt[fit_idx], y[fit_idx]))[y]
-    s = torch.ones(len(y))
-    s[fit_idx] = balanced_signs(y[fit_idx], seed)
-    same, sb = zt + b, s[:, None] * b
     p = _soft(teacher.float()[fit_idx])
 
     def zkl(z: torch.Tensor) -> float:
         return T**2 * float(_kl(p, _soft(z[fit_idx])).mean())
 
-    goal, lo, hi = zkl(same), 0.5, 3.0
-    for _ in range(24):
-        mid = (lo + hi) / 2
-        lo, hi = (mid, hi) if zkl(zt + mid * sb) < goal else (lo, mid)
-    gain = (lo + hi) / 2
-    return {"same": same, "flip": zt + gain * sb}, gain
+    out, gain, goal = {"same": zt + b}, {}, zkl(zt + b)
+    for name, every in (("half", 4), ("flip", 2)):
+        s = torch.ones(len(y))
+        s[fit_idx] = random_signs(y[fit_idx], seed, every)
+        lo, hi = 0.5, 3.0
+        for _ in range(24):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if zkl(zt + mid * s[:, None] * b) < goal else (lo, mid)
+        gain[name] = (lo + hi) / 2
+        out[name] = zt + gain[name] * s[:, None] * b
+    return out, gain
 
 
 def topk_logits(teacher: torch.Tensor, k: int) -> torch.Tensor:
@@ -135,7 +142,7 @@ def main() -> None:
         for k, d in dec.items():
             arms[k] = {"stored": error_split(lg[tr], d[tr], yt), "repaired": error_split(lg[tr], repair(lg, d, y, tr)[tr], yt)}
         pair, gain = shared_error_logits(lg, dec["glob_r16_ro"], y, tr)
-        res[cache] = {"tables": arms, "intervention": {"flip_gain": round(gain, 4), **{k: error_split(lg[tr], v[tr], yt) for k, v in pair.items()}}}
+        res[cache] = {"tables": arms, "intervention": {"scale": {k: round(v, 4) for k, v in gain.items()}, **{k: error_split(lg[tr], v[tr], yt) for k, v in pair.items()}}}
         for k, v in arms.items():
             print(cache, f"{k:16s}", *(f"{n}: {a['zkl']:.4f} shared {a['zkl_shared']:.4f} top1 {a['top1_agreement']:.3f} |" for n, a in v.items()))
         print(cache, res[cache]["intervention"])
