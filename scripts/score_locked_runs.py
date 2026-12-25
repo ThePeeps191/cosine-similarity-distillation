@@ -24,6 +24,8 @@ A, B = "r32x4_r8x4", "r56_r20"
 NEEDS = {
     "loss_weight": [(B, a, MAIN) for a in ("ce", "alloc32_global", "alloc32_global_w1", "alloc32_global_w3", "pre_pca_r16_ro", "pre_pca_r16_ro_w1", "pre_pca_r16_ro_w3")]
     + [(A, a, MAIN) for a in ("ce", "alloc32_global", "alloc32_global_w3", "pre_pca_r16_ro")],
+    # SE1 to SE3 need only these runs, so they can be scored before the repair, half-sign and reference runs finish.
+    "shared_error_primary": [(B, a, SIX) for a in ("err_same", "err_flip")] + [(A, a, MAIN) for a in ("err_same", "err_flip")] + [(p, "ce", MAIN) for p in (A, B)],
     "shared_error": [(B, a, SIX) for a in ("err_same", "err_flip")] + [(A, a, MAIN) for a in ("err_same", "err_flip")]
     + [(p, a, MAIN) for p in (A, B) for a in ("err_half", "alloc32_repaired", "alloc32_global", "class_mean", "ce", "fp16_logits", "pre_pca_r16_ro")],
     "one_byte": [(p, a, MAIN) for p in (A, B) for a in ("rvq1_global", "alloc32_global", "ce", "class_mean")] + [(A, "alloc64_global", MAIN)],
@@ -65,6 +67,13 @@ def score(acc: dict[tuple[str, str], dict[int, float]]) -> dict[str, Any]:
             r["best_class_blind_arm"] = best
             r["contrasts"] = {p: {"best_blind - ce": diff(p, best[p], "ce"), "pre_pca_w9 - best_blind": diff(p, "pre_pca_r16_ro", best[p])} for p in (A, B)}
             r["verdicts"] = {"LW1": all(mean(p, best[p]) - mean(p, "ce") <= 0.5 for p in (A, B)), "LW2": all(mean(p, best[p]) < mean(p, "pre_pca_r16_ro") for p in (A, B))}
+        elif block == "shared_error_primary":
+            seeds = {A: MAIN, B: SIX}
+            c = r["contrasts"] = {p: {"flip - same": diff(p, "err_flip", "err_same", seeds[p]), "err_same - ce": diff(p, "err_same", "ce"), "err_flip - ce": diff(p, "err_flip", "ce")} for p in (A, B)}
+            need = {A: 1.0, B: 0.5}
+            se1 = {p: c[p]["flip - same"]["mean"] >= need[p] and c[p]["flip - same"]["t95"][0] > 0 for p in (A, B)}
+            r["SE1_by_pair"] = se1
+            r["verdicts"] = {"SE1": all(se1.values()), "SE2": all(mean(p, "err_same") - mean(p, "ce") <= 0.5 for p in (A, B)), "SE3": all(mean(p, "err_flip") > mean(p, "ce") for p in (A, B))}
         elif block == "shared_error":
             seeds = {A: MAIN, B: SIX}
             c = r["contrasts"] = {p: {"flip - same": diff(p, "err_flip", "err_same", seeds[p]), **{f"{x} - {y}": diff(p, x, y) for x, y in (

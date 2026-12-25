@@ -31,3 +31,12 @@ def test_each_failure_is_detected():
 def test_nothing_is_scored_while_a_run_is_missing():
     r = score(_acc(GOOD, seeds_missing={(A, "err_flip", 1000)}))
     assert r["shared_error"] == {"complete": False, "missing_runs": 1} and r["loss_weight"]["complete"]
+
+
+def test_primary_block_agrees_with_the_full_block():
+    for change in ({}, {(B, "err_flip"): 70.2}, {"err_same": 71.0}):
+        r = score(_acc({**GOOD, **change}))
+        assert r["shared_error_primary"]["SE1_by_pair"] == r["shared_error"]["SE1_by_pair"]
+        assert all(r["shared_error"]["verdicts"][k] == v for k, v in r["shared_error_primary"]["verdicts"].items())
+    r = score(_acc(GOOD, seeds_missing={(A, "err_half", 1000)}))
+    assert r["shared_error_primary"]["complete"] and not r["shared_error"]["complete"]
