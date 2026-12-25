@@ -527,6 +527,27 @@
       "storage_bytes": 0,
       "storage_str": "0 B",
       "sec_per_epoch": 6.89
+    },
+    "bt_r20_alloc32_repaired": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 69.48
+      },
+      "sec_map": {
+        "456": 6.91
+      },
+      "val_last_mean": 69.48,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.48
+      ],
+      "storage_bytes": 213435,
+      "storage_str": "208.43 KB",
+      "sec_per_epoch": 6.91
     }
   }
 }

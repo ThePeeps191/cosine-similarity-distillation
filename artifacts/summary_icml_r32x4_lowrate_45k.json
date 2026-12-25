@@ -371,28 +371,32 @@
     },
     "bt_r8x4_err_flip": {
       "cfg_hash": "9f63d6535761",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 70.32,
-        "789": 70.32
+        "789": 70.32,
+        "1000": 70.78
       },
       "sec_map": {
         "456": 18.83,
-        "789": 19.21
+        "789": 19.21,
+        "1000": 18.87
       },
-      "val_last_mean": 70.32,
-      "val_last_std": 0.0,
+      "val_last_mean": 70.47,
+      "val_last_std": 0.27,
       "per_seed_val_last": [
         70.32,
-        70.32
+        70.32,
+        70.78
       ],
       "storage_bytes": 0,
       "storage_str": "0 B",
-      "sec_per_epoch": 19.02
+      "sec_per_epoch": 18.97
     }
   }
 }
