@@ -385,78 +385,90 @@
     },
     "bt_r20_alloc32_global_w1": {
       "cfg_hash": "227e9775f128",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 67.4,
-        "789": 68.18
+        "789": 68.18,
+        "1000": 68.26
       },
       "sec_map": {
         "456": 7.09,
-        "789": 7.09
+        "789": 7.09,
+        "1000": 7.15
       },
-      "val_last_mean": 67.79,
-      "val_last_std": 0.55,
+      "val_last_mean": 67.95,
+      "val_last_std": 0.48,
       "per_seed_val_last": [
         67.4,
-        68.18
+        68.18,
+        68.26
       ],
       "storage_bytes": 203035,
       "storage_str": "198.28 KB",
-      "sec_per_epoch": 7.09
+      "sec_per_epoch": 7.11
     },
     "bt_r20_pre_pca_r16_ro_w3": {
       "cfg_hash": "0b7e25d68c22",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 68.48,
-        "789": 68.86
+        "789": 68.86,
+        "1000": 69.34
       },
       "sec_map": {
         "456": 7.08,
-        "789": 7.1
+        "789": 7.1,
+        "1000": 7.0
       },
-      "val_last_mean": 68.67,
-      "val_last_std": 0.27,
+      "val_last_mean": 68.89,
+      "val_last_std": 0.43,
       "per_seed_val_last": [
         68.48,
-        68.86
+        68.86,
+        69.34
       ],
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
-      "sec_per_epoch": 7.09
+      "sec_per_epoch": 7.06
     },
     "bt_r20_pre_pca_r16_ro_w1": {
       "cfg_hash": "816f62eafb69",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 68.36,
-        "789": 68.32
+        "789": 68.32,
+        "1000": 69.1
       },
       "sec_map": {
         "456": 6.98,
-        "789": 7.1
+        "789": 7.1,
+        "1000": 6.91
       },
-      "val_last_mean": 68.34,
-      "val_last_std": 0.03,
+      "val_last_mean": 68.59,
+      "val_last_std": 0.44,
       "per_seed_val_last": [
         68.36,
-        68.32
+        68.32,
+        69.1
       ],
       "storage_bytes": 212208,
       "storage_str": "207.23 KB",
-      "sec_per_epoch": 7.04
+      "sec_per_epoch": 7.0
     }
   }
 }
