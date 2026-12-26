@@ -1,0 +1,43 @@
+{
+ "recorded_at": "2026-12-25T20:30:00-06:00",
+ "purpose": "Locked runs that will not be trained, recorded before any of them started. The lock files themselves are unchanged.",
+ "known_when_decided": "Results of prereg_loss_weight.json and the SE1 to SE3 results of prereg_shared_error.json (SE1 holds on R56->R20 and is reversed on R32x4->R8x4). The repaired table was finished on R56->R20 and at one of three seeds on R32x4->R8x4 and had not been compared with anything. No one-byte or FP16 student had been trained.",
+ "dropped": [
+  {
+   "lock": "prereg_shared_error.json",
+   "runs": [
+    "err_half on both pairs, seeds 456, 789, 1000"
+   ],
+   "prediction": "SE5",
+   "outcome": "not tested",
+   "reason": "SE5 asks whether a half dose lands between the two full doses. SE1 already went opposite ways on the two pairs, so the claim is limited whatever SE5 shows, and three seeds cannot order arms about 0.8 pp apart. Dropped on both pairs, not on one. About 5.4 GPU hours."
+  },
+  {
+   "lock": "prereg_class_identity.json",
+   "runs": [
+    "kmeans256_r12 on R32x4->R8x4, seed 42"
+   ],
+   "prediction": "CI2",
+   "outcome": "not tested on R32x4->R8x4"
+  },
+  {
+   "lock": "prereg_residual_vq.json",
+   "runs": [
+    "rvq4_class on both pairs, seed 42"
+   ],
+   "prediction": "RV3",
+   "outcome": "not tested"
+  },
+  {
+   "lock": "prereg_student_ranking.json",
+   "runs": [
+    "pre_pca_r16_idx7 and mixed_r16 on R32x4->R8x4, seed 42",
+    "mid_pca_r16_ro on R56->R20, seed 42"
+   ],
+   "prediction": "PR2 and PR3",
+   "outcome": "scored on the finished arms only. The metric they concern had already failed PR1 and PR5 and is not used in the paper."
+  }
+ ],
+ "reason_for_seed_42_runs": "They belong to earlier single-seed questions that the paper no longer asks.",
+ "order_change": "The one-byte runs of prereg_one_byte.json were moved ahead of the FP16 reference runs. No run was changed."
+}

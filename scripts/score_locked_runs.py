@@ -24,10 +24,11 @@ A, B = "r32x4_r8x4", "r56_r20"
 NEEDS = {
     "loss_weight": [(B, a, MAIN) for a in ("ce", "alloc32_global", "alloc32_global_w1", "alloc32_global_w3", "pre_pca_r16_ro", "pre_pca_r16_ro_w1", "pre_pca_r16_ro_w3")]
     + [(A, a, MAIN) for a in ("ce", "alloc32_global", "alloc32_global_w3", "pre_pca_r16_ro")],
-    # SE1 to SE3 need only these runs, so they can be scored before the repair, half-sign and reference runs finish.
+    # SE1 to SE3 need only these runs, so they can be scored before the repair and reference runs finish.
     "shared_error_primary": [(B, a, SIX) for a in ("err_same", "err_flip")] + [(A, a, MAIN) for a in ("err_same", "err_flip")] + [(p, "ce", MAIN) for p in (A, B)],
+    "repair": [(p, a, MAIN) for p in (A, B) for a in ("alloc32_repaired", "alloc32_global", "class_mean", "ce", "pre_pca_r16_ro")],
     "shared_error": [(B, a, SIX) for a in ("err_same", "err_flip")] + [(A, a, MAIN) for a in ("err_same", "err_flip")]
-    + [(p, a, MAIN) for p in (A, B) for a in ("err_half", "alloc32_repaired", "alloc32_global", "class_mean", "ce", "fp16_logits", "pre_pca_r16_ro")],
+    + [(p, a, MAIN) for p in (A, B) for a in ("alloc32_repaired", "alloc32_global", "class_mean", "ce", "fp16_logits", "pre_pca_r16_ro")],
     "one_byte": [(p, a, MAIN) for p in (A, B) for a in ("rvq1_global", "alloc32_global", "ce", "class_mean")] + [(A, "alloc64_global", MAIN)],
 }
 
@@ -74,11 +75,16 @@ def score(acc: dict[tuple[str, str], dict[int, float]]) -> dict[str, Any]:
             se1 = {p: c[p]["flip - same"]["mean"] >= need[p] and c[p]["flip - same"]["t95"][0] > 0 for p in (A, B)}
             r["SE1_by_pair"] = se1
             r["verdicts"] = {"SE1": all(se1.values()), "SE2": all(mean(p, "err_same") - mean(p, "ce") <= 0.5 for p in (A, B)), "SE3": all(mean(p, "err_flip") > mean(p, "ce") for p in (A, B))}
+        elif block == "repair":
+            c = r["contrasts"] = {p: {f"alloc32_repaired - {b}": diff(p, "alloc32_repaired", b) for b in ("alloc32_global", "class_mean", "ce", "pre_pca_r16_ro")} for p in (A, B)}
+            r["verdicts"] = {"SE4": c[A]["alloc32_repaired - alloc32_global"]["mean"] >= 1.5 and c[B]["alloc32_repaired - alloc32_global"]["mean"] >= 0.5,
+                             "SE4b": mean(B, "alloc32_repaired") > mean(B, "class_mean")}
         elif block == "shared_error":
             seeds = {A: MAIN, B: SIX}
             c = r["contrasts"] = {p: {"flip - same": diff(p, "err_flip", "err_same", seeds[p]), **{f"{x} - {y}": diff(p, x, y) for x, y in (
-                ("err_same", "ce"), ("err_flip", "ce"), ("err_half", "err_same"), ("err_flip", "err_half"), ("alloc32_repaired", "alloc32_global"),
-                ("alloc32_repaired", "class_mean"), ("alloc32_repaired", "pre_pca_r16_ro"), ("fp16_logits", "err_same"), ("fp16_logits", "err_flip"))}} for p in (A, B)}
+                ("err_same", "ce"), ("err_flip", "ce"), ("alloc32_repaired", "alloc32_global"),
+                ("alloc32_repaired", "class_mean"), ("alloc32_repaired", "pre_pca_r16_ro"), ("fp16_logits", "err_same"), ("fp16_logits", "err_flip"),
+                ("fp16_logits", "ce"), ("fp16_logits", "alloc32_repaired"))}} for p in (A, B)}
             r["share_of_loss_recovered_by_flip"] = {p: round((mean(p, "err_flip") - mean(p, "err_same")) / (mean(p, "fp16_logits") - mean(p, "err_same")), 3) for p in (A, B)}
             need = {A: 1.0, B: 0.5}
             se1 = {p: c[p]["flip - same"]["mean"] >= need[p] and c[p]["flip - same"]["t95"][0] > 0 for p in (A, B)}
@@ -87,8 +93,8 @@ def score(acc: dict[tuple[str, str], dict[int, float]]) -> dict[str, Any]:
                 "SE1": all(se1.values()), "SE2": all(mean(p, "err_same") - mean(p, "ce") <= 0.5 for p in (A, B)), "SE3": all(mean(p, "err_flip") > mean(p, "ce") for p in (A, B)),
                 "SE4": c[A]["alloc32_repaired - alloc32_global"]["mean"] >= 1.5 and c[B]["alloc32_repaired - alloc32_global"]["mean"] >= 0.5,
                 "SE4b": mean(B, "alloc32_repaired") > mean(B, "class_mean"),
-                "SE5": all(mean(p, "err_same") < mean(p, "err_half") < mean(p, "err_flip") for p in (A, B)),
             }
+            r["not_tested"] = {"SE5": "err_half was dropped before any of its runs started, see artifacts/prereg_deviations.json"}
         else:
             r["contrasts"] = {A: {f"rvq1_global - {b}": diff(A, "rvq1_global", b) for b in ("alloc64_global", "alloc32_global", "ce", "class_mean")},
                               B: {f"rvq1_global - {b}": diff(B, "rvq1_global", b) for b in ("alloc32_global", "ce", "class_mean")}}
@@ -104,7 +110,7 @@ def main() -> None:
         json.dump(res, fh, indent=1)
     for block, r in res.items():
         print(block, "complete" if r["complete"] else f"waiting for {r['missing_runs']} runs")
-        for k in ("means", "std", "best_class_blind_arm", "share_of_loss_recovered_by_flip", "verdicts"):
+        for k in ("means", "std", "best_class_blind_arm", "share_of_loss_recovered_by_flip", "verdicts", "not_tested"):
             if k in r:
                 print("  ", k, r[k])
         for p, cs in r.get("contrasts", {}).items():
