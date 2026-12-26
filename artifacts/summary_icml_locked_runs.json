@@ -199,12 +199,145 @@
    "SE3": false
   }
  },
+ "repair": {
+  "complete": true,
+  "means": {
+   "r32x4_r8x4/alloc32_repaired": 74.46,
+   "r32x4_r8x4/alloc32_global": 71.93,
+   "r32x4_r8x4/class_mean": 74.42,
+   "r32x4_r8x4/ce": 71.79,
+   "r32x4_r8x4/pre_pca_r16_ro": 74.18,
+   "r56_r20/alloc32_repaired": 69.46,
+   "r56_r20/alloc32_global": 67.99,
+   "r56_r20/class_mean": 67.25,
+   "r56_r20/ce": 68.07,
+   "r56_r20/pre_pca_r16_ro": 69.23
+  },
+  "std": {
+   "r32x4_r8x4/alloc32_repaired": 0.38,
+   "r32x4_r8x4/alloc32_global": 0.31,
+   "r32x4_r8x4/class_mean": 0.14,
+   "r32x4_r8x4/ce": 0.25,
+   "r32x4_r8x4/pre_pca_r16_ro": 0.32,
+   "r56_r20/alloc32_repaired": 0.21,
+   "r56_r20/alloc32_global": 0.39,
+   "r56_r20/class_mean": 0.45,
+   "r56_r20/ce": 0.11,
+   "r56_r20/pre_pca_r16_ro": 0.69
+  },
+  "contrasts": {
+   "r32x4_r8x4": {
+    "alloc32_repaired - alloc32_global": {
+     "mean": 2.53,
+     "t95": [
+      0.81,
+      4.25
+     ],
+     "per_seed": [
+      1.92,
+      3.28,
+      2.38
+     ]
+    },
+    "alloc32_repaired - class_mean": {
+     "mean": 0.04,
+     "t95": [
+      -1.1,
+      1.18
+     ],
+     "per_seed": [
+      -0.46,
+      0.44,
+      0.14
+     ]
+    },
+    "alloc32_repaired - ce": {
+     "mean": 2.67,
+     "t95": [
+      2.17,
+      3.18
+     ],
+     "per_seed": [
+      2.44,
+      2.78,
+      2.8
+     ]
+    },
+    "alloc32_repaired - pre_pca_r16_ro": {
+     "mean": 0.28,
+     "t95": [
+      -0.45,
+      1.01
+     ],
+     "per_seed": [
+      -0.04,
+      0.34,
+      0.54
+     ]
+    }
+   },
+   "r56_r20": {
+    "alloc32_repaired - alloc32_global": {
+     "mean": 1.47,
+     "t95": [
+      1.01,
+      1.93
+     ],
+     "per_seed": [
+      1.36,
+      1.68,
+      1.36
+     ]
+    },
+    "alloc32_repaired - class_mean": {
+     "mean": 2.21,
+     "t95": [
+      0.68,
+      3.73
+     ],
+     "per_seed": [
+      2.62,
+      1.5,
+      2.5
+     ]
+    },
+    "alloc32_repaired - ce": {
+     "mean": 1.39,
+     "t95": [
+      1.14,
+      1.64
+     ],
+     "per_seed": [
+      1.4,
+      1.28,
+      1.48
+     ]
+    },
+    "alloc32_repaired - pre_pca_r16_ro": {
+     "mean": 0.23,
+     "t95": [
+      -2.0,
+      2.47
+     ],
+     "per_seed": [
+      0.26,
+      -0.68,
+      1.12
+     ]
+    }
+   }
+  },
+  "verdicts": {
+   "SE4": true,
+   "SE4b": true
+  }
+ },
  "shared_error": {
   "complete": false,
-  "missing_runs": 17
+  "missing_runs": 6
  },
  "one_byte": {
   "complete": false,
-  "missing_runs": 9
+  "missing_runs": 8
  }
 }

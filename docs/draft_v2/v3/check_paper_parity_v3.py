@@ -267,6 +267,23 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     check(all(round(rg[c]["train"]["tables"][k]["label"]["zkl"], 3) == round(rg[c]["train"]["tables"][k]["stored_top1"]["zkl"], 3) for c in ("r32x4_45k", "r56_45k") for k in ("top3", "top6")), "Label-free and label repair of top-k caches agree on training rows")
     check(all(round(100 * rg[c]["train"]["tables"][k]["label_wrong_10"]["removed_vs_label"]) == 81 for c in ("r32x4_45k", "r56_45k") for k in ("glob_r16_ro", "alloc32_global")) and "keeps $81\\%$ of its effect" in tex_body, "Repair with 10% wrong labels in TeX")
 
+    # 2j3. Students of the repaired table (SE4, SE4b)
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from scripts.score_locked_runs import MAIN, load as _runs, paired
+    lr, acc = _load_json("artifacts/summary_icml_locked_runs.json")["repair"], _runs()
+    check(lr["complete"] and lr["verdicts"] == {"SE4": True, "SE4b": True}, "SE4 and SE4b hold")
+    for p_ in ("r32x4_r8x4", "r56_r20"):
+        for a_, name in (("class_mean", "Class means only"), ("alloc32_global", "Stored, 4 B"), ("alloc32_repaired", "Repaired, 4 B")):
+            g_ = paired(acc[p_, a_], acc[p_, "ce"], MAIN)
+            check(f"{name} & ${lr['means'][f'{p_}/{a_}']:.2f}_{{\\pm {lr['std'][f'{p_}/{a_}']:.2f}}}$ & ${g_['mean']:+.2f}$ $[{g_['t95'][0]:.2f}, {g_['t95'][1]:.2f}]$" in tex_body, f"Repaired-table row {p_}/{a_} in TeX")
+        check(f"No teacher & ${lr['means'][f'{p_}/ce']:.2f}_{{\\pm {lr['std'][f'{p_}/ce']:.2f}}}$" in tex_body, f"Repaired-table row {p_}/ce in TeX")
+    ca, cb = (lr["contrasts"][p_] for p_ in ("r32x4_r8x4", "r56_r20"))
+    x_ = "alloc32_repaired - "
+    check(all(f"${c_[x_ + 'alloc32_global']['mean']:.2f}$ {w_} (${c_[x_ + 'alloc32_global']['t95'][0]:.2f}$ to ${c_[x_ + 'alloc32_global']['t95'][1]:.2f}$)" in tex_body for c_, w_ in ((ca, "points on ResNet-8$\\times$4"), (cb, "on ResNet-20")))
+          and f"(${ca[x_ + 'pre_pca_r16_ro']['mean']:+.2f}$ and ${cb[x_ + 'pre_pca_r16_ro']['mean']:+.2f}$ points, not resolved)" in tex_body
+          and f"by ${cb[x_ + 'class_mean']['mean']:.2f}$ points (${cb[x_ + 'class_mean']['t95'][0]:.2f}$ to ${cb[x_ + 'class_mean']['t95'][1]:.2f}$)" in tex_body and f"(${ca[x_ + 'class_mean']['mean']:+.2f}$)" in tex_body
+          and f"by ${ca[x_ + 'ce']['mean']:.2f}$ and ${cb[x_ + 'ce']['mean']:.2f}$ points" in tex_body, "Contrasts of the repaired table in TeX")
+
     # 2k. Equal-distortion test (locked predictions SE1 to SE3)
     pr = _load_json("artifacts/summary_icml_locked_runs.json")["shared_error_primary"]
     check(pr["verdicts"] == {"SE1": False, "SE2": True, "SE3": False} and pr["SE1_by_pair"] == {"r32x4_r8x4": False, "r56_r20": True}

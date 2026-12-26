@@ -3,7 +3,7 @@
 
 \begin{table}[h]
 \centering
-\caption{\textbf{Held-out top-1 of the runs in Section~\ref{sec:intervention}, by seed.} All distilled students use weight $9$.}
+\caption{\textbf{Held-out top-1 of the runs in Section~\ref{sec:intervention} and Table~\ref{tab:repaired}, by seed.} All distilled students use weight $9$.}
 \label{tab:runs}
 \footnotesize
 \setlength{\tabcolsep}{4.5pt}
@@ -14,10 +14,16 @@ Pair & Target & 456 & 789 & 1000 & 1 & 2 & 3 & Mean \\
 R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &  &  & 71.79 \\
  & Teacher logits $+$ shared error, same sign & 72.18 & 72.38 & 71.74 &  &  &  & 72.10 \\
  & Teacher logits $+$ shared error, random sign & 70.32 & 70.32 & 70.78 &  &  &  & 70.47 \\
+ & Class means only & 74.56 & 74.42 & 74.28 &  &  &  & 74.42 \\
+ & Scalar, class-blind, allocated, 4 B & 72.18 & 71.58 & 72.04 &  &  &  & 71.93 \\
+ & Scalar, class-blind, allocated, 4 B, repaired & 74.10 & 74.86 & 74.42 &  &  &  & 74.46 \\
 \midrule
 R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
  & Teacher logits $+$ shared error, same sign & 68.38 & 67.96 & 68.32 & 68.38 & 68.28 & 67.14 & 68.08 \\
  & Teacher logits $+$ shared error, random sign & 69.12 & 69.66 & 69.46 & 69.56 & 69.48 & 70.50 & 69.63 \\
+ & Class means only & 66.86 & 67.74 & 67.16 &  &  &  & 67.25 \\
+ & Scalar, class-blind, allocated, 4 B & 68.12 & 67.56 & 68.30 &  &  &  & 67.99 \\
+ & Scalar, class-blind, allocated, 4 B, repaired & 69.48 & 69.24 & 69.66 &  &  &  & 69.46 \\
 \bottomrule
 \end{tabular}
 \end{table}
