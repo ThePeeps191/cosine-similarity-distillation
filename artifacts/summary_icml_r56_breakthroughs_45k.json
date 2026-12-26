@@ -641,53 +641,61 @@
     },
     "bt_r20_top3": {
       "cfg_hash": "f44fbc44e9ed",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 65.4,
-        "789": 66.7
+        "789": 66.7,
+        "1000": 66.94
       },
       "sec_map": {
         "456": 6.97,
-        "789": 7.03
+        "789": 7.03,
+        "1000": 7.13
       },
-      "val_last_mean": 66.05,
-      "val_last_std": 0.92,
+      "val_last_mean": 66.35,
+      "val_last_std": 0.83,
       "per_seed_val_last": [
         65.4,
-        66.7
+        66.7,
+        66.94
       ],
       "storage_bytes": 450000,
       "storage_str": "439.45 KB",
-      "sec_per_epoch": 7.0
+      "sec_per_epoch": 7.04
     },
     "bt_r20_top3_repaired": {
       "cfg_hash": "f44fbc44e9ed",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 68.66,
-        "789": 69.02
+        "789": 69.02,
+        "1000": 68.72
       },
       "sec_map": {
         "456": 6.98,
-        "789": 7.05
+        "789": 7.05,
+        "1000": 7.12
       },
-      "val_last_mean": 68.84,
-      "val_last_std": 0.25,
+      "val_last_mean": 68.8,
+      "val_last_std": 0.19,
       "per_seed_val_last": [
         68.66,
-        69.02
+        69.02,
+        68.72
       ],
       "storage_bytes": 460400,
       "storage_str": "449.61 KB",
-      "sec_per_epoch": 7.02
+      "sec_per_epoch": 7.05
     }
   }
 }
