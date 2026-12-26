@@ -397,6 +397,31 @@
       "storage_bytes": 0,
       "storage_str": "0 B",
       "sec_per_epoch": 18.97
+    },
+    "bt_r8x4_alloc32_repaired": {
+      "cfg_hash": "9f63d6535761",
+      "n_seeds": 2,
+      "seeds": [
+        456,
+        789
+      ],
+      "seed_map": {
+        "456": 74.1,
+        "789": 74.86
+      },
+      "sec_map": {
+        "456": 19.21,
+        "789": 19.09
+      },
+      "val_last_mean": 74.48,
+      "val_last_std": 0.54,
+      "per_seed_val_last": [
+        74.1,
+        74.86
+      ],
+      "storage_bytes": 213540,
+      "storage_str": "208.54 KB",
+      "sec_per_epoch": 19.15
     }
   }
 }
