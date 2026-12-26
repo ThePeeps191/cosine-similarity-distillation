@@ -554,6 +554,7 @@ We had predicted that Pre-PCA would beat Global by at least one point on ResNet-
 Pair & Target & 456 & 789 & 1000 & 1 & 2 & 3 & Mean \\
 \midrule
 R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &  &  & 71.79 \\
+ & Teacher logits, FP16 & 75.52 & 75.50 & 75.20 &  &  &  & 75.41 \\
  & Teacher logits $+$ shared error, same sign & 72.18 & 72.38 & 71.74 &  &  &  & 72.10 \\
  & Teacher logits $+$ shared error, random sign & 70.32 & 70.32 & 70.78 &  &  &  & 70.47 \\
  & Class means only & 74.56 & 74.42 & 74.28 &  &  &  & 74.42 \\
@@ -563,6 +564,7 @@ R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &
  & Residual VQ, no label, 1 B & 74.04 & 73.70 & 74.10 &  &  &  & 73.95 \\
 \midrule
 R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
+ & Teacher logits, FP16 & 69.94 & 70.02 & 70.04 &  &  &  & 70.00 \\
  & Teacher logits $+$ shared error, same sign & 68.38 & 67.96 & 68.32 & 68.38 & 68.28 & 67.14 & 68.08 \\
  & Teacher logits $+$ shared error, random sign & 69.12 & 69.66 & 69.46 & 69.56 & 69.48 & 70.50 & 69.63 \\
  & Class means only & 66.86 & 67.74 & 67.16 &  &  &  & 67.25 \\

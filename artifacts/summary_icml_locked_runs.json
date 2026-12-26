@@ -333,12 +333,314 @@
   }
  },
  "shared_error": {
-  "complete": false,
-  "missing_runs": 5
+  "complete": true,
+  "means": {
+   "r56_r20/err_same": 68.08,
+   "r56_r20/err_flip": 69.63,
+   "r32x4_r8x4/err_same": 72.1,
+   "r32x4_r8x4/err_flip": 70.47,
+   "r32x4_r8x4/alloc32_repaired": 74.46,
+   "r32x4_r8x4/alloc32_global": 71.93,
+   "r32x4_r8x4/class_mean": 74.42,
+   "r32x4_r8x4/ce": 71.79,
+   "r32x4_r8x4/fp16_logits": 75.41,
+   "r32x4_r8x4/pre_pca_r16_ro": 74.18,
+   "r56_r20/alloc32_repaired": 69.46,
+   "r56_r20/alloc32_global": 67.99,
+   "r56_r20/class_mean": 67.25,
+   "r56_r20/ce": 68.07,
+   "r56_r20/fp16_logits": 70.0,
+   "r56_r20/pre_pca_r16_ro": 69.23
+  },
+  "std": {
+   "r56_r20/err_same": 0.48,
+   "r56_r20/err_flip": 0.46,
+   "r32x4_r8x4/err_same": 0.33,
+   "r32x4_r8x4/err_flip": 0.27,
+   "r32x4_r8x4/alloc32_repaired": 0.38,
+   "r32x4_r8x4/alloc32_global": 0.31,
+   "r32x4_r8x4/class_mean": 0.14,
+   "r32x4_r8x4/ce": 0.25,
+   "r32x4_r8x4/fp16_logits": 0.18,
+   "r32x4_r8x4/pre_pca_r16_ro": 0.32,
+   "r56_r20/alloc32_repaired": 0.21,
+   "r56_r20/alloc32_global": 0.39,
+   "r56_r20/class_mean": 0.45,
+   "r56_r20/ce": 0.11,
+   "r56_r20/fp16_logits": 0.05,
+   "r56_r20/pre_pca_r16_ro": 0.69
+  },
+  "contrasts": {
+   "r32x4_r8x4": {
+    "flip - same": {
+     "mean": -1.63,
+     "t95": [
+      -3.08,
+      -0.17
+     ],
+     "per_seed": [
+      -1.86,
+      -2.06,
+      -0.96
+     ]
+    },
+    "err_same - ce": {
+     "mean": 0.31,
+     "t95": [
+      -0.18,
+      0.81
+     ],
+     "per_seed": [
+      0.52,
+      0.3,
+      0.12
+     ]
+    },
+    "err_flip - ce": {
+     "mean": -1.31,
+     "t95": [
+      -2.46,
+      -0.17
+     ],
+     "per_seed": [
+      -1.34,
+      -1.76,
+      -0.84
+     ]
+    },
+    "alloc32_repaired - alloc32_global": {
+     "mean": 2.53,
+     "t95": [
+      0.81,
+      4.25
+     ],
+     "per_seed": [
+      1.92,
+      3.28,
+      2.38
+     ]
+    },
+    "alloc32_repaired - class_mean": {
+     "mean": 0.04,
+     "t95": [
+      -1.1,
+      1.18
+     ],
+     "per_seed": [
+      -0.46,
+      0.44,
+      0.14
+     ]
+    },
+    "alloc32_repaired - pre_pca_r16_ro": {
+     "mean": 0.28,
+     "t95": [
+      -0.45,
+      1.01
+     ],
+     "per_seed": [
+      -0.04,
+      0.34,
+      0.54
+     ]
+    },
+    "fp16_logits - err_same": {
+     "mean": 3.31,
+     "t95": [
+      2.88,
+      3.74
+     ],
+     "per_seed": [
+      3.34,
+      3.12,
+      3.46
+     ]
+    },
+    "fp16_logits - err_flip": {
+     "mean": 4.93,
+     "t95": [
+      3.83,
+      6.04
+     ],
+     "per_seed": [
+      5.2,
+      5.18,
+      4.42
+     ]
+    },
+    "fp16_logits - ce": {
+     "mean": 3.62,
+     "t95": [
+      3.07,
+      4.17
+     ],
+     "per_seed": [
+      3.86,
+      3.42,
+      3.58
+     ]
+    },
+    "fp16_logits - alloc32_repaired": {
+     "mean": 0.95,
+     "t95": [
+      -0.09,
+      1.98
+     ],
+     "per_seed": [
+      1.42,
+      0.64,
+      0.78
+     ]
+    }
+   },
+   "r56_r20": {
+    "flip - same": {
+     "mean": 1.55,
+     "t95": [
+      0.57,
+      2.54
+     ],
+     "per_seed": [
+      0.74,
+      1.7,
+      1.14,
+      1.18,
+      1.2,
+      3.36
+     ]
+    },
+    "err_same - ce": {
+     "mean": 0.15,
+     "t95": [
+      -0.23,
+      0.52
+     ],
+     "per_seed": [
+      0.3,
+      0.0,
+      0.14
+     ]
+    },
+    "err_flip - ce": {
+     "mean": 1.34,
+     "t95": [
+      0.51,
+      2.17
+     ],
+     "per_seed": [
+      1.04,
+      1.7,
+      1.28
+     ]
+    },
+    "alloc32_repaired - alloc32_global": {
+     "mean": 1.47,
+     "t95": [
+      1.01,
+      1.93
+     ],
+     "per_seed": [
+      1.36,
+      1.68,
+      1.36
+     ]
+    },
+    "alloc32_repaired - class_mean": {
+     "mean": 2.21,
+     "t95": [
+      0.68,
+      3.73
+     ],
+     "per_seed": [
+      2.62,
+      1.5,
+      2.5
+     ]
+    },
+    "alloc32_repaired - pre_pca_r16_ro": {
+     "mean": 0.23,
+     "t95": [
+      -2.0,
+      2.47
+     ],
+     "per_seed": [
+      0.26,
+      -0.68,
+      1.12
+     ]
+    },
+    "fp16_logits - err_same": {
+     "mean": 1.78,
+     "t95": [
+      1.15,
+      2.41
+     ],
+     "per_seed": [
+      1.56,
+      2.06,
+      1.72
+     ]
+    },
+    "fp16_logits - err_flip": {
+     "mean": 0.59,
+     "t95": [
+      0.02,
+      1.16
+     ],
+     "per_seed": [
+      0.82,
+      0.36,
+      0.58
+     ]
+    },
+    "fp16_logits - ce": {
+     "mean": 1.93,
+     "t95": [
+      1.64,
+      2.21
+     ],
+     "per_seed": [
+      1.86,
+      2.06,
+      1.86
+     ]
+    },
+    "fp16_logits - alloc32_repaired": {
+     "mean": 0.54,
+     "t95": [
+      0.01,
+      1.07
+     ],
+     "per_seed": [
+      0.46,
+      0.78,
+      0.38
+     ]
+    }
+   }
+  },
+  "share_of_loss_recovered_by_flip": {
+   "r32x4_r8x4": -0.492,
+   "r56_r20": 0.67
+  },
+  "SE1_by_pair": {
+   "r32x4_r8x4": false,
+   "r56_r20": true
+  },
+  "verdicts": {
+   "SE1": false,
+   "SE2": true,
+   "SE3": false,
+   "SE4": true,
+   "SE4b": true
+  },
+  "not_tested": {
+   "SE5": "err_half was dropped before any of its runs started, see artifacts/prereg_deviations.json"
+  }
  },
  "topk_repair": {
   "complete": false,
-  "missing_runs": 12
+  "missing_runs": 11
  },
  "one_byte": {
   "complete": true,

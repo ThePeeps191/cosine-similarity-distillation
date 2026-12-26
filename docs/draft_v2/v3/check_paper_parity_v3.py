@@ -272,6 +272,18 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     from scripts.score_locked_runs import MAIN, load as _runs, paired
     lr, acc = _load_json("artifacts/summary_icml_locked_runs.json")["repair"], _runs()
     ob = _load_json("artifacts/summary_icml_locked_runs.json")["one_byte"]
+    sf = _load_json("artifacts/summary_icml_locked_runs.json")["shared_error"]
+    fa, fb = (sf["contrasts"][p_] for p_ in ("r32x4_r8x4", "r56_r20"))
+    z_ = "fp16_logits - "
+    check(f"gain ${fa[z_ + 'ce']['mean']:.2f}$ points over no teacher on ResNet-8$\\times$4 and ${fb[z_ + 'ce']['mean']:.2f}$ on ResNet-20" in tex_body
+          and f"takes away ${fa[z_ + 'err_same']['mean']:.2f}$ of them (interval ${fa[z_ + 'err_same']['t95'][0]:.2f}$ to ${fa[z_ + 'err_same']['t95'][1]:.2f}$) and ${fb[z_ + 'err_same']['mean']:.2f}$ (${fb[z_ + 'err_same']['t95'][0]:.2f}$ to ${fb[z_ + 'err_same']['t95'][1]:.2f}$)" in tex_body, "Cost of shared error against exact logits in TeX")
+    lost = [c_[z_ + "err_same"]["mean"] / c_[z_ + "ce"]["mean"] for c_ in (fa, fb)]
+    kept = [lr["contrasts"][p_]["alloc32_repaired - ce"]["mean"] / c_[z_ + "ce"]["mean"] for p_, c_ in (("r32x4_r8x4", fa), ("r56_r20", fb))]
+    check(all(0.88 < v < 0.93 for v in lost) and "about nine tenths" in tex_body, f"Shared error erases about nine tenths of the gain ({lost[0]:.3f}, {lost[1]:.3f})")
+    check(f"keeps ${100 * kept[0]:.0f}\\%$ and ${100 * kept[1]:.0f}\\%$ of the gain" in tex_body and round(50000 * 200 / 1024) == 9766 and round(9766 / 208) == 47, "Share of the gain kept by the repaired table in TeX")
+    for p_, c_ in (("r32x4_r8x4", fa), ("r56_r20", fb)):
+        g_ = c_[z_ + "ce"]
+        check(f"Exact logits, FP16 & 9766 & ${sf['means'][f'{p_}/fp16_logits']:.2f}_{{\\pm {sf['std'][f'{p_}/fp16_logits']:.2f}}}$ & ${g_['mean']:+.2f}$ $[{g_['t95'][0]:.2f}, {g_['t95'][1]:.2f}]$" in tex_body, f"FP16 row {p_} in TeX")
     check(ob["verdicts"] == {"OB1": False, "OB2": False, "OB3": True} and "only one holds in full" in tex_body, "OB1 and OB2 fail and OB3 holds, as stated in TeX")
     oa, o2 = (ob["contrasts"][p_] for p_ in ("r32x4_r8x4", "r56_r20"))
     y_ = "rvq1_global - "
