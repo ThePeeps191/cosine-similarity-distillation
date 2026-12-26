@@ -487,24 +487,28 @@
     },
     "bt_r8x4_fp16_logits": {
       "cfg_hash": "72401cacaa6f",
-      "n_seeds": 1,
+      "n_seeds": 2,
       "seeds": [
-        456
+        456,
+        789
       ],
       "seed_map": {
-        "456": 75.52
+        "456": 75.52,
+        "789": 75.5
       },
       "sec_map": {
-        "456": 18.99
+        "456": 18.99,
+        "789": 18.85
       },
-      "val_last_mean": 75.52,
-      "val_last_std": 0.0,
+      "val_last_mean": 75.51,
+      "val_last_std": 0.01,
       "per_seed_val_last": [
-        75.52
+        75.52,
+        75.5
       ],
       "storage_bytes": 10000000,
       "storage_str": "9.54 MB",
-      "sec_per_epoch": 18.99
+      "sec_per_epoch": 18.92
     }
   }
 }
