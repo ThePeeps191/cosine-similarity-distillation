@@ -612,24 +612,32 @@
     },
     "bt_r20_fp16_logits": {
       "cfg_hash": "2955284ad89b",
-      "n_seeds": 1,
+      "n_seeds": 3,
       "seeds": [
-        456
+        456,
+        789,
+        1000
       ],
       "seed_map": {
-        "456": 69.94
+        "456": 69.94,
+        "789": 70.02,
+        "1000": 70.04
       },
       "sec_map": {
-        "456": 6.89
+        "456": 6.89,
+        "789": 6.9,
+        "1000": 6.91
       },
-      "val_last_mean": 69.94,
-      "val_last_std": 0.0,
+      "val_last_mean": 70.0,
+      "val_last_std": 0.05,
       "per_seed_val_last": [
-        69.94
+        69.94,
+        70.02,
+        70.04
       ],
       "storage_bytes": 10000000,
       "storage_str": "9.54 MB",
-      "sec_per_epoch": 6.89
+      "sec_per_epoch": 6.9
     }
   }
 }
