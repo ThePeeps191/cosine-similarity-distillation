@@ -612,8 +612,9 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
     def add_vector_targets(prefix: str, data: dict[str, Any], fit_idx: torch.Tensor) -> None:
         """Vector-quantized and cluster-conditioned logit targets, built only for requested arms."""
-        from scripts.shared_error import global_scalar_logits, repair, shared_error_logits
+        from scripts.shared_error import global_scalar_logits, repair, shared_error_logits, topk_logits
         from scripts.verify_label_value import allocated_scalar_logits, cluster_scalar_logits, residual_vq_logits
+        from scripts.verify_repair_groups import repair_topk
 
         labels = data["labels"].long()
 
@@ -637,6 +638,9 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             "err_same": lambda: intervention("same"),
             "err_flip": lambda: intervention("flip"),
             "err_half": lambda: intervention("half"),
+            # Top-3 cache (one-byte class index and FP16 value each) as stored and repaired by its own top class (artifacts/prereg_topk_repair.json)
+            "top3": lambda: (topk_logits(data["logits"], 3), 9 * len(labels)),
+            "top3_repaired": lambda: (repair_topk(data["logits"], 3, fit_idx), 9 * len(labels) + 100 * 100 + 100 * 4),
             "alloc32_repaired": lambda: with_repair(*allocated_scalar_logits(data, fit_idx, 32)),
             **{f"alloc32_global{w}": lambda: allocated_scalar_logits(data, fit_idx, 32) for w in ("", "_w1", "_w3")},
         }
@@ -679,7 +683,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global")],
+            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired")],
             # Loss-weight control and uncompressed ceiling (artifacts/prereg_loss_weight.json)
             ("bt_r20_alloc32_global_w1", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 1.0})),
             ("bt_r20_alloc32_global_w3", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 3.0})),
@@ -736,7 +740,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r8x4_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global")],
+            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired")],
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!

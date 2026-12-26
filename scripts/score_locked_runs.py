@@ -29,6 +29,7 @@ NEEDS = {
     "repair": [(p, a, MAIN) for p in (A, B) for a in ("alloc32_repaired", "alloc32_global", "class_mean", "ce", "pre_pca_r16_ro")],
     "shared_error": [(B, a, SIX) for a in ("err_same", "err_flip")] + [(A, a, MAIN) for a in ("err_same", "err_flip")]
     + [(p, a, MAIN) for p in (A, B) for a in ("alloc32_repaired", "alloc32_global", "class_mean", "ce", "fp16_logits", "pre_pca_r16_ro")],
+    "topk_repair": [(p, a, MAIN) for p in (A, B) for a in ("top3", "top3_repaired", "ce", "class_mean")],
     "one_byte": [(p, a, MAIN) for p in (A, B) for a in ("rvq1_global", "alloc32_global", "ce", "class_mean")] + [(A, "alloc64_global", MAIN)],
 }
 
@@ -95,6 +96,11 @@ def score(acc: dict[tuple[str, str], dict[int, float]]) -> dict[str, Any]:
                 "SE4b": mean(B, "alloc32_repaired") > mean(B, "class_mean"),
             }
             r["not_tested"] = {"SE5": "err_half was dropped before any of its runs started, see artifacts/prereg_deviations.json"}
+        elif block == "topk_repair":
+            c = r["contrasts"] = {p: {"top3_repaired - top3": diff(p, "top3_repaired", "top3"), **{f"{x} - {y}": diff(p, x, y) for x, y in (("top3", "ce"), ("top3_repaired", "ce"), ("top3_repaired", "class_mean"))}} for p in (A, B)}
+            r["verdicts"] = {"TK1": c[A]["top3_repaired - top3"]["mean"] >= 1.0 and c[B]["top3_repaired - top3"]["mean"] >= 0.5,
+                             "TK2": mean(A, "top3_repaired") - mean(A, "ce") >= 1.5 and mean(B, "top3_repaired") > mean(B, "ce"),
+                             "TK3": all(mean(p, "top3") - mean(p, "ce") <= 0.5 for p in (A, B))}
         else:
             r["contrasts"] = {A: {f"rvq1_global - {b}": diff(A, "rvq1_global", b) for b in ("alloc64_global", "alloc32_global", "ce", "class_mean")},
                               B: {f"rvq1_global - {b}": diff(B, "rvq1_global", b) for b in ("alloc32_global", "ce", "class_mean")}}

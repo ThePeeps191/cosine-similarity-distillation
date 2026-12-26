@@ -1,7 +1,7 @@
 import torch
 
 from scripts.shared_error import class_means, error_split, random_signs, repair, shared_error_logits, topk_logits
-from scripts.verify_repair_groups import repair_by, wrong_labels
+from scripts.verify_repair_groups import repair_by, repair_topk, wrong_labels
 from simhash_csd.core import logit_standardize
 
 
@@ -66,3 +66,13 @@ def test_repair_by_any_grouping_removes_exactly_the_energy_of_the_group_means():
         g, a = wrong_labels(y, k, w), w * k / (k - 1)
         assert abs(float((g != y).float().mean()) - w) < 1e-3
         assert abs(reduction(g) / ((1 - a) ** 2 * (full - bar) + bar) - 1) < 0.03
+
+
+def test_topk_repair_uses_fit_rows_only_and_no_label():
+    t, _, _, fit = _toy()
+    a = repair_topk(t, 3, fit)
+    s = topk_logits(t, 3)
+    assert torch.allclose(a[fit], repair_by(t[fit], s[fit], s[fit].argmax(1), 10))
+    other = t.clone()
+    other[-200:] = 50 * torch.randn(200, 10)
+    assert torch.equal(a[fit], repair_topk(other, 3, fit)[fit])

@@ -1,0 +1,53 @@
+{
+ "locked_at": "2026-12-25T23:30:26-06:00",
+ "status": "Locked before any of these students was trained. Known: SE4 and SE4b hold for the repaired scalar table, all target errors below, and one earlier run of a top-6 cache on R56->R20 at seed 42 (68.20 against 67.92 without a teacher). One seed of the one-byte arm on R56->R20 had finished and had not been looked at.",
+ "question": "The most common stored target is a top-k cache. Does repairing it by its own top class, without labels, train better students?",
+ "design": {
+  "metric": "Final-epoch accuracy on the 5k held-out rows, seeds 456, 789, 1000. The test set is not used.",
+  "loss": "Z-score KD, T=2, weight 9",
+  "arms": {
+   "top3": "three largest softened probabilities at T=2 with their exact values, remaining mass spread evenly (one-byte index and FP16 value, 9 bytes per image)",
+   "top3_repaired": "the same table plus one INT8 row per stored top class, computed in raw logits on the training rows. No label is used."
+  },
+  "reused": "ce and class_mean at the same seeds",
+  "runs": 12
+ },
+ "limits_known_in_advance": [
+  "The teachers are right on 99.9% or more of the training images, so the stored top class nearly always is the label. The runs test the repair of a top-k cache. That no label is needed when the teacher errs rests on the held-out target errors.",
+  "k was fixed at 3 because it is the smaller of the two caches already measured and has the larger shared error."
+ ],
+ "target_errors_zkl_training_rows": {
+  "r32x4_45k": {
+   "top3": [
+    0.785,
+    0.686
+   ],
+   "top3_repaired": [
+    0.075,
+    0.007
+   ]
+  },
+  "r56_45k": {
+   "top3": [
+    1.283,
+    1.0
+   ],
+   "top3_repaired": [
+    0.18,
+    0.035
+   ]
+  }
+ },
+ "hypotheses": {
+  "TK1": "Primary. top3_repaired minus top3 is at least 1.0 pp on R32x4->R8x4 and at least 0.5 pp on R56->R20.",
+  "TK2": "top3_repaired is at least 1.5 pp above no teacher on R32x4->R8x4 and has a higher mean than no teacher on R56->R20.",
+  "TK3": "top3 as stored is at most 0.5 pp above no teacher on both pairs."
+ },
+ "no_prediction": "top3_repaired against class means alone.",
+ "decision_rules": {
+  "TK1 holds": "State that the repair of a top-3 cache improves students on both pairs.",
+  "TK1 fails on one pair": "Limit the statement to the other pair and report both.",
+  "TK1 fails on both": "Say that the repair of top-k caches lowers divergence and does not improve students, also in the abstract.",
+  "always": "Report every arm and seed. Add no further CIFAR-100 runs whatever the outcome."
+ }
+}

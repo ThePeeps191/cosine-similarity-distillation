@@ -41,6 +41,14 @@ def repair_by(teacher: torch.Tensor, decoded: torch.Tensor, g: torch.Tensor, k: 
     return decoded.float() + (int8_rows(b) if int8 else b)[g]
 
 
+def repair_topk(teacher: torch.Tensor, k: int, fit_idx: torch.Tensor) -> torch.Tensor:
+    """Top-k table plus the mean error of the images with the same stored top class. Uses no label. Means over ``fit_idx`` only."""
+    dec = topk_logits(teacher, k)
+    g = dec.argmax(1)
+    b = group_means(teacher.float()[fit_idx] - dec[fit_idx], g[fit_idx], teacher.shape[1])
+    return dec + int8_rows(b)[g]
+
+
 def wrong_labels(y: torch.Tensor, k: int, frac: float, seed: int = 0) -> torch.Tensor:
     """Replace a random fraction of the labels by a uniformly drawn other class."""
     gen = torch.Generator().manual_seed(seed)
