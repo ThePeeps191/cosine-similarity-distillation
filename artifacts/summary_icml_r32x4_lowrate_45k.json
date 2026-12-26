@@ -455,6 +455,27 @@
       "storage_bytes": 76312,
       "storage_str": "74.52 KB",
       "sec_per_epoch": 18.88
+    },
+    "bt_r8x4_alloc64_global": {
+      "cfg_hash": "9f63d6535761",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 73.64
+      },
+      "sec_map": {
+        "456": 18.92
+      },
+      "val_last_mean": 73.64,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        73.64
+      ],
+      "storage_bytes": 405450,
+      "storage_str": "395.95 KB",
+      "sec_per_epoch": 18.92
     }
   }
 }
