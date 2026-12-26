@@ -638,6 +638,27 @@
       "storage_bytes": 10000000,
       "storage_str": "9.54 MB",
       "sec_per_epoch": 6.9
+    },
+    "bt_r20_top3": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 65.4
+      },
+      "sec_map": {
+        "456": 6.97
+      },
+      "val_last_mean": 65.4,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        65.4
+      ],
+      "storage_bytes": 450000,
+      "storage_str": "439.45 KB",
+      "sec_per_epoch": 6.97
     }
   }
 }
