@@ -458,28 +458,32 @@
     },
     "bt_r8x4_alloc64_global": {
       "cfg_hash": "9f63d6535761",
-      "n_seeds": 2,
+      "n_seeds": 3,
       "seeds": [
         456,
-        789
+        789,
+        1000
       ],
       "seed_map": {
         "456": 73.64,
-        "789": 73.64
+        "789": 73.64,
+        "1000": 74.48
       },
       "sec_map": {
         "456": 18.92,
-        "789": 18.77
+        "789": 18.77,
+        "1000": 18.91
       },
-      "val_last_mean": 73.64,
-      "val_last_std": 0.0,
+      "val_last_mean": 73.92,
+      "val_last_std": 0.48,
       "per_seed_val_last": [
         73.64,
-        73.64
+        73.64,
+        74.48
       ],
       "storage_bytes": 405450,
       "storage_str": "395.95 KB",
-      "sec_per_epoch": 18.84
+      "sec_per_epoch": 18.87
     }
   }
 }

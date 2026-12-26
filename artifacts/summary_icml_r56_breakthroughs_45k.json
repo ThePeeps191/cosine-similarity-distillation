@@ -609,6 +609,27 @@
       "storage_bytes": 76312,
       "storage_str": "74.52 KB",
       "sec_per_epoch": 6.9
+    },
+    "bt_r20_fp16_logits": {
+      "cfg_hash": "2955284ad89b",
+      "n_seeds": 1,
+      "seeds": [
+        456
+      ],
+      "seed_map": {
+        "456": 69.94
+      },
+      "sec_map": {
+        "456": 6.89
+      },
+      "val_last_mean": 69.94,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.94
+      ],
+      "storage_bytes": 10000000,
+      "storage_str": "9.54 MB",
+      "sec_per_epoch": 6.89
     }
   }
 }
