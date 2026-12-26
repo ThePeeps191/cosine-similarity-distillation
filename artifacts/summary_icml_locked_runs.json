@@ -334,10 +334,130 @@
  },
  "shared_error": {
   "complete": false,
-  "missing_runs": 6
+  "missing_runs": 5
+ },
+ "topk_repair": {
+  "complete": false,
+  "missing_runs": 12
  },
  "one_byte": {
-  "complete": false,
-  "missing_runs": 8
+  "complete": true,
+  "means": {
+   "r32x4_r8x4/rvq1_global": 73.95,
+   "r32x4_r8x4/alloc32_global": 71.93,
+   "r32x4_r8x4/ce": 71.79,
+   "r32x4_r8x4/class_mean": 74.42,
+   "r56_r20/rvq1_global": 67.53,
+   "r56_r20/alloc32_global": 67.99,
+   "r56_r20/ce": 68.07,
+   "r56_r20/class_mean": 67.25,
+   "r32x4_r8x4/alloc64_global": 73.92
+  },
+  "std": {
+   "r32x4_r8x4/rvq1_global": 0.22,
+   "r32x4_r8x4/alloc32_global": 0.31,
+   "r32x4_r8x4/ce": 0.25,
+   "r32x4_r8x4/class_mean": 0.14,
+   "r56_r20/rvq1_global": 0.14,
+   "r56_r20/alloc32_global": 0.39,
+   "r56_r20/ce": 0.11,
+   "r56_r20/class_mean": 0.45,
+   "r32x4_r8x4/alloc64_global": 0.48
+  },
+  "contrasts": {
+   "r32x4_r8x4": {
+    "rvq1_global - alloc64_global": {
+     "mean": 0.03,
+     "t95": [
+      -0.94,
+      1.0
+     ],
+     "per_seed": [
+      0.4,
+      0.06,
+      -0.38
+     ]
+    },
+    "rvq1_global - alloc32_global": {
+     "mean": 2.01,
+     "t95": [
+      1.68,
+      2.35
+     ],
+     "per_seed": [
+      1.86,
+      2.12,
+      2.06
+     ]
+    },
+    "rvq1_global - ce": {
+     "mean": 2.16,
+     "t95": [
+      0.99,
+      3.33
+     ],
+     "per_seed": [
+      2.38,
+      1.62,
+      2.48
+     ]
+    },
+    "rvq1_global - class_mean": {
+     "mean": -0.47,
+     "t95": [
+      -1.15,
+      0.2
+     ],
+     "per_seed": [
+      -0.52,
+      -0.72,
+      -0.18
+     ]
+    }
+   },
+   "r56_r20": {
+    "rvq1_global - alloc32_global": {
+     "mean": -0.46,
+     "t95": [
+      -1.36,
+      0.44
+     ],
+     "per_seed": [
+      -0.42,
+      -0.12,
+      -0.84
+     ]
+    },
+    "rvq1_global - ce": {
+     "mean": -0.54,
+     "t95": [
+      -0.96,
+      -0.12
+     ],
+     "per_seed": [
+      -0.38,
+      -0.52,
+      -0.72
+     ]
+    },
+    "rvq1_global - class_mean": {
+     "mean": 0.28,
+     "t95": [
+      -1.14,
+      1.7
+     ],
+     "per_seed": [
+      0.84,
+      -0.3,
+      0.3
+     ]
+    }
+   }
+  },
+  "verdicts": {
+   "OB1": false,
+   "OB2": false,
+   "OB3": true
+  }
  }
 }

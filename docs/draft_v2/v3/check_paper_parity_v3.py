@@ -271,12 +271,23 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from scripts.score_locked_runs import MAIN, load as _runs, paired
     lr, acc = _load_json("artifacts/summary_icml_locked_runs.json")["repair"], _runs()
+    ob = _load_json("artifacts/summary_icml_locked_runs.json")["one_byte"]
+    check(ob["verdicts"] == {"OB1": False, "OB2": False, "OB3": True} and "only one holds in full" in tex_body, "OB1 and OB2 fail and OB3 holds, as stated in TeX")
+    oa, o2 = (ob["contrasts"][p_] for p_ in ("r32x4_r8x4", "r56_r20"))
+    y_ = "rvq1_global - "
+    check(f"beats no teacher by ${oa[y_ + 'ce']['mean']:.2f}$ points and the four-byte scalar table by ${oa[y_ + 'alloc32_global']['mean']:.2f}$ (${oa[y_ + 'alloc32_global']['t95'][0]:.2f}$ to ${oa[y_ + 'alloc32_global']['t95'][1]:.2f}$)" in tex_body
+          and f"(${oa[y_ + 'alloc64_global']['mean']:+.2f}$) at a fifth" in tex_body and f"(${o2[y_ + 'alloc32_global']['mean']:.2f}$ points, not resolved) and below no teacher (${o2[y_ + 'ce']['mean']:.2f}$)" in tex_body, "One-byte contrasts in TeX")
+    te = _load_json("artifacts/prereg_one_byte.json")["target_errors_zkl_total_and_shared"]
+    check(f"${te['r32x4']['alloc64_global'][1]:.3f}$ out of ${te['r32x4']['alloc64_global'][0]:.3f}$" in tex_body and f"(${te['r56']['rvq1_global'][1]:.3f}$ against ${te['r56']['alloc32_global'][1]:.3f}$)" in tex_body
+          and f"total Z-KL is ${te['r56']['rvq1_global'][0]:.3f}$" in tex_body, "One-byte target errors in TeX")
     check(lr["complete"] and lr["verdicts"] == {"SE4": True, "SE4b": True}, "SE4 and SE4b hold")
     for p_ in ("r32x4_r8x4", "r56_r20"):
-        for a_, name in (("class_mean", "Class means only"), ("alloc32_global", "Stored, 4 B"), ("alloc32_repaired", "Repaired, 4 B")):
+        for a_, name in (("class_mean", "Class means only & 10"), ("alloc32_global", "Scalar, 4 B & 198"), ("alloc32_repaired", "Scalar, 4 B, repaired & 208"), ("alloc64_global", "Scalar, 8 B & 396"), ("rvq1_global", "Residual VQ, 1 B & 75")):
+            if (p_, a_) not in acc:
+                continue
             g_ = paired(acc[p_, a_], acc[p_, "ce"], MAIN)
-            check(f"{name} & ${lr['means'][f'{p_}/{a_}']:.2f}_{{\\pm {lr['std'][f'{p_}/{a_}']:.2f}}}$ & ${g_['mean']:+.2f}$ $[{g_['t95'][0]:.2f}, {g_['t95'][1]:.2f}]$" in tex_body, f"Repaired-table row {p_}/{a_} in TeX")
-        check(f"No teacher & ${lr['means'][f'{p_}/ce']:.2f}_{{\\pm {lr['std'][f'{p_}/ce']:.2f}}}$" in tex_body, f"Repaired-table row {p_}/ce in TeX")
+            check(f"{name} & ${ob['means'][f'{p_}/{a_}'] if a_ in ('alloc64_global', 'rvq1_global') else lr['means'][f'{p_}/{a_}']:.2f}_{{\\pm {(ob if a_ in ('alloc64_global', 'rvq1_global') else lr)['std'][f'{p_}/{a_}']:.2f}}}$ & ${g_['mean']:+.2f}$ $[{g_['t95'][0]:.2f}, {g_['t95'][1]:.2f}]$" in tex_body, f"Repaired-table row {p_}/{a_} in TeX")
+        check(f"No teacher & 0 & ${lr['means'][f'{p_}/ce']:.2f}_{{\\pm {lr['std'][f'{p_}/ce']:.2f}}}$" in tex_body, f"Repaired-table row {p_}/ce in TeX")
     ca, cb = (lr["contrasts"][p_] for p_ in ("r32x4_r8x4", "r56_r20"))
     x_ = "alloc32_repaired - "
     check(all(f"${c_[x_ + 'alloc32_global']['mean']:.2f}$ {w_} (${c_[x_ + 'alloc32_global']['t95'][0]:.2f}$ to ${c_[x_ + 'alloc32_global']['t95'][1]:.2f}$)" in tex_body for c_, w_ in ((ca, "points on ResNet-8$\\times$4"), (cb, "on ResNet-20")))

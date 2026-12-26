@@ -16,7 +16,9 @@ R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &
  & Teacher logits $+$ shared error, random sign & 70.32 & 70.32 & 70.78 &  &  &  & 70.47 \\
  & Class means only & 74.56 & 74.42 & 74.28 &  &  &  & 74.42 \\
  & Scalar, class-blind, allocated, 4 B & 72.18 & 71.58 & 72.04 &  &  &  & 71.93 \\
+ & Scalar, class-blind, allocated, 8 B & 73.64 & 73.64 & 74.48 &  &  &  & 73.92 \\
  & Scalar, class-blind, allocated, 4 B, repaired & 74.10 & 74.86 & 74.42 &  &  &  & 74.46 \\
+ & Residual VQ, no label, 1 B & 74.04 & 73.70 & 74.10 &  &  &  & 73.95 \\
 \midrule
 R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
  & Teacher logits $+$ shared error, same sign & 68.38 & 67.96 & 68.32 & 68.38 & 68.28 & 67.14 & 68.08 \\
@@ -24,6 +26,7 @@ R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
  & Class means only & 66.86 & 67.74 & 67.16 &  &  &  & 67.25 \\
  & Scalar, class-blind, allocated, 4 B & 68.12 & 67.56 & 68.30 &  &  &  & 67.99 \\
  & Scalar, class-blind, allocated, 4 B, repaired & 69.48 & 69.24 & 69.66 &  &  &  & 69.46 \\
+ & Residual VQ, no label, 1 B & 67.70 & 67.44 & 67.46 &  &  &  & 67.53 \\
 \bottomrule
 \end{tabular}
 \end{table}
