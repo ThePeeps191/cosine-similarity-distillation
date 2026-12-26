@@ -68,7 +68,7 @@ We measure predictive distortion by the standardized KL of \citet{sun2024logit},
 where $\sigma$ is the softmax and $z$ subtracts the mean of a logit vector and divides by its standard deviation.
 
 \paragraph{Repair a finished table.}
-By part~(3) of the theorem, one correction per class removes the shared error of any table. Stored as INT8 rows, the corrections take $10$\,KiB for $100$ classes, about $5\%$ of a table with four bytes per image. They need the class means of the teacher's logits and nothing else. Table~\ref{tab:repair} shows the effect on scalar codes and on caches of the largest $k$ softened probabilities, the most common format~\citep{shen2022fkd}. Every repaired table is closer to the teacher than the class means alone, which cost the same $10$\,KiB. Before the repair, no scalar or top-$k$ table was, on either network.
+By part~(3) of the theorem, one correction per class removes the shared error of any table. Stored as INT8 rows, the corrections take $10$\,KiB for $100$ classes, about $5\%$ of a table with four bytes per image. They need the class means of the teacher's logits and nothing else. The corrections grow as $K^2$, to $0.96$\,MiB for $1000$ classes, and are shared by all views of an image. Table~\ref{tab:repair} shows the effect on scalar codes and on caches of the largest $k$ softened probabilities, the most common format~\citep{shen2022fkd}. Every repaired table is closer to the teacher than the class means alone, which cost the same $10$\,KiB. Before the repair, no scalar or top-$k$ table was, on either network.
 
 \begin{table}[t]
 \centering
@@ -92,6 +92,9 @@ Class means only & 0.090 & & 0.202 & \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\paragraph{The repair does not need correct labels.}
+Part~(3) holds for any grouping that the decoder knows: storing the mean error of each group never raises the squared error. A top-$k$ cache already contains the top class of every image. Grouping by that class needs no label, and on training images it matches the repair by label. On held-out images, of which our teachers misclassify $22\%$ and $27\%$, it does better, with a Z-KL of $0.160$ against $0.188$ and $0.230$ against $0.265$ for top-$3$ caches. If $10\%$ of the labels are wrong, a repair by label keeps $81\%$ of its effect in squared error on scalar codes, and with half of them wrong every scalar and top-$k$ table is still closer to the teacher than before. The classes do matter. A single correction for all images lowers the Z-KL of the allocated scalar code only from $0.770$ to $0.768$, and that of top-$3$ from $0.785$ to $0.730$ (Appendix~\ref{app:shared}).
 
 \paragraph{Make the first codebook wide.}
 Without labels, the first codebook should have at least $K$ words. The usual $256$ words suffice for $100$ classes but not for $1000$. To test the rule at ImageNet's ratio of words to classes, we compared four codebooks of $26$ words with codebooks of $102$, $26$, $26$ and $6$ words, which use the same number of bits. The wide first codebook lowers the shared error from $0.076$ to $0.001$ on ResNet-32$\times$4 and from $0.049$ to $0.008$ on ResNet-56, and Z-KL from $0.170$ to $0.064$ and from $0.177$ to $0.124$.

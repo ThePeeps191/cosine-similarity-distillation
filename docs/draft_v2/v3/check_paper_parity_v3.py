@@ -247,6 +247,25 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
         for arm in ("alloc32_global_w1", "alloc32_global_w3", "pre_pca_r16_ro_w1", "pre_pca_r16_ro_w3"):
             if prefix + arm in cand:
                 check(" & ".join(f"{cand[prefix + arm]['seed_map'][s]:.2f}" for s in ("456", "789", "1000")) in tex_app, f"Loss-weight row {prefix}{arm} in TeX")
+        for arm in ("err_same", "err_flip", "alloc32_repaired", "rvq1_global", "alloc64_global", "fp16_logits"):
+            sm_ = cand.get(prefix + arm, {}).get("seed_map", {})
+            if {"456", "789", "1000"} <= set(sm_):
+                order = [sm_.get(s_) for s_ in ("456", "789", "1000", "1", "2", "3")]
+                row = " & ".join("" if v is None else f"{v:.2f}" for v in order) + f" & {sum(sm_.values()) / len(sm_):.2f}"
+                check(row in tex_app, f"Per-seed row {prefix}{arm} in TeX")
+
+    # 2j2. Repair by other groupings
+    rg = _load_json("artifacts/summary_icml_repair_groups.json")
+    cols = ("stored", "one_vector", "label", "label_wrong_10", "label_wrong_30", "label_wrong_50", "stored_top1")
+    for c in ("r32x4_45k", "r56_45k"):
+        for rows in ("train", "held_out"):
+            t_ = rg[c][rows]["tables"]
+            check(all(" & ".join(f"{t_[k][n]['zkl']:.3f}" for n in cols) in tex_app for k in t_), f"Repair groupings on {c} {rows} in TeX")
+            check(all(t_[k][n]["zkl"] < t_[k]["stored"]["zkl"] for k in t_ for n in cols[1:] if n != "one_vector"), f"Every grouped repair lowers Z-KL on {c} {rows}")
+    h3 = [rg[c]["held_out"]["tables"]["top3"] for c in ("r32x4_45k", "r56_45k")]
+    check(f"${h3[0]['stored_top1']['zkl']:.3f}$ against ${h3[0]['label']['zkl']:.3f}$ and ${h3[1]['stored_top1']['zkl']:.3f}$ against ${h3[1]['label']['zkl']:.3f}$ for top-$3$" in tex_body, "Label-free repair of top-3 caches in TeX")
+    check(all(round(rg[c]["train"]["tables"][k]["label"]["zkl"], 3) == round(rg[c]["train"]["tables"][k]["stored_top1"]["zkl"], 3) for c in ("r32x4_45k", "r56_45k") for k in ("top3", "top6")), "Label-free and label repair of top-k caches agree on training rows")
+    check(all(round(100 * rg[c]["train"]["tables"][k]["label_wrong_10"]["removed_vs_label"]) == 81 for c in ("r32x4_45k", "r56_45k") for k in ("glob_r16_ro", "alloc32_global")) and "keeps $81\\%$ of its effect" in tex_body, "Repair with 10% wrong labels in TeX")
 
     # 2k. Equal-distortion test (locked predictions SE1 to SE3)
     pr = _load_json("artifacts/summary_icml_locked_runs.json")["shared_error_primary"]

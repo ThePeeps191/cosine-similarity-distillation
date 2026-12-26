@@ -1,0 +1,959 @@
+{
+ "predicted_removed_vs_label": {
+  "label_wrong_10": 0.8081828384858688,
+  "label_wrong_30": 0.4857667584940313,
+  "label_wrong_50": 0.2449750025507601
+ },
+ "r32x4_45k": {
+  "train": {
+   "teacher_top1": 0.9998666644096375,
+   "tables": {
+    "glob_r16_ro": {
+     "stored": {
+      "zkl": 0.9504140615463257,
+      "zkl_shared": 0.8808349370956421,
+      "top1_agreement": 0.9140444397926331,
+      "entropy": 4.447165489196777,
+      "true_class_prob": 0.047970838844776154
+     },
+     "stored_top1_is_label": 0.9139999747276306,
+     "label": {
+      "zkl": 0.056516677141189575,
+      "zkl_shared": 0.0012039793655276299,
+      "top1_agreement": 0.9998666644096375,
+      "entropy": 4.014253616333008,
+      "true_class_prob": 0.23114044964313507,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.19229473173618317,
+      "zkl_shared": 0.01272663101553917,
+      "top1_agreement": 0.9122666716575623,
+      "entropy": 4.096222877502441,
+      "true_class_prob": 0.1973068118095398,
+      "removed_vs_label": 0.8087937952614699
+     },
+     "label_wrong_30": {
+      "zkl": 0.4368060827255249,
+      "zkl_shared": 0.13517680764198303,
+      "top1_agreement": 0.7914444208145142,
+      "entropy": 4.246057510375977,
+      "true_class_prob": 0.13675546646118164,
+      "removed_vs_label": 0.4869433006309194
+     },
+     "label_wrong_50": {
+      "zkl": 0.6486920714378357,
+      "zkl_shared": 0.3792574405670166,
+      "top1_agreement": 0.7963111400604248,
+      "entropy": 4.359930038452148,
+      "true_class_prob": 0.09005673974752426,
+      "removed_vs_label": 0.246790020899131
+     },
+     "stored_top1": {
+      "zkl": 0.19260121881961823,
+      "zkl_shared": 0.033774226903915405,
+      "top1_agreement": 0.9140444397926331,
+      "entropy": 4.063827991485596,
+      "true_class_prob": 0.20280352234840393,
+      "removed_vs_label": 0.8531633036098629
+     },
+     "one_vector": {
+      "zkl": 0.9491352438926697,
+      "zkl_shared": 0.8794168829917908,
+      "top1_agreement": 0.91557776927948,
+      "entropy": 4.446993350982666,
+      "true_class_prob": 0.04805775731801987,
+      "removed_vs_label": 0.0010110541632348125
+     }
+    },
+    "alloc32_global": {
+     "stored": {
+      "zkl": 0.770190954208374,
+      "zkl_shared": 0.682228684425354,
+      "top1_agreement": 0.989644467830658,
+      "entropy": 4.438205242156982,
+      "true_class_prob": 0.05911880359053612
+     },
+     "stored_top1_is_label": 0.9896000027656555,
+     "label": {
+      "zkl": 0.06742403656244278,
+      "zkl_shared": 0.0019533783197402954,
+      "top1_agreement": 0.9998666644096375,
+      "entropy": 4.05704927444458,
+      "true_class_prob": 0.21746757626533508,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.17975091934204102,
+      "zkl_shared": 0.020906636491417885,
+      "top1_agreement": 0.9297555685043335,
+      "entropy": 4.130884170532227,
+      "true_class_prob": 0.1875937134027481,
+      "removed_vs_label": 0.8086479043289017
+     },
+     "label_wrong_30": {
+      "zkl": 0.37749141454696655,
+      "zkl_shared": 0.13497014343738556,
+      "top1_agreement": 0.886222243309021,
+      "entropy": 4.2619242668151855,
+      "true_class_prob": 0.13529524207115173,
+      "removed_vs_label": 0.4885190341944745
+     },
+     "label_wrong_50": {
+      "zkl": 0.5439030528068542,
+      "zkl_shared": 0.3296412527561188,
+      "top1_agreement": 0.9386444687843323,
+      "entropy": 4.359216690063477,
+      "true_class_prob": 0.0956902801990509,
+      "removed_vs_label": 0.24937971911810586
+     },
+     "stored_top1": {
+      "zkl": 0.08242501318454742,
+      "zkl_shared": 0.0032206629402935505,
+      "top1_agreement": 0.989644467830658,
+      "entropy": 4.061882019042969,
+      "true_class_prob": 0.2144145369529724,
+      "removed_vs_label": 0.9806074468953581
+     },
+     "one_vector": {
+      "zkl": 0.7683891654014587,
+      "zkl_shared": 0.6803656816482544,
+      "top1_agreement": 0.9896000027656555,
+      "entropy": 4.437933444976807,
+      "true_class_prob": 0.05924040079116821,
+      "removed_vs_label": 0.003491080358006929
+     }
+    },
+    "top3": {
+     "stored": {
+      "zkl": 0.7848907709121704,
+      "zkl_shared": 0.6859597563743591,
+      "top1_agreement": 1.0,
+      "entropy": 3.0214054584503174,
+      "true_class_prob": 0.48586127161979675
+     },
+     "stored_top1_is_label": 0.9998666644096375,
+     "label": {
+      "zkl": 0.07487580925226212,
+      "zkl_shared": 0.006594270467758179,
+      "top1_agreement": 0.9997777938842773,
+      "entropy": 3.9614343643188477,
+      "true_class_prob": 0.24079592525959015,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.11801358312368393,
+      "zkl_shared": 0.022720633074641228,
+      "top1_agreement": 0.999822199344635,
+      "entropy": 3.876438856124878,
+      "true_class_prob": 0.26655569672584534,
+      "removed_vs_label": 0.9986258380547854
+     },
+     "label_wrong_30": {
+      "zkl": 0.2401614636182785,
+      "zkl_shared": 0.11718755215406418,
+      "top1_agreement": 0.9998666644096375,
+      "entropy": 3.672577142715454,
+      "true_class_prob": 0.3245404064655304,
+      "removed_vs_label": 0.9963326093498902
+     },
+     "label_wrong_50": {
+      "zkl": 0.40896129608154297,
+      "zkl_shared": 0.28509068489074707,
+      "top1_agreement": 0.9998888969421387,
+      "entropy": 3.4400174617767334,
+      "true_class_prob": 0.38569194078445435,
+      "removed_vs_label": 0.9945860407867967
+     },
+     "stored_top1": {
+      "zkl": 0.07488054037094116,
+      "zkl_shared": 0.006598881911486387,
+      "top1_agreement": 0.9996444582939148,
+      "entropy": 3.9613704681396484,
+      "true_class_prob": 0.24082283675670624,
+      "removed_vs_label": 0.9999993503978163
+     },
+     "one_vector": {
+      "zkl": 0.729528546333313,
+      "zkl_shared": 0.6325994729995728,
+      "top1_agreement": 0.9999777674674988,
+      "entropy": 3.0767884254455566,
+      "true_class_prob": 0.4734419286251068,
+      "removed_vs_label": 0.9927758130191806
+     }
+    },
+    "top6": {
+     "stored": {
+      "zkl": 0.4690108001232147,
+      "zkl_shared": 0.3950018286705017,
+      "top1_agreement": 1.0,
+      "entropy": 3.321013927459717,
+      "true_class_prob": 0.41418468952178955
+     },
+     "stored_top1_is_label": 0.9998666644096375,
+     "label": {
+      "zkl": 0.05496040731668472,
+      "zkl_shared": 0.0027349721640348434,
+      "top1_agreement": 0.9999111294746399,
+      "entropy": 3.9924635887145996,
+      "true_class_prob": 0.23178993165493011,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.08333557099103928,
+      "zkl_shared": 0.011554119177162647,
+      "top1_agreement": 0.9999333620071411,
+      "entropy": 3.9225711822509766,
+      "true_class_prob": 0.25309067964553833,
+      "removed_vs_label": 0.9989329600228413
+     },
+     "label_wrong_30": {
+      "zkl": 0.1614055186510086,
+      "zkl_shared": 0.0702519491314888,
+      "top1_agreement": 0.9999555349349976,
+      "entropy": 3.765092372894287,
+      "true_class_prob": 0.29865390062332153,
+      "removed_vs_label": 0.9971460350574638
+     },
+     "label_wrong_50": {
+      "zkl": 0.2623899281024933,
+      "zkl_shared": 0.17125943303108215,
+      "top1_agreement": 0.9999777674674988,
+      "entropy": 3.598658323287964,
+      "true_class_prob": 0.34390681982040405,
+      "removed_vs_label": 0.995783081008975
+     },
+     "stored_top1": {
+      "zkl": 0.05495903268456459,
+      "zkl_shared": 0.002733307657763362,
+      "top1_agreement": 0.999822199344635,
+      "entropy": 3.99245548248291,
+      "true_class_prob": 0.23179461061954498,
+      "removed_vs_label": 0.9999992443078586
+     },
+     "one_vector": {
+      "zkl": 0.43537941575050354,
+      "zkl_shared": 0.3629160225391388,
+      "top1_agreement": 1.0,
+      "entropy": 3.361433982849121,
+      "true_class_prob": 0.40447473526000977,
+      "removed_vs_label": 0.9943655077068996
+     }
+    }
+   }
+  },
+  "held_out": {
+   "teacher_top1": 0.7821999788284302,
+   "tables": {
+    "glob_r16_ro": {
+     "stored": {
+      "zkl": 0.6787528395652771,
+      "zkl_shared": 0.4746701419353485,
+      "top1_agreement": 0.7135999798774719,
+      "entropy": 4.451778888702393,
+      "true_class_prob": 0.04008203372359276
+     },
+     "stored_top1_is_label": 0.6431999802589417,
+     "label": {
+      "zkl": 0.2276628166437149,
+      "zkl_shared": 0.005285545252263546,
+      "top1_agreement": 0.7825999855995178,
+      "entropy": 4.213453769683838,
+      "true_class_prob": 0.15875545144081116,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.2881932556629181,
+      "zkl_shared": 0.01172805204987526,
+      "top1_agreement": 0.7383999824523926,
+      "entropy": 4.2619309425354,
+      "true_class_prob": 0.1358155459165573,
+      "removed_vs_label": 0.8276615275204652
+     },
+     "label_wrong_30": {
+      "zkl": 0.4074369966983795,
+      "zkl_shared": 0.08499935269355774,
+      "top1_agreement": 0.696399986743927,
+      "entropy": 4.348020076751709,
+      "true_class_prob": 0.09542039781808853,
+      "removed_vs_label": 0.5066744517485878
+     },
+     "label_wrong_50": {
+      "zkl": 0.5147150158882141,
+      "zkl_shared": 0.22049196064472198,
+      "top1_agreement": 0.7059999704360962,
+      "entropy": 4.407480716705322,
+      "true_class_prob": 0.06627082079648972,
+      "removed_vs_label": 0.272649443017285
+     },
+     "stored_top1": {
+      "zkl": 0.3071056008338928,
+      "zkl_shared": 0.05045522004365921,
+      "top1_agreement": 0.7148000001907349,
+      "entropy": 4.227853298187256,
+      "true_class_prob": 0.11731410771608353,
+      "removed_vs_label": 0.8609260342279739
+     },
+     "one_vector": {
+      "zkl": 0.6780905723571777,
+      "zkl_shared": 0.4739071726799011,
+      "top1_agreement": 0.7125999927520752,
+      "entropy": 4.451518535614014,
+      "true_class_prob": 0.04014774039387703,
+      "removed_vs_label": 0.0014419711118154556
+     }
+    },
+    "alloc32_global": {
+     "stored": {
+      "zkl": 0.5602431297302246,
+      "zkl_shared": 0.3660106360912323,
+      "top1_agreement": 0.8167999982833862,
+      "entropy": 4.444261074066162,
+      "true_class_prob": 0.04774215444922447
+     },
+     "stored_top1_is_label": 0.7210000157356262,
+     "label": {
+      "zkl": 0.19766373932361603,
+      "zkl_shared": 0.008442790247499943,
+      "top1_agreement": 0.7964000105857849,
+      "entropy": 4.2593607902526855,
+      "true_class_prob": 0.13951227068901062,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.24846625328063965,
+      "zkl_shared": 0.02438962087035179,
+      "top1_agreement": 0.7815999984741211,
+      "entropy": 4.296701431274414,
+      "true_class_prob": 0.12196595221757889,
+      "removed_vs_label": 0.82990835293844
+     },
+     "label_wrong_30": {
+      "zkl": 0.3485657572746277,
+      "zkl_shared": 0.09572876989841461,
+      "top1_agreement": 0.7914000153541565,
+      "entropy": 4.363127708435059,
+      "true_class_prob": 0.09072581678628922,
+      "removed_vs_label": 0.5133334389576365
+     },
+     "label_wrong_50": {
+      "zkl": 0.435551255941391,
+      "zkl_shared": 0.19845843315124512,
+      "top1_agreement": 0.8166000247001648,
+      "entropy": 4.408041954040527,
+      "true_class_prob": 0.0684664249420166,
+      "removed_vs_label": 0.28389065322676066
+     },
+     "stored_top1": {
+      "zkl": 0.20749005675315857,
+      "zkl_shared": 0.02353377640247345,
+      "top1_agreement": 0.8167999982833862,
+      "entropy": 4.244169235229492,
+      "true_class_prob": 0.12263131141662598,
+      "removed_vs_label": 0.9896072427708311
+     },
+     "one_vector": {
+      "zkl": 0.5589776635169983,
+      "zkl_shared": 0.3647802472114563,
+      "top1_agreement": 0.8169999718666077,
+      "entropy": 4.444023132324219,
+      "true_class_prob": 0.04782352223992348,
+      "removed_vs_label": 0.005616740867739607
+     }
+    },
+    "top3": {
+     "stored": {
+      "zkl": 0.7785606384277344,
+      "zkl_shared": 0.4515279531478882,
+      "top1_agreement": 1.0,
+      "entropy": 3.3842129707336426,
+      "true_class_prob": 0.33169201016426086
+     },
+     "stored_top1_is_label": 0.7821999788284302,
+     "label": {
+      "zkl": 0.18817594647407532,
+      "zkl_shared": 0.03537348657846451,
+      "top1_agreement": 0.9243999719619751,
+      "entropy": 4.0098748207092285,
+      "true_class_prob": 0.1852712631225586,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.23269201815128326,
+      "zkl_shared": 0.0478401705622673,
+      "top1_agreement": 0.9296000003814697,
+      "entropy": 3.9582839012145996,
+      "true_class_prob": 0.19969423115253448,
+      "removed_vs_label": 0.9988938532914262
+     },
+     "label_wrong_30": {
+      "zkl": 0.3395954966545105,
+      "zkl_shared": 0.10887879133224487,
+      "top1_agreement": 0.9490000009536743,
+      "entropy": 3.830545663833618,
+      "true_class_prob": 0.23329433798789978,
+      "removed_vs_label": 0.9968015542753099
+     },
+     "label_wrong_50": {
+      "zkl": 0.46235033869743347,
+      "zkl_shared": 0.2022520899772644,
+      "top1_agreement": 0.9616000056266785,
+      "entropy": 3.6929569244384766,
+      "true_class_prob": 0.2666662931442261,
+      "removed_vs_label": 0.9952576275471301
+     },
+     "stored_top1": {
+      "zkl": 0.160038560628891,
+      "zkl_shared": 0.01985146850347519,
+      "top1_agreement": 0.8519999980926514,
+      "entropy": 4.048917770385742,
+      "true_class_prob": 0.17894594371318817,
+      "removed_vs_label": 1.0002253971355421
+     },
+     "one_vector": {
+      "zkl": 0.7084385752677917,
+      "zkl_shared": 0.4057304263114929,
+      "top1_agreement": 0.9807999730110168,
+      "entropy": 3.4448859691619873,
+      "true_class_prob": 0.32064446806907654,
+      "removed_vs_label": 0.9928979070263676
+     }
+    },
+    "top6": {
+     "stored": {
+      "zkl": 0.4265260696411133,
+      "zkl_shared": 0.24279433488845825,
+      "top1_agreement": 1.0,
+      "entropy": 3.660410165786743,
+      "true_class_prob": 0.2753518223762512
+     },
+     "stored_top1_is_label": 0.7821999788284302,
+     "label": {
+      "zkl": 0.1220536157488823,
+      "zkl_shared": 0.016697244718670845,
+      "top1_agreement": 0.9458000063896179,
+      "entropy": 4.065841197967529,
+      "true_class_prob": 0.17273767292499542,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.1495889574289322,
+      "zkl_shared": 0.024217616766691208,
+      "top1_agreement": 0.951200008392334,
+      "entropy": 4.0239644050598145,
+      "true_class_prob": 0.1846705675125122,
+      "removed_vs_label": 0.9991695716853316
+     },
+     "label_wrong_30": {
+      "zkl": 0.21183320879936218,
+      "zkl_shared": 0.06103876233100891,
+      "top1_agreement": 0.9606000185012817,
+      "entropy": 3.930361270904541,
+      "true_class_prob": 0.21013903617858887,
+      "removed_vs_label": 0.99755979635878
+     },
+     "label_wrong_50": {
+      "zkl": 0.2791590690612793,
+      "zkl_shared": 0.11618632823228836,
+      "top1_agreement": 0.9678000211715698,
+      "entropy": 3.8373749256134033,
+      "true_class_prob": 0.23406864702701569,
+      "removed_vs_label": 0.9963793846945359
+     },
+     "stored_top1": {
+      "zkl": 0.10678762197494507,
+      "zkl_shared": 0.009549664333462715,
+      "top1_agreement": 0.9039999842643738,
+      "entropy": 4.088441848754883,
+      "true_class_prob": 0.16913695633411407,
+      "removed_vs_label": 1.000118905807924
+     },
+     "one_vector": {
+      "zkl": 0.39082640409469604,
+      "zkl_shared": 0.21847322583198547,
+      "top1_agreement": 0.9805999994277954,
+      "entropy": 3.69816517829895,
+      "true_class_prob": 0.267412930727005,
+      "removed_vs_label": 0.9944421698364446
+     }
+    }
+   }
+  }
+ },
+ "r56_45k": {
+  "train": {
+   "teacher_top1": 0.9994444251060486,
+   "tables": {
+    "glob_r16_ro": {
+     "stored": {
+      "zkl": 0.25974762439727783,
+      "zkl_shared": 0.15767106413841248,
+      "top1_agreement": 0.7943111062049866,
+      "entropy": 4.46513032913208,
+      "true_class_prob": 0.038684044033288956
+     },
+     "stored_top1_is_label": 0.7941333055496216,
+     "label": {
+      "zkl": 0.09439528733491898,
+      "zkl_shared": 0.002616747049614787,
+      "top1_agreement": 0.9994666576385498,
+      "entropy": 4.375782489776611,
+      "true_class_prob": 0.09498059749603271,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.12119468301534653,
+      "zkl_shared": 0.0022511822171509266,
+      "top1_agreement": 0.9488222002983093,
+      "entropy": 4.394479751586914,
+      "true_class_prob": 0.08386113494634628,
+      "removed_vs_label": 0.8093265757275088
+     },
+     "label_wrong_30": {
+      "zkl": 0.16866706311702728,
+      "zkl_shared": 0.027331039309501648,
+      "top1_agreement": 0.8825333118438721,
+      "entropy": 4.425491809844971,
+      "true_class_prob": 0.06515320390462875,
+      "removed_vs_label": 0.49092233715594463
+     },
+     "label_wrong_50": {
+      "zkl": 0.20841985940933228,
+      "zkl_shared": 0.07505026459693909,
+      "top1_agreement": 0.8524666428565979,
+      "entropy": 4.447373390197754,
+      "true_class_prob": 0.05138445645570755,
+      "removed_vs_label": 0.2494746182840655
+     },
+     "stored_top1": {
+      "zkl": 0.15002480149269104,
+      "zkl_shared": 0.017502035945653915,
+      "top1_agreement": 0.7943111062049866,
+      "entropy": 4.395904064178467,
+      "true_class_prob": 0.07580946385860443,
+      "removed_vs_label": 0.7105274094256077
+     },
+     "one_vector": {
+      "zkl": 0.25952476263046265,
+      "zkl_shared": 0.15733321011066437,
+      "top1_agreement": 0.7937111258506775,
+      "entropy": 4.464971542358398,
+      "true_class_prob": 0.038730692118406296,
+      "removed_vs_label": 0.0015095903508011799
+     }
+    },
+    "alloc32_global": {
+     "stored": {
+      "zkl": 0.22149617969989777,
+      "zkl_shared": 0.102727010846138,
+      "top1_agreement": 0.9017999768257141,
+      "entropy": 4.459678649902344,
+      "true_class_prob": 0.04396386817097664
+     },
+     "stored_top1_is_label": 0.901711106300354,
+     "label": {
+      "zkl": 0.10219138115644455,
+      "zkl_shared": 0.0008177412673830986,
+      "top1_agreement": 0.9994444251060486,
+      "entropy": 4.388104438781738,
+      "true_class_prob": 0.08873017877340317,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.12258011847734451,
+      "zkl_shared": 0.002608750481158495,
+      "top1_agreement": 0.9720222353935242,
+      "entropy": 4.403022766113281,
+      "true_class_prob": 0.07984846085309982,
+      "removed_vs_label": 0.8085844908107764
+     },
+     "label_wrong_30": {
+      "zkl": 0.1577858328819275,
+      "zkl_shared": 0.021793272346258163,
+      "top1_agreement": 0.9444222450256348,
+      "entropy": 4.427513122558594,
+      "true_class_prob": 0.06507434695959091,
+      "removed_vs_label": 0.48994688989314555
+     },
+     "label_wrong_50": {
+      "zkl": 0.18601907789707184,
+      "zkl_shared": 0.05271056294441223,
+      "top1_agreement": 0.9320666790008545,
+      "entropy": 4.4447784423828125,
+      "true_class_prob": 0.054277632385492325,
+      "removed_vs_label": 0.2517014284808268
+     },
+     "stored_top1": {
+      "zkl": 0.123775914311409,
+      "zkl_shared": 0.0031843921169638634,
+      "top1_agreement": 0.9017999768257141,
+      "entropy": 4.395498752593994,
+      "true_class_prob": 0.08080167323350906,
+      "removed_vs_label": 0.8482471190947186
+     },
+     "one_vector": {
+      "zkl": 0.22126303613185883,
+      "zkl_shared": 0.10240008682012558,
+      "top1_agreement": 0.9015555381774902,
+      "entropy": 4.459559917449951,
+      "true_class_prob": 0.044008538126945496,
+      "removed_vs_label": 0.0025108977156602964
+     }
+    },
+    "top3": {
+     "stored": {
+      "zkl": 1.2832221984863281,
+      "zkl_shared": 1.0000395774841309,
+      "top1_agreement": 1.0,
+      "entropy": 3.4418270587921143,
+      "true_class_prob": 0.3696691393852234
+     },
+     "stored_top1_is_label": 0.9994444251060486,
+     "label": {
+      "zkl": 0.18010790646076202,
+      "zkl_shared": 0.03453812003135681,
+      "top1_agreement": 0.9960444569587708,
+      "entropy": 4.295902729034424,
+      "true_class_prob": 0.11592523753643036,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.2410779893398285,
+      "zkl_shared": 0.04619487002491951,
+      "top1_agreement": 0.9955111145973206,
+      "entropy": 4.264770030975342,
+      "true_class_prob": 0.12816961109638214,
+      "removed_vs_label": 0.995675342851791
+     },
+     "label_wrong_30": {
+      "zkl": 0.3777162432670593,
+      "zkl_shared": 0.12094663828611374,
+      "top1_agreement": 0.9968666434288025,
+      "entropy": 4.175408840179443,
+      "true_class_prob": 0.16096945106983185,
+      "removed_vs_label": 0.9885133190663062
+     },
+     "label_wrong_50": {
+      "zkl": 0.5553808808326721,
+      "zkl_shared": 0.27843964099884033,
+      "top1_agreement": 0.9982444643974304,
+      "entropy": 4.0338358879089355,
+      "true_class_prob": 0.20777156949043274,
+      "removed_vs_label": 0.9830930741731133
+     },
+     "stored_top1": {
+      "zkl": 0.18012115359306335,
+      "zkl_shared": 0.034554362297058105,
+      "top1_agreement": 0.995711088180542,
+      "entropy": 4.295843124389648,
+      "true_class_prob": 0.11595360189676285,
+      "removed_vs_label": 1.0000019547649655
+     },
+     "one_vector": {
+      "zkl": 0.9916756749153137,
+      "zkl_shared": 0.7401942014694214,
+      "top1_agreement": 0.9995555281639099,
+      "entropy": 3.6697278022766113,
+      "true_class_prob": 0.3122485280036926,
+      "removed_vs_label": 0.9775293905904482
+     }
+    },
+    "top6": {
+     "stored": {
+      "zkl": 0.7320892214775085,
+      "zkl_shared": 0.5200691223144531,
+      "top1_agreement": 1.0,
+      "entropy": 3.817265272140503,
+      "true_class_prob": 0.26691919565200806
+     },
+     "stored_top1_is_label": 0.9994444251060486,
+     "label": {
+      "zkl": 0.1416330486536026,
+      "zkl_shared": 0.023075342178344727,
+      "top1_agreement": 0.9995777606964111,
+      "entropy": 4.3121442794799805,
+      "true_class_prob": 0.10910110920667648,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.18545638024806976,
+      "zkl_shared": 0.03168155997991562,
+      "top1_agreement": 0.9983555674552917,
+      "entropy": 4.285820007324219,
+      "true_class_prob": 0.11933490633964539,
+      "removed_vs_label": 0.9967345778594905
+     },
+     "label_wrong_30": {
+      "zkl": 0.28029343485832214,
+      "zkl_shared": 0.0841597393155098,
+      "top1_agreement": 0.9981111288070679,
+      "entropy": 4.215524196624756,
+      "true_class_prob": 0.14509327709674835,
+      "removed_vs_label": 0.9913210849141821
+     },
+     "label_wrong_50": {
+      "zkl": 0.38993358612060547,
+      "zkl_shared": 0.18109460175037384,
+      "top1_agreement": 0.9987333416938782,
+      "entropy": 4.1208415031433105,
+      "true_class_prob": 0.17697997391223907,
+      "removed_vs_label": 0.9872165354774427
+     },
+     "stored_top1": {
+      "zkl": 0.14160694181919098,
+      "zkl_shared": 0.02305402234196663,
+      "top1_agreement": 0.9994000196456909,
+      "entropy": 4.312177658081055,
+      "true_class_prob": 0.1090850904583931,
+      "removed_vs_label": 1.0000017993673591
+     },
+     "one_vector": {
+      "zkl": 0.5988394618034363,
+      "zkl_shared": 0.4065757989883423,
+      "top1_agreement": 0.9996222257614136,
+      "entropy": 3.932292938232422,
+      "true_class_prob": 0.23473632335662842,
+      "removed_vs_label": 0.9830040518963212
+     }
+    }
+   }
+  },
+  "held_out": {
+   "teacher_top1": 0.7328000068664551,
+   "tables": {
+    "glob_r16_ro": {
+     "stored": {
+      "zkl": 0.23753413558006287,
+      "zkl_shared": 0.10346902906894684,
+      "top1_agreement": 0.625,
+      "entropy": 4.466739654541016,
+      "true_class_prob": 0.03350198641419411
+     },
+     "stored_top1_is_label": 0.548799991607666,
+     "label": {
+      "zkl": 0.13282199203968048,
+      "zkl_shared": 0.0025194466579705477,
+      "top1_agreement": 0.7498000264167786,
+      "entropy": 4.412186145782471,
+      "true_class_prob": 0.07240747660398483,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.14840640127658844,
+      "zkl_shared": 0.0031358564738184214,
+      "top1_agreement": 0.7325999736785889,
+      "entropy": 4.423430442810059,
+      "true_class_prob": 0.06482142210006714,
+      "removed_vs_label": 0.8274831042871531
+     },
+     "label_wrong_30": {
+      "zkl": 0.17696347832679749,
+      "zkl_shared": 0.02044394239783287,
+      "top1_agreement": 0.7034000158309937,
+      "entropy": 4.442385196685791,
+      "true_class_prob": 0.05191729590296745,
+      "removed_vs_label": 0.5229196856272625
+     },
+     "label_wrong_50": {
+      "zkl": 0.20159940421581268,
+      "zkl_shared": 0.05072260648012161,
+      "top1_agreement": 0.6877999901771545,
+      "entropy": 4.455318927764893,
+      "true_class_prob": 0.04262540861964226,
+      "removed_vs_label": 0.2913239098445981
+     },
+     "stored_top1": {
+      "zkl": 0.16769100725650787,
+      "zkl_shared": 0.02120726928114891,
+      "top1_agreement": 0.6281999945640564,
+      "entropy": 4.418899059295654,
+      "true_class_prob": 0.054060131311416626,
+      "removed_vs_label": 0.7482092042852007
+     },
+     "one_vector": {
+      "zkl": 0.23737607896327972,
+      "zkl_shared": 0.10319560766220093,
+      "top1_agreement": 0.6254000067710876,
+      "entropy": 4.466590881347656,
+      "true_class_prob": 0.03353852778673172,
+      "removed_vs_label": 0.0017964227485367536
+     }
+    },
+    "alloc32_global": {
+     "stored": {
+      "zkl": 0.2065964788198471,
+      "zkl_shared": 0.06847243010997772,
+      "top1_agreement": 0.7251999974250793,
+      "entropy": 4.462204933166504,
+      "true_class_prob": 0.03706112504005432
+     },
+     "stored_top1_is_label": 0.6209999918937683,
+     "label": {
+      "zkl": 0.1296471357345581,
+      "zkl_shared": 0.0011942912824451923,
+      "top1_agreement": 0.7775999903678894,
+      "entropy": 4.4191155433654785,
+      "true_class_prob": 0.06756937503814697,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.141691654920578,
+      "zkl_shared": 0.0032488612923771143,
+      "top1_agreement": 0.7739999890327454,
+      "entropy": 4.427910327911377,
+      "true_class_prob": 0.061681926250457764,
+      "removed_vs_label": 0.8285361897228962
+     },
+     "label_wrong_30": {
+      "zkl": 0.1630171835422516,
+      "zkl_shared": 0.016805538907647133,
+      "top1_agreement": 0.7639999985694885,
+      "entropy": 4.442738056182861,
+      "true_class_prob": 0.051571235060691833,
+      "removed_vs_label": 0.5295587840464706
+     },
+     "label_wrong_50": {
+      "zkl": 0.1803169697523117,
+      "zkl_shared": 0.03627556562423706,
+      "top1_agreement": 0.7581999897956848,
+      "entropy": 4.452711582183838,
+      "true_class_prob": 0.04440909996628761,
+      "removed_vs_label": 0.3133277124402297
+     },
+     "stored_top1": {
+      "zkl": 0.1454281508922577,
+      "zkl_shared": 0.009545249864459038,
+      "top1_agreement": 0.7251999974250793,
+      "entropy": 4.419837474822998,
+      "true_class_prob": 0.05657968297600746,
+      "removed_vs_label": 0.8428774383220511
+     },
+     "one_vector": {
+      "zkl": 0.2064075618982315,
+      "zkl_shared": 0.06822916120290756,
+      "top1_agreement": 0.7239999771118164,
+      "entropy": 4.462104797363281,
+      "true_class_prob": 0.03708602115511894,
+      "removed_vs_label": 0.004121464915373191
+     }
+    },
+    "top3": {
+     "stored": {
+      "zkl": 1.1845557689666748,
+      "zkl_shared": 0.6615082025527954,
+      "top1_agreement": 1.0,
+      "entropy": 3.6198902130126953,
+      "true_class_prob": 0.25810468196868896
+     },
+     "stored_top1_is_label": 0.7328000068664551,
+     "label": {
+      "zkl": 0.26482701301574707,
+      "zkl_shared": 0.062279876321554184,
+      "top1_agreement": 0.892799973487854,
+      "entropy": 4.279479026794434,
+      "true_class_prob": 0.10184868425130844,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.3167523443698883,
+      "zkl_shared": 0.0670972540974617,
+      "top1_agreement": 0.8985999822616577,
+      "entropy": 4.25672721862793,
+      "true_class_prob": 0.1091822013258934,
+      "removed_vs_label": 0.996297007449992
+     },
+     "label_wrong_30": {
+      "zkl": 0.4323631227016449,
+      "zkl_shared": 0.11431549489498138,
+      "top1_agreement": 0.902999997138977,
+      "entropy": 4.189603328704834,
+      "true_class_prob": 0.12927302718162537,
+      "removed_vs_label": 0.9895200873334508
+     },
+     "label_wrong_50": {
+      "zkl": 0.5636460781097412,
+      "zkl_shared": 0.20527739822864532,
+      "top1_agreement": 0.9147999882698059,
+      "entropy": 4.09650993347168,
+      "true_class_prob": 0.1548709124326706,
+      "removed_vs_label": 0.984403777346382
+     },
+     "stored_top1": {
+      "zkl": 0.22955554723739624,
+      "zkl_shared": 0.037069324404001236,
+      "top1_agreement": 0.8062000274658203,
+      "entropy": 4.303234577178955,
+      "true_class_prob": 0.09527073055505753,
+      "removed_vs_label": 1.0018569910506916
+     },
+     "one_vector": {
+      "zkl": 0.8993058800697327,
+      "zkl_shared": 0.4833398461341858,
+      "top1_agreement": 0.9448000192642212,
+      "entropy": 3.832848072052002,
+      "true_class_prob": 0.21691271662712097,
+      "removed_vs_label": 0.9775059721647168
+     }
+    },
+    "top6": {
+     "stored": {
+      "zkl": 0.6672846078872681,
+      "zkl_shared": 0.34619802236557007,
+      "top1_agreement": 1.0,
+      "entropy": 3.942453145980835,
+      "true_class_prob": 0.1885332465171814
+     },
+     "stored_top1_is_label": 0.7328000068664551,
+     "label": {
+      "zkl": 0.19931703805923462,
+      "zkl_shared": 0.0403299555182457,
+      "top1_agreement": 0.9233999848365784,
+      "entropy": 4.3058247566223145,
+      "true_class_prob": 0.09263288974761963,
+      "removed_vs_label": 1.0
+     },
+     "label_wrong_10": {
+      "zkl": 0.23513729870319366,
+      "zkl_shared": 0.04444935545325279,
+      "top1_agreement": 0.9236000180244446,
+      "entropy": 4.286473274230957,
+      "true_class_prob": 0.09891379624605179,
+      "removed_vs_label": 0.9972863800966739
+     },
+     "label_wrong_30": {
+      "zkl": 0.3112894892692566,
+      "zkl_shared": 0.07753565162420273,
+      "top1_agreement": 0.9215999841690063,
+      "entropy": 4.234989166259766,
+      "true_class_prob": 0.11448612064123154,
+      "removed_vs_label": 0.9922490153285236
+     },
+     "label_wrong_50": {
+      "zkl": 0.390889436006546,
+      "zkl_shared": 0.13511888682842255,
+      "top1_agreement": 0.9225999712944031,
+      "entropy": 4.172621726989746,
+      "true_class_prob": 0.13232378661632538,
+      "removed_vs_label": 0.988411446884053
+     },
+     "stored_top1": {
+      "zkl": 0.176528662443161,
+      "zkl_shared": 0.025344857946038246,
+      "top1_agreement": 0.8769999742507935,
+      "entropy": 4.320335388183594,
+      "true_class_prob": 0.08881622552871704,
+      "removed_vs_label": 1.0014293868187572
+     },
+     "one_vector": {
+      "zkl": 0.5480716824531555,
+      "zkl_shared": 0.27344250679016113,
+      "top1_agreement": 0.9440000057220459,
+      "entropy": 4.039466857910156,
+      "true_class_prob": 0.16639694571495056,
+      "removed_vs_label": 0.9830513560976477
+     }
+    }
+   }
+  }
+ }
+}

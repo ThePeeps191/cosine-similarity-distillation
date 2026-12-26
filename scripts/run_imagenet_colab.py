@@ -1745,10 +1745,12 @@ def compute_shared_error_by_code(
     Predictions are in artifacts/prereg_imagenet_shared_error.json. Squared errors are shares of the energy of
     the centered logits. The bound is the between-class energy beyond the dimensions a class-blind code can reach
     (see scripts/verify_shared_floor.py). Z-KL is measured at T = 2 before and after adding one INT8 row of mean
-    logit error per class. All statistics use the same rows, which is what a stored table contains.
+    logit error per class. Top-k tables are also repaired by the top class they store, which needs no label, and by one
+    correction for all images (artifacts/prereg_imagenet_repair_groups.json). All statistics use the same rows, which is what a stored table contains.
     """
-    from scripts.shared_error import class_means, error_split, int8_rows
+    from scripts.shared_error import class_means, error_split, int8_rows, topk_logits
     from scripts.verify_label_value import alloc_decode, kmeans, pca, scalar_2bit
+    from scripts.verify_repair_groups import repair_by
     from scripts.verify_shared_floor import between_eigenvalues, center, error_shares
 
     y = labels.long().to(device)
@@ -1787,6 +1789,10 @@ def compute_shared_error_by_code(
             spent = stage_bits[: st + 1]
             add(f"{name}_s{st + 1}", total @ basis.T, sum(spent), sum((1 << v) - 1 for v in spent), sum(spent) == 32)
     means = int8_rows(class_means(logits, y))[y]
+    for k in (5, 10):
+        stored = topk_logits(logits, k)
+        groups = {"repaired": y, "repaired_by_stored_top1": stored.argmax(1), "one_correction": torch.zeros_like(y)}
+        zkl[f"top{k}"] = {"stored": error_split(logits, stored, y), **{n: error_split(logits, repair_by(logits, stored, g, logits.shape[1]), y) for n, g in groups.items()}}
     return {
         "num_classes_present": n_cls, "n_rows": len(x), "between_class_share": float(ev.sum()) / energy, "codes": codes,
         "zkl": {"class_means_only": {"stored": error_split(logits, means, y)}, **zkl},

@@ -17,6 +17,7 @@ The paper splits the error of a stored target table into a part that every image
    | Key | What it holds | Locked predictions (do not edit) |
    | :--- | :--- | :--- |
    | `shared_error_by_code` | Total and shared error of scalar and vector codes, the lower bound, and Z-KL before and after class-mean repair | `IS1`-`IS6` in `artifacts/prereg_imagenet_shared_error.json` |
+   | `shared_error_by_code`, under `zkl`: `top5`, `top10` | Z-KL of top-k tables repaired by label, by the top class they store (no label), and with one correction for all images | `RG1`-`RG3` in `artifacts/prereg_imagenet_repair_groups.json` |
    | `label_value_by_codebook` | Bits the label saves for codebooks of 64 to 4096 words | `LV1`-`LV4` in `artifacts/prereg_imagenet_label_value.json` |
 
    `bound_violations` must be 0. The bound is a theorem, so any violation is a bug.

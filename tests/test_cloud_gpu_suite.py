@@ -788,6 +788,12 @@ def test_shared_error_diagnostic_on_clustered_features() -> None:
     assert c["scalar_r16"]["shared"] > 5 * c["vq_wide_s4"]["shared"]
     for z in ("scalar_r16", "alloc_32bit"):
         assert out["zkl"][z]["repaired"]["zkl_shared"] < 0.1 * out["zkl"][z]["stored"]["zkl_shared"]
+    top = {k: v["zkl"] for k, v in out["zkl"]["top5"].items()}
+    assert set(out["zkl"]["top10"]) == set(top) == {"stored", "repaired", "repaired_by_stored_top1", "one_correction"}
+    # Random output weights almost never name the label, so here the label is the better group.
+    assert top["repaired"] < top["repaired_by_stored_top1"] < 0.7 * top["one_correction"]
+    trained = compute_shared_error_by_code(f[:4000], y[:4000], 8 * F.normalize(f[:k], dim=1), torch.zeros(k))["zkl"]["top5"]
+    assert trained["repaired_by_stored_top1"]["zkl"] < 1.01 * trained["repaired"]["zkl"] < 0.1 * trained["one_correction"]["zkl"]
 
 
 def test_wide_first_codebook_decodes_with_the_right_word_offsets() -> None:

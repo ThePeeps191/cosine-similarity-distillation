@@ -1,0 +1,44 @@
+\paragraph{Other groupings.}
+Part~(3) holds for any grouping $g$ of the images that the decoder knows. Storing $\mathbb{E}_N[e_i \mid g_i]$ for each group and subtracting it lowers the squared error by exactly $\mathbb{E}_N\|\mathbb{E}_N[e_i \mid g_i]\|^2$, because a conditional mean is an orthogonal projection. Before INT8 rounding, no grouping can raise the error. Suppose the groups are labels of $K$ equally frequent classes, and a fraction $\pi$ of them is replaced by another class drawn uniformly. With $a = \pi K/(K-1)$, group $c$ has the expected mean error $(1-a)\,b_c + a\,\bar b$, where $\bar b$ is the average of the $b_c$. The reduction is therefore
+\begin{equation}
+\label{eq:wrong}
+    (1-a)^2 \big(E_{\mathrm{sh}} - \|\bar b\|^2\big) + \|\bar b\|^2,
+\end{equation}
+up to sampling noise in the group means. For the class-blind scalar codes $\|\bar b\|^2$ is less than $1\%$ of the shared error, and the formula gives $0.808$, $0.486$ and $0.245$ of the full reduction at $\pi = 10\%$, $30\%$ and $50\%$. We measure $0.809$, $0.487$ to $0.491$ and $0.247$ to $0.252$ on training images. Table~\ref{tab:groups} lists Z-KL for all groupings. This analysis was added late in the project and trains no student.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Which groups the repair may use.} Z-KL before the repair, with one correction for all images, and with one INT8 row per group. Groups are the labels, labels of which some are wrong, or the class with the largest decoded value, which needs no label. Corrections are computed on the rows they are applied to, as they would be for a stored table. The held-out rows were not used to fit the teacher or the code, and hold $50$ images per class.}
+\label{tab:groups}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & & One & & \multicolumn{3}{c}{Labels, wrong for} & Decoded \\
+\cmidrule(lr){5-7}
+Table & Stored & vector & Labels & $10\%$ & $30\%$ & $50\%$ & top class \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{ResNet-32$\times$4, training images (teacher top-1 $100.0\%$)}} \\
+Scalar, 4 B & 0.950 & 0.949 & 0.057 & 0.192 & 0.437 & 0.649 & 0.193 \\
+Scalar, allocated, 4 B & 0.770 & 0.768 & 0.067 & 0.180 & 0.377 & 0.544 & 0.082 \\
+Top-3 & 0.785 & 0.730 & 0.075 & 0.118 & 0.240 & 0.409 & 0.075 \\
+Top-6 & 0.469 & 0.435 & 0.055 & 0.083 & 0.161 & 0.262 & 0.055 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-32$\times$4, held-out images (teacher top-1 $78.2\%$)}} \\
+Scalar, 4 B & 0.679 & 0.678 & 0.228 & 0.288 & 0.407 & 0.515 & 0.307 \\
+Scalar, allocated, 4 B & 0.560 & 0.559 & 0.198 & 0.248 & 0.349 & 0.436 & 0.207 \\
+Top-3 & 0.779 & 0.708 & 0.188 & 0.233 & 0.340 & 0.462 & 0.160 \\
+Top-6 & 0.427 & 0.391 & 0.122 & 0.150 & 0.212 & 0.279 & 0.107 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-56, training images (teacher top-1 $99.9\%$)}} \\
+Scalar, 4 B & 0.260 & 0.260 & 0.094 & 0.121 & 0.169 & 0.208 & 0.150 \\
+Scalar, allocated, 4 B & 0.221 & 0.221 & 0.102 & 0.123 & 0.158 & 0.186 & 0.124 \\
+Top-3 & 1.283 & 0.992 & 0.180 & 0.241 & 0.378 & 0.555 & 0.180 \\
+Top-6 & 0.732 & 0.599 & 0.142 & 0.185 & 0.280 & 0.390 & 0.142 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-56, held-out images (teacher top-1 $73.3\%$)}} \\
+Scalar, 4 B & 0.238 & 0.237 & 0.133 & 0.148 & 0.177 & 0.202 & 0.168 \\
+Scalar, allocated, 4 B & 0.207 & 0.206 & 0.130 & 0.142 & 0.163 & 0.180 & 0.145 \\
+Top-3 & 1.185 & 0.899 & 0.265 & 0.317 & 0.432 & 0.564 & 0.230 \\
+Top-6 & 0.667 & 0.548 & 0.199 & 0.235 & 0.311 & 0.391 & 0.177 \\
+\bottomrule
+\end{tabular}
+\end{table}
+

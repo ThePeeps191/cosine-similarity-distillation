@@ -1,0 +1,42 @@
+{
+ "locked_at": "2026-12-25T20:31:32-06:00",
+ "status": "Locked before any ImageNet image was processed. Same teacher, rows and command as prereg_imagenet_shared_error.json, which is unchanged. Results are under shared_error_by_code, zkl, top5 and top10.",
+ "question": "Can a top-k cache be repaired without labels, from the top class it stores?",
+ "basis": {
+  "source": "artifacts/summary_icml_repair_groups.json, held-out CIFAR-100 images, where the teachers are right on 78% and 73% of images",
+  "Z-KL top-3: stored, by label, by stored top class, one correction": {
+   "R32x4": [
+    0.779,
+    0.188,
+    0.16,
+    0.708
+   ],
+   "R56": [
+    1.185,
+    0.265,
+    0.23,
+    0.899
+   ]
+  },
+  "Z-KL top-6: stored, by label, by stored top class, one correction": {
+   "R32x4": [
+    0.427,
+    0.122,
+    0.107,
+    0.391
+   ],
+   "R56": [
+    0.667,
+    0.199,
+    0.177,
+    0.548
+   ]
+  }
+ },
+ "hypotheses": {
+  "RG1": "Repair by the stored top class lowers the Z-KL of the top-5 table at least 2 times.",
+  "RG2": "For top-5 and top-10, repair by the stored top class gives a Z-KL no higher than repair by label.",
+  "RG3": "One correction for all images lowers the Z-KL of the top-5 table by less than 1.5 times."
+ },
+ "decision_rule": "If RG1 fails, limit the label-free repair to CIFAR-100. If RG2 fails, recommend labels where they exist. If RG3 fails, recommend the single correction as the first step."
+}

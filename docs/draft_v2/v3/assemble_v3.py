@@ -95,7 +95,7 @@ fig3=between(law,"\\begin{figure}[t]","\\paragraph{Logits.}")
 logits=law[law.index("An INT8 copy of the projected"):]
 i=logits.index("We measure predictive distortion"); j=logits.index("At $r=16$ on ResNet-32")
 low="\\section{Conditioned Scalar Codes at Low Rates}\n\\label{app:lowrate}\n\n"+fig3+logits[:i]+logits[j:].rstrip()+" The first term of Theorem~\\ref{thm:prepca} vanishes by $r = 124$, where Post-PCA and Pre-PCA perform alike (Figure~\\ref{fig:lowrate}a). A $256$-way $k$-means index with rank-12 scalar residuals, which needs no label, matches the label-conditioned scalar code ($0.046$ against $0.045$).\n\n"
-app=R('v2_proof.tex').replace("\\paragraph{Numerical check.}",R('v2_floor_table.tex')+"\n\\paragraph{Numerical check.}")+"\n"
+app=R('v2_proof.tex').replace("\\paragraph{Numerical check.}",R('v2_floor_table.tex')+"\n\\paragraph{Numerical check.}")+"\n"+R('v3/app_groups.tex')
 th=a[a.index("\\section{Exact Conditional"):]
 # proof of the value theorem moves next to its statement
 vi=th.index("\\subsection{Value of a Label: Proof"); vj=th.index("\\section{Finite-Rank Spherical")
@@ -105,7 +105,7 @@ th=th[:vi]+th[vj:]
 app+=value+"\n"+vproof+"\n"+low+th
 rest=old[old.index("\\section{Predictor Details, Training Checkpoints"):old.index("\\end{document}")]
 rest=rest.replace("\\begin{proposition}[Class-Conditional Distortion Identity]",howmuch.strip()+"\n\n\\begin{proposition}[Class-Conditional Distortion Identity]",1)
-rest=rest.replace("\\subsection{A Metric That Failed}",R("v3/app_lossweight.tex")+"\\subsection{A Metric That Failed}",1)
+rest=rest.replace("\\subsection{A Metric That Failed}",R("v3/app_intervention.tex")+R("v3/app_lossweight.tex")+"\\subsection{A Metric That Failed}",1)
 app+="\n"+rest
 app=app.replace("\\ref{sec:state}","\\ref{sec:remove}").replace("\\ref{sec:law}","\\ref{sec:remove}").replace("Section~\\ref{sec:worth}","Appendix~\\ref{app:value}")
 app=app.replace("[H]","[h]")

@@ -1,0 +1,30 @@
+\subsection{Equal-Distortion Targets}
+\label{app:intervention}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Held-out top-1 of the runs in Section~\ref{sec:intervention}, by seed.} All distilled students use weight $9$.}
+\label{tab:runs}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}llrrrrrrr@{}}
+\toprule
+Pair & Target & 456 & 789 & 1000 & 1 & 2 & 3 & Mean \\
+\midrule
+R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &  &  & 71.79 \\
+ & Teacher logits $+$ shared error, same sign & 72.18 & 72.38 & 71.74 &  &  &  & 72.10 \\
+ & Teacher logits $+$ shared error, random sign & 70.32 & 70.32 & 70.78 &  &  &  & 70.47 \\
+\midrule
+R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
+ & Teacher logits $+$ shared error, same sign & 68.38 & 67.96 & 68.32 & 68.38 & 68.28 & 67.14 & 68.08 \\
+ & Teacher logits $+$ shared error, random sign & 69.12 & 69.66 & 69.46 & 69.56 & 69.48 & 70.50 & 69.63 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Predictions and outcomes.}
+We predicted that random signs would cost less than the same sign by at least $1$ point on ResNet-8$\times$4 and $0.5$ on ResNet-20 with intervals that exclude zero. This holds on ResNet-20 only. We predicted that the same-sign target would be at most half a point above no teacher, which holds on both pairs, and that the random-sign target would have a higher mean than no teacher on both, which holds on ResNet-20 only.
+
+\paragraph{Runs that we planned and did not train.}
+A third target, with the sign reversed on a quarter of each class, was meant to test whether a half dose falls between the two. We dropped it on both pairs after seeing the outcomes above and before training any of its students, because it could no longer change what we claim. Six single-seed development runs that belonged to earlier questions were dropped at the same time. Two predictions fixed in advance therefore stay untested, one on label-conditioned residual VQ against Pre-PCA and one on a $k$-means index on ResNet-8$\times$4.
+
