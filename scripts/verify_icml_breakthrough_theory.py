@@ -35,7 +35,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     _gaussian_lloyd_max_codebook,
     build_csd_artifacts,
     compute_pack_bytes,
@@ -160,7 +160,7 @@ def verify_spectral_rate_distortion() -> dict[str, Any]:
                 gram_mse_cal = float((G_true[off] - G_cal[off]).pow(2).mean().item())
             else:
                 # Overcomplete m-block 1-bit (Theorem 3: cos^2 = m*a^2 / (1 + (m-1)*a^2))
-                from simhash_csd.core import make_random_matrix
+                from ctq_kd.core import make_random_matrix
                 R_ov = make_random_matrix(d, r, seed=0, orthogonal=True)
                 phi = c @ R_ov
                 pk = quantize_fingerprints(phi, mode="1bit")

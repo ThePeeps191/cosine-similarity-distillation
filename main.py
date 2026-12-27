@@ -19,7 +19,7 @@ import argparse
 import subprocess
 import time
 
-from simhash_csd.config import Config
+from ctq_kd.config import Config
 
 
 def main() -> None:

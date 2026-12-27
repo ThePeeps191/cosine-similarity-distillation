@@ -25,7 +25,7 @@ import torch
 from scripts.evaluate_final_matrix import MEAN, PAIRS, STD, _base, get_model
 from scripts.shared_error import class_means, global_scalar_logits, load_pair
 from scripts.verify_label_value import allocated_scalar_logits, residual_vq_logits
-from simhash_csd.core import logit_standardize
+from ctq_kd.core import logit_standardize
 
 OUT = "artifacts/summary_icml_error_transfer.json"
 SEEDS = (456, 789, 1000)
@@ -47,7 +47,7 @@ def slope(target: torch.Tensor, error: torch.Tensor) -> dict[str, float]:
 
 
 def main() -> None:
-    from simhash_csd.data import _load_raw_cifar100
+    from ctq_kd.data import _load_raw_cifar100
 
     raw = torch.as_tensor(_load_raw_cifar100(train=True)[0])
     images = (raw if raw.shape[1] == 3 else raw.permute(0, 3, 1, 2)).float()

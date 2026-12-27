@@ -43,7 +43,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from scripts.verify_icml_theory import stratified_split_indices  # noqa: E402
-from simhash_csd.core import LLOYD_2BIT_LEVELS, LLOYD_2BIT_THRESH, _gaussian_lloyd_max_codebook, logit_standardize  # noqa: E402
+from ctq_kd.core import LLOYD_2BIT_LEVELS, LLOYD_2BIT_THRESH, _gaussian_lloyd_max_codebook, logit_standardize  # noqa: E402
 
 OUT = "artifacts/summary_icml_label_value.json"
 K = 100
@@ -244,7 +244,7 @@ def residual_vq_logits(td: dict[str, Any], fit_idx: torch.Tensor, class_cond: bo
     A readout-only table stores each codeword as its INT8 logit contribution (K + 2 bytes), INT8 class
     logits when conditioned, and FP16 mean logits.
     """
-    from simhash_csd.core import dequantize_fingerprints, quantize_fingerprints
+    from ctq_kd.core import dequantize_fingerprints, quantize_fingerprints
 
     f, L, y = td["l3"].float(), td["logits"].float(), td["labels"].long()
     x, lb = f - f[fit_idx].mean(0), L[fit_idx].mean(0)
@@ -275,7 +275,7 @@ def residual_vq_logits(td: dict[str, Any], fit_idx: torch.Tensor, class_cond: bo
 
 def cluster_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, n_clusters: int = 256, r: int = 12) -> tuple[torch.Tensor, int]:
     """Decoded logits when an unsupervised cluster index replaces the label: 8-bit index plus 2-bit rank-r residuals."""
-    from simhash_csd.core import dequantize_fingerprints, quantize_fingerprints
+    from ctq_kd.core import dequantize_fingerprints, quantize_fingerprints
 
     f, L = td["l3"].float(), td["logits"].float()
     x, lb = f - f[fit_idx].mean(0), L[fit_idx].mean(0)
@@ -298,7 +298,7 @@ def cluster_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, n_clusters:
 
 def allocated_scalar_logits(td: dict[str, Any], fit_idx: torch.Tensor, bits: int = 32) -> tuple[torch.Tensor, int]:
     """Class-blind scalar code with greedy bit allocation over principal components, decoded to logits."""
-    from simhash_csd.core import dequantize_fingerprints, quantize_fingerprints
+    from ctq_kd.core import dequantize_fingerprints, quantize_fingerprints
 
     f, L = td["l3"].float(), td["logits"].float()
     x, lb = f - f[fit_idx].mean(0), L[fit_idx].mean(0)

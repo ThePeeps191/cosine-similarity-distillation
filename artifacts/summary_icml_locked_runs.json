@@ -639,8 +639,134 @@
   }
  },
  "topk_repair": {
-  "complete": false,
-  "missing_runs": 11
+  "complete": true,
+  "means": {
+   "r32x4_r8x4/top3": 73.47,
+   "r32x4_r8x4/top3_repaired": 74.64,
+   "r32x4_r8x4/ce": 71.79,
+   "r32x4_r8x4/class_mean": 74.42,
+   "r56_r20/top3": 66.35,
+   "r56_r20/top3_repaired": 68.8,
+   "r56_r20/ce": 68.07,
+   "r56_r20/class_mean": 67.25
+  },
+  "std": {
+   "r32x4_r8x4/top3": 0.2,
+   "r32x4_r8x4/top3_repaired": 0.26,
+   "r32x4_r8x4/ce": 0.25,
+   "r32x4_r8x4/class_mean": 0.14,
+   "r56_r20/top3": 0.83,
+   "r56_r20/top3_repaired": 0.19,
+   "r56_r20/ce": 0.11,
+   "r56_r20/class_mean": 0.45
+  },
+  "contrasts": {
+   "r32x4_r8x4": {
+    "top3_repaired - top3": {
+     "mean": 1.17,
+     "t95": [
+      0.18,
+      2.17
+     ],
+     "per_seed": [
+      0.78,
+      1.16,
+      1.58
+     ]
+    },
+    "top3 - ce": {
+     "mean": 1.68,
+     "t95": [
+      1.19,
+      2.17
+     ],
+     "per_seed": [
+      1.9,
+      1.52,
+      1.62
+     ]
+    },
+    "top3_repaired - ce": {
+     "mean": 2.85,
+     "t95": [
+      2.11,
+      3.6
+     ],
+     "per_seed": [
+      2.68,
+      2.68,
+      3.2
+     ]
+    },
+    "top3_repaired - class_mean": {
+     "mean": 0.22,
+     "t95": [
+      -0.76,
+      1.2
+     ],
+     "per_seed": [
+      -0.22,
+      0.34,
+      0.54
+     ]
+    }
+   },
+   "r56_r20": {
+    "top3_repaired - top3": {
+     "mean": 2.45,
+     "t95": [
+      0.59,
+      4.31
+     ],
+     "per_seed": [
+      3.26,
+      2.32,
+      1.78
+     ]
+    },
+    "top3 - ce": {
+     "mean": -1.73,
+     "t95": [
+      -3.78,
+      0.32
+     ],
+     "per_seed": [
+      -2.68,
+      -1.26,
+      -1.24
+     ]
+    },
+    "top3_repaired - ce": {
+     "mean": 0.73,
+     "t95": [
+      0.01,
+      1.45
+     ],
+     "per_seed": [
+      0.58,
+      1.06,
+      0.54
+     ]
+    },
+    "top3_repaired - class_mean": {
+     "mean": 1.55,
+     "t95": [
+      0.9,
+      2.19
+     ],
+     "per_seed": [
+      1.8,
+      1.28,
+      1.56
+     ]
+    }
+   }
+  },
+  "verdicts": {
+   "TK1": true,
+   "TK2": true,
+   "TK3": false
+  }
  },
  "one_byte": {
   "complete": true,

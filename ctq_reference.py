@@ -68,7 +68,7 @@ class OfflineSketchTable:
 
 @torch.no_grad()
 def build_pca_rand_orth(u_fit: torch.Tensor, r: int, seed: int = 42, max_fit: int = 15000) -> torch.Tensor:
-    """Build C_T x r projection matching simhash_csd.core.make_pca_rand_orth_matrix.
+    """Build C_T x r projection matching ctq_kd.core.make_pca_rand_orth_matrix.
 
     Uses covariance eigendecomposition (safe even when n_fit < r) on up to ``max_fit``
     subsampled CPU rows followed by a QR-orthogonalized random rotation.

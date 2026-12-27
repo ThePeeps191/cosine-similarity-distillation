@@ -52,8 +52,8 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR
 
-from simhash_csd.config import Config
-from simhash_csd.core import (
+from ctq_kd.config import Config
+from ctq_kd.core import (
     BussgangProjector,
     build_csd_artifacts,
     bussgang_1bit_loss,
@@ -66,15 +66,15 @@ from simhash_csd.core import (
     reconstruct_l3_sketches,
     zkd_loss_fn,
 )
-from simhash_csd.data import FastCIFAR100TensorLoader, _load_raw_cifar100, augment_cifar_batch
-from simhash_csd.models import get_model
-from simhash_csd.trainer import (
+from ctq_kd.data import FastCIFAR100TensorLoader, _load_raw_cifar100, augment_cifar_batch
+from ctq_kd.models import get_model
+from ctq_kd.trainer import (
     evaluate_model,
     prepare_teacher_cache,
     train_student,
     train_teacher_model,
 )
-from simhash_csd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
+from ctq_kd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
 from scripts.eval_student_linear_probe import run_probe_suite
 from scripts.run_stl10_bench import STL_MEAN, STL_STD, _eval_stl, _load_stl10_tensors
 from scripts.verify_icml_theory import eval_cache_distortion

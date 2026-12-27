@@ -25,7 +25,7 @@ from typing import Any
 import torch
 
 from scripts.verify_label_value import CACHES, allocated_scalar_logits, residual_vq_logits
-from simhash_csd.core import logit_standardize
+from ctq_kd.core import logit_standardize
 
 OUT = "artifacts/summary_icml_shared_error.json"
 T = 2.0

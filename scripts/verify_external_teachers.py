@@ -36,7 +36,7 @@ import torch
 import torch.nn as nn
 
 from scripts.verify_icml_theory import eval_cache_distortion
-from simhash_csd.data import _load_raw_cifar100
+from ctq_kd.data import _load_raw_cifar100
 
 PIN = "786c16252c0fc58ee9adac063f8337cc4a7a497a"
 MODELS = {

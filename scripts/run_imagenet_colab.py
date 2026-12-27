@@ -66,7 +66,7 @@ import torchvision.transforms as T
 from torchvision.transforms import InterpolationMode
 import torchvision.transforms.functional as TF
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     LLOYD_2BIT_LEVELS,
     LLOYD_2BIT_THRESH,
     BussgangProjector,
@@ -84,9 +84,10 @@ from simhash_csd.core import (
     pack_mixed_bit_residual,
     pack_sparse_topk,
     quantize_fingerprints,
+    unpack_sparse_topk,
     zkd_loss_fn,
 )
-from simhash_csd.utils import format_bytes, set_seed
+from ctq_kd.utils import format_bytes, set_seed
 
 
 EQUAL_BUDGET_75MB_ARMS: dict[str, dict[str, Any]] = {
@@ -122,6 +123,7 @@ EXTENDED_IMAGENET_METHODS = [
     "rvq_wide_logits",
     "alloc_logits",
     "alloc_repaired_logits",
+    "sparse_topk_repaired_logits",
 ]
 # Logit targets that decode as a sum of table rows. All but the class means use r // 4 bytes per row:
 #   rvq_logits             residual VQ, 256 words per stage, no label
@@ -129,6 +131,8 @@ EXTENDED_IMAGENET_METHODS = [
 #   rvq_wide_logits        residual VQ whose first codebook has at least as many words as there are classes, no label
 #   alloc_logits           scalar code with optimized bit allocation, no label (tuned class-blind reference)
 #   alloc_repaired_logits  the same plus one INT8 row of mean logit error per class
+# A top-k cache as stored, and plus one INT8 row of mean logit error per stored top class (no label used)
+SPARSE_LOGIT_METHODS = ("sparse_topk_logits", "sparse_topk_repaired_logits")
 VQ_LOGIT_METHODS = ("rvq_logits", "rvq_class_logits", "class_mean_logits", "rvq_wide_logits", "alloc_logits", "alloc_repaired_logits")
 ALL_IMAGENET_METHODS = PRIORITY_SUITE_ORDER + EXTENDED_IMAGENET_METHODS
 _BIT_SHIFTS = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], dtype=torch.uint8)
@@ -875,6 +879,9 @@ def _unpack_batch_sparse_logits(
     vals = vmin + (pack["values"][f_cpu].to(device=device, dtype=torch.float32) / 255.0) * span
     out = vmin.expand(len(f_cpu), K).clone()
     out.scatter_(1, b_idx, vals)
+    if "class_logits" in pack:
+        rows = pack["class_rows"] if "class_rows" in pack else dequantize_fingerprints(pack["class_logits"], device=device)
+        out = out + rows[b_idx[:, 0]]
     return out
 
 
@@ -926,7 +933,7 @@ def _allocated_byte_code(lam: torch.Tensor, n_bytes: int) -> list[list[tuple[int
     Returns, per byte, tuples (coordinate, bits, levels, thresholds). Coordinates get at most 6 bits. If the
     coordinates do not fit into the bytes exactly, the last bits are given to the best coordinates that do fit.
     """
-    from simhash_csd.core import _gaussian_lloyd_max_codebook
+    from ctq_kd.core import _gaussian_lloyd_max_codebook
 
     books = {b: _gaussian_lloyd_max_codebook(b) for b in range(1, 7)}
     dist = [1.0] + [float(books[b][2]) for b in range(1, 7)]
@@ -2023,7 +2030,7 @@ def profile_gpu_efficiency(
                     loss = loss + 2.5 * csd_jl_relational_loss(s_norm, t_h, is_1bit=False, tau=0.15, kl_weight=1.0, mse_weight=1.0)
                     assert bg_proj is not None
                     loss = loss + 5.0 * bussgang_1bit_loss(bg_proj, feat_f - ema_s, t_h, mode="orth_cos", orth_weight=0.0)
-            elif method in ("mixed_bit_logits", "sparse_topk_logits", *VQ_LOGIT_METHODS):
+            elif method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS):
                 loss = ce + 9.0 * zkd_loss_fn(logits_f, synth_logits, T=2.0)
             else:
                 ema_s.mul_(0.9).add_(feat_f.detach().mean(0, keepdim=True), alpha=0.1)
@@ -2694,15 +2701,20 @@ def extract_imagenet_logit_baseline(
     num_classes: int = 1000,
     label_remap: dict[int, int] | None = None,
     teacher_model: nn.Module | None = None,
+    repaired: bool = False,
 ) -> str:
-    """Extract packed mixed-bit class-residual logits or sparse top-k logits for fair ImageNet comparison."""
+    """Extract packed mixed-bit class-residual logits or sparse top-k logits for fair ImageNet comparison.
+
+    ``repaired`` adds one INT8 row of mean logit error per stored top class to a top-k table. It uses no label.
+    """
     assert codec in ("mixed_bit", "sparse_topk")
+    assert not repaired or codec == "sparse_topk"
     os.makedirs(work_dir, exist_ok=True)
     train_root = os.path.join(data_dir, "train")
     expected_n, expected_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
     suffix = f"fkd{num_crops}" if crop_mode == "fkd_kcrop" else crop_mode
     cs_s = f"_cs{crop_seed}" if crop_seed != 2026 else ""
-    cfg_tag = f"b{target_total_bytes}" if codec == "mixed_bit" else f"k{top_m}"
+    cfg_tag = f"b{target_total_bytes}" if codec == "mixed_bit" else f"k{top_m}{'_repaired' if repaired else ''}"
     out_path = os.path.join(work_dir, f"{tag}_resnet34_{codec}_{cfg_tag}_{suffix}{cs_s}.pt")
     if os.path.exists(out_path):
         sk = torch.load(out_path, map_location="cpu", weights_only=False)
@@ -2711,6 +2723,7 @@ def extract_imagenet_logit_baseline(
             and sk.get("samples_sha1") == expected_sha1
             and int(sk.get("crop_seed", crop_seed)) == int(crop_seed)
             and (codec != "sparse_topk" or int(sk.get("top_m", top_m)) == int(top_m))
+            and ("class_logits" in sk["pack"]) == repaired
             and (codec != "mixed_bit" or int(sk.get("target_total_bytes", target_total_bytes)) == int(target_total_bytes))
         ):
             return out_path
@@ -2747,6 +2760,7 @@ def extract_imagenet_logit_baseline(
         sp_values = torch.empty((total_rows, k_eff), dtype=torch.uint8)
         sp_vmin = torch.empty((total_rows,), dtype=torch.float16)
         sp_span = torch.empty((total_rows,), dtype=torch.float16)
+        err_sum, err_n = torch.zeros(num_classes, num_classes, dtype=torch.float64), torch.zeros(num_classes, dtype=torch.float64)
         for batch in loader:
             if crop_mode == "center_1view":
                 imgs, _, idx, _ = batch
@@ -2773,6 +2787,10 @@ def extract_imagenet_logit_baseline(
             sp_values[flat_i] = sub_pk["values"]
             sp_vmin[flat_i] = sub_pk["vmin"]
             sp_span[flat_i] = sub_pk["span"]
+            if repaired:
+                top = sub_pk["indices"][:, 0].long()  # torch.topk sorts, so the first index is the top class
+                err_sum.index_add_(0, top, (lg_b - unpack_sparse_topk(sub_pk)).double())
+                err_n.index_add_(0, top, torch.ones(len(top), dtype=torch.float64))
         pack = {
             "mode": "sparse_int8",
             "indices": sp_indices,
@@ -2782,6 +2800,8 @@ def extract_imagenet_logit_baseline(
             "shape": (total_rows, num_classes),
             "num_crops": M,
         }
+        if repaired:
+            pack["class_logits"] = quantize_fingerprints((err_sum / err_n.clamp(min=1)[:, None]).float(), mode="int8")
     else:
         # Store FP16 logits (2x lower RAM than FP32) and guard against full-ImageNet host OOM
         logits_fp16 = torch.empty((N, M, num_classes) if is_3d else (N, num_classes), dtype=torch.float16)
@@ -3070,9 +3090,9 @@ def _resolve_or_extract_artifact(
             tag=tag, img_size=img_size, num_classes=num_classes, label_remap=label_remap,
             teacher_model=teacher_model,
         )
-    if method == "sparse_topk_logits":
+    if method in SPARSE_LOGIT_METHODS:
         return extract_imagenet_logit_baseline(
-            data_dir, work_dir, codec="sparse_topk", top_m=top_m,
+            data_dir, work_dir, codec="sparse_topk", top_m=top_m, repaired=(method == "sparse_topk_repaired_logits"),
             crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed,
             batch_size=batch_size, num_workers=num_workers, subset_indices=subset_indices,
             tag=tag, img_size=img_size, num_classes=num_classes, label_remap=label_remap,
@@ -3173,7 +3193,7 @@ def train_imagenet_student(
         "residual_readout_zkd", "residual_readout_dkd",
         "residual_unified_zkd", "residual_unified_dkd",
     )
-    if method in offline_feature_methods or method in ("mixed_bit_logits", "sparse_topk_logits", *VQ_LOGIT_METHODS):
+    if method in offline_feature_methods or method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS):
         assert sketch_path is not None and os.path.exists(sketch_path), f"Missing artifact file: {sketch_path}"
         sk = torch.load(sketch_path, map_location="cpu", weights_only=False)
         exp_n, exp_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=train_subset_indices)
@@ -3217,8 +3237,10 @@ def train_imagenet_student(
             }
         elif method == "mixed_bit_logits":
             mixed_rt = _prepare_mixed_bit_runtime(sk["pack"], device=device)
-        elif method == "sparse_topk_logits":
-            sparse_pack = sk["pack"]
+        elif method in SPARSE_LOGIT_METHODS:
+            sparse_pack = dict(sk["pack"])
+            if "class_logits" in sparse_pack:
+                sparse_pack["class_rows"] = dequantize_fingerprints(sparse_pack["class_logits"], device=device)
         elif method in VQ_LOGIT_METHODS:
             vq_rt = _prepare_vq_logit_runtime(sk["pack"], device=device)
     elif method in ("sp_online", "kd_online", "zkd_online"):
@@ -3235,7 +3257,7 @@ def train_imagenet_student(
     use_fkd_aug = (
         (train_aug == "fkd")
         or (method == "baseline_fkd" and crop_mode == "fkd_kcrop")
-        or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits", "sparse_topk_logits") + VQ_LOGIT_METHODS) and crop_mode == "fkd_kcrop")
+        or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS) and crop_mode == "fkd_kcrop")
     )
     if use_fkd_aug:
         train_ds: Dataset = FKDCropTrainImageFolder(
@@ -3310,7 +3332,7 @@ def train_imagenet_student(
     run_cfg = {
         "method": method,
         "artifact": artifact_id,
-        "crop_mode": crop_mode if method in (offline_feature_methods + ("mixed_bit_logits", "sparse_topk_logits") + VQ_LOGIT_METHODS) else ("fkd_kcrop" if use_fkd_aug else "standard_rrc"),
+        "crop_mode": crop_mode if method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS) else ("fkd_kcrop" if use_fkd_aug else "standard_rrc"),
         "train_aug": "fkd" if use_fkd_aug else "standard",
         "num_crops": num_crops if use_fkd_aug else 1,
         "crop_seed": crop_seed if use_fkd_aug else 0,
@@ -3526,7 +3548,7 @@ def train_imagenet_student(
                         loss = ce + warm * dkd_loss_fn(logits_f, t_z, targets, T=1.0, alpha=1.0, beta=2.0)
                     else:
                         loss = ce + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
-                elif method == "sparse_topk_logits":
+                elif method in SPARSE_LOGIT_METHODS:
                     assert sparse_pack is not None
                     t_z = _unpack_batch_sparse_logits(sparse_pack, idx, device, crop_k=crop_k)
                     if logit_loss == "dkd":

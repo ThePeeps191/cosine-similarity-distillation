@@ -29,7 +29,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from scripts.predict_student_ranking import _load, _mixed, _readout  # noqa: E402
 from scripts.verify_icml_theory import stratified_split_indices  # noqa: E402
-from simhash_csd.core import (  # noqa: E402
+from ctq_kd.core import (  # noqa: E402
     logit_standardize, pack_resid_sparse_topk, pack_sparse_topk, unpack_resid_sparse_topk, unpack_sparse_topk,
 )
 

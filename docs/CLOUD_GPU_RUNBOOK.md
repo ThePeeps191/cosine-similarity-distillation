@@ -47,6 +47,18 @@ The paper splits the error of a stored target table into a part that every image
 
    `alloc_logits` and `rvq_logits` have exactly the same size, 4 bytes per row and four tables of 256 INT8 rows. `rvq_wide_logits` adds 576 rows and `alloc_repaired_logits` adds 1000. Lock the student predictions before this step. Runs resume from their last checkpoint if the session ends. The official validation set is evaluated only after the last epoch.
 
+   Then the most common stored target, a top-5 cache (19 bytes per image), as stored and repaired by its own top class without labels:
+
+   ```bash
+   for M in sparse_topk_logits sparse_topk_repaired_logits; do
+     python scripts/run_imagenet_colab.py --stage both --method "$M" --sparse-top-m 5 --crop-mode center_1view \
+         --data-dir "$IMAGENET_DIR" --work-dir "$WORK_DIR/imagenet_topk" --local-ckpt-dir "$LOCAL_CKPT" \
+         --num-workers 4 --max-hours 11.0 --tf32 --seed 42
+   done
+   ```
+
+   On CIFAR-100 the repair added 1.17 and 2.45 points to a top-3 cache (`artifacts/prereg_topk_repair.json`).
+
 4. **More seeds** only if a gap that matters is below about one point.
 
 ## Exact Full-ImageNet-1K Storage Budgets ($N = 1{,}281{,}167$, $K = 1{,}000$, $d = 512$)

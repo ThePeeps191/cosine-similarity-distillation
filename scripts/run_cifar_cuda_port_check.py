@@ -50,9 +50,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from simhash_csd.config import Config
-from simhash_csd.trainer import prepare_teacher_cache, train_student, train_teacher_model
-from simhash_csd.utils import set_seed
+from ctq_kd.config import Config
+from ctq_kd.trainer import prepare_teacher_cache, train_student, train_teacher_model
+from ctq_kd.utils import set_seed
 
 
 # Exact Apple M6 MPS reference values (legacy Table 2 BF16 + ICML FP32 methods)

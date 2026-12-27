@@ -1,6 +1,232 @@
-% ============================================================================
-% Complete Theoretical Statements, Proofs & Exact Storage Ledger (Appendices A--E)
-% ============================================================================
+\section{Shared Error: Proof of Theorem~\ref{thm:shared}}
+\label{app:shared}
+
+\begin{proof}
+Write $B$ and $\Xi$ for the $N$-row matrices of $b_{y_i}$ and $\xi_i$. The columns of $B$ are constant on classes, so $PB = B$, and every class sum of $\Xi$ is zero, so $P\Xi = 0$. Hence $\langle B, \Xi\rangle = 0$, and the two parts add up.
+
+\emph{Part (1).} The functions constant on classes lie in the student's space, so $HB = B$, and $\langle HB, H\Xi\rangle = \langle HB, \Xi\rangle = \langle B, \Xi\rangle = 0$. This gives $\|H(B+\Xi)\|_F^2 = \|B\|_F^2 + \|H\Xi\|_F^2$. For random signs let $D = \operatorname{diag}(s_i)$ with a uniformly random balanced assignment in every class, independent between classes. Then $PDB = 0$, so $HDB = (H-P)DB$. Balanced signs have $\mathbb{E}\,s_i s_j = -1/(n-1)$ for $i \ne j$ in one class and $0$ for different classes. With $M = H - P$, which is a projection because $HP = PH = P$,
+\begin{equation*}
+    \mathbb{E}\|MDB\|_F^2 = \sum_c \|b_c\|^2\, \mathbb{E}\, s_c^\top M_{cc} s_c = \sum_c \|b_c\|^2 \Big( \tfrac{n}{n-1}\operatorname{tr} M_{cc} - \tfrac{1}{n-1} \mathbf{1}^\top M_{cc}\mathbf{1} \Big),
+\end{equation*}
+where $s_c$ and $M_{cc}$ are restricted to class $c$. Since $MP = 0$, the indicator of class $c$ lies in the kernel of $M$, and $\mathbf{1}^\top M_{cc}\mathbf{1} = 0$. Finally $\sum_c \operatorname{tr} M_{cc} = \operatorname{tr} H - \operatorname{tr} P = p - K$.
+
+\emph{Part (2).} The class means $\hat\mu_c$ of the decoded targets lie in the same affine subspace $\mathcal{A}$, and $b_c = \hat\mu_c - \mu_c$. Therefore $E_{\mathrm{sh}} \ge \sum_c p_c \operatorname{dist}(\mu_c, \mathcal{A})^2$. The best affine subspace of dimension $m$ for the weighted points $\mu_c$ passes through their mean along the top $m$ eigenvectors of the between-class covariance, and leaves $\sum_{j>m}\lambda_j$. Projecting the targets on that subspace attains the bound. A scalar code decodes to a fixed affine image of $r$ coordinates. An additive code with word matrices $W_1,\dots,W_s$ decodes into $\sum_t w_{t1} + \operatorname{span}\{w_{tj} - w_{t1}\}$, whose dimension is at most $s(k-1)$. The class means span at most $K-1$ dimensions, so that $\lambda_j = 0$ for $j \ge K$.
+
+\emph{Part (3).} $\hat z_i - b_{y_i} - z_i = \xi_i$.
+\end{proof}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Shared error of class-blind codes, as a share of the energy of the centered logits (training rows).} ``Bound'' is Theorem~\ref{thm:shared}(2) for the number of directions used. For residual VQ with $256$ words it is zero.}
+\label{tab:floor}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+ & Between- & \multicolumn{2}{c}{Scalar, 4 B} & \multicolumn{2}{c}{Allocated, 4 B} & Scalar & \multicolumn{2}{c}{Residual VQ} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){8-9}
+Network & class share & Bound & Shared & Bound & Shared & 16 B & 1 B & 4 B \\
+\midrule
+Our R32$\times$4 & 0.87 & 0.312 & 0.330 & 0.190 & 0.268 & 0.039 & 0.0000 & 0.0004 \\
+Our R56 & 0.70 & 0.141 & 0.157 & 0.081 & 0.121 & 0.020 & 0.0001 & 0.0007 \\
+\midrule
+ResNet-20 & 0.61 & 0.075 & 0.093 & 0.043 & 0.070 & 0.019 & 0.0077 & 0.0016 \\
+ResNet-32 & 0.64 & 0.102 & 0.118 & 0.057 & 0.089 & 0.019 & 0.0025 & 0.0008 \\
+ResNet-44 & 0.67 & 0.130 & 0.144 & 0.067 & 0.112 & 0.019 & 0.0006 & 0.0007 \\
+ResNet-56 & 0.69 & 0.153 & 0.166 & 0.073 & 0.123 & 0.019 & 0.0001 & 0.0007 \\
+VGG-11 & 0.92 & 0.085 & 0.124 & 0.031 & 0.099 & 0.045 & 0.0000 & 0.0001 \\
+VGG-13 & 0.93 & 0.093 & 0.127 & 0.029 & 0.093 & 0.045 & 0.0000 & 0.0001 \\
+VGG-16 & 0.98 & 0.036 & 0.094 & 0.005 & 0.083 & 0.068 & 0.0000 & 0.0000 \\
+VGG-19 & 0.98 & 0.003 & 0.068 & 0.007 & 0.024 & 0.071 & 0.0000 & 0.0000 \\
+MobileNetV2 0.5 & 0.63 & 0.124 & 0.136 & 0.067 & 0.105 & 0.016 & 0.0020 & 0.0008 \\
+MobileNetV2 1.0 & 0.70 & 0.190 & 0.204 & 0.119 & 0.163 & 0.021 & 0.0000 & 0.0007 \\
+ShuffleNetV2 0.5 & 0.55 & 0.085 & 0.100 & 0.055 & 0.080 & 0.016 & 0.0095 & 0.0028 \\
+ShuffleNetV2 1.0 & 0.67 & 0.207 & 0.222 & 0.128 & 0.176 & 0.025 & 0.0000 & 0.0008 \\
+ShuffleNetV2 2.0 & 0.80 & 0.326 & 0.342 & 0.207 & 0.275 & 0.046 & 0.0000 & 0.0007 \\
+RepVGG-A0 & 0.83 & 0.294 & 0.311 & 0.176 & 0.244 & 0.033 & 0.0000 & 0.0007 \\
+RepVGG-A2 & 0.92 & 0.387 & 0.407 & 0.247 & 0.346 & 0.060 & 0.0000 & 0.0003 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Numerical check.} We projected the error of the rank-16 class-blind table on the features of a student trained without a teacher, together with the class indicators ($p = 356$ for ResNet-8$\times$4 and $164$ for ResNet-20). The decomposition of part (1) holds to rounding error. With random signs, $0.0057$ and $0.0014$ of the shared error remain, and $(p-K)/N$ is $0.0057$ and $0.0014$. The bound of part (2) holds for all codes and networks of Table~\ref{tab:floor}.
+
+\paragraph{Other groupings.}
+Part~(3) holds for any grouping $g$ of the images that the decoder knows. Storing $\mathbb{E}_N[e_i \mid g_i]$ for each group and subtracting it lowers the squared error by exactly $\mathbb{E}_N\|\mathbb{E}_N[e_i \mid g_i]\|^2$, because a conditional mean is an orthogonal projection. Before INT8 rounding, no grouping can raise the error. Suppose the groups are labels of $K$ equally frequent classes, and a fraction $\pi$ of them is replaced by another class drawn uniformly. With $a = \pi K/(K-1)$, group $c$ has the expected mean error $(1-a)\,b_c + a\,\bar b$, where $\bar b$ is the average of the $b_c$. The reduction is therefore
+\begin{equation}
+\label{eq:wrong}
+    (1-a)^2 \big(E_{\mathrm{sh}} - \|\bar b\|^2\big) + \|\bar b\|^2,
+\end{equation}
+up to sampling noise in the group means. For the class-blind scalar codes $\|\bar b\|^2$ is less than $1\%$ of the shared error, and the formula gives $0.808$, $0.486$ and $0.245$ of the full reduction at $\pi = 10\%$, $30\%$ and $50\%$. We measure $0.809$, $0.487$ to $0.491$ and $0.247$ to $0.252$ on training images. Table~\ref{tab:groups} lists Z-KL for all groupings. This analysis was added late in the project and trains no student.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Which groups the repair may use.} Z-KL before the repair, with one correction for all images, and with one INT8 row per group. Groups are the labels, labels of which some are wrong, or the class with the largest decoded value, which needs no label. Corrections are computed on the rows they are applied to, as they would be for a stored table. The held-out rows were not used to fit the teacher or the code, and hold $50$ images per class.}
+\label{tab:groups}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+ & & One & & \multicolumn{3}{c}{Labels, wrong for} & Decoded \\
+\cmidrule(lr){5-7}
+Table & Stored & vector & Labels & $10\%$ & $30\%$ & $50\%$ & top class \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{ResNet-32$\times$4, training images (teacher top-1 $100.0\%$)}} \\
+Scalar, 4 B & 0.950 & 0.949 & 0.057 & 0.192 & 0.437 & 0.649 & 0.193 \\
+Scalar, allocated, 4 B & 0.770 & 0.768 & 0.067 & 0.180 & 0.377 & 0.544 & 0.082 \\
+Top-3 & 0.785 & 0.730 & 0.075 & 0.118 & 0.240 & 0.409 & 0.075 \\
+Top-6 & 0.469 & 0.435 & 0.055 & 0.083 & 0.161 & 0.262 & 0.055 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-32$\times$4, held-out images (teacher top-1 $78.2\%$)}} \\
+Scalar, 4 B & 0.679 & 0.678 & 0.228 & 0.288 & 0.407 & 0.515 & 0.307 \\
+Scalar, allocated, 4 B & 0.560 & 0.559 & 0.198 & 0.248 & 0.349 & 0.436 & 0.207 \\
+Top-3 & 0.779 & 0.708 & 0.188 & 0.233 & 0.340 & 0.462 & 0.160 \\
+Top-6 & 0.427 & 0.391 & 0.122 & 0.150 & 0.212 & 0.279 & 0.107 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-56, training images (teacher top-1 $99.9\%$)}} \\
+Scalar, 4 B & 0.260 & 0.260 & 0.094 & 0.121 & 0.169 & 0.208 & 0.150 \\
+Scalar, allocated, 4 B & 0.221 & 0.221 & 0.102 & 0.123 & 0.158 & 0.186 & 0.124 \\
+Top-3 & 1.283 & 0.992 & 0.180 & 0.241 & 0.378 & 0.555 & 0.180 \\
+Top-6 & 0.732 & 0.599 & 0.142 & 0.185 & 0.280 & 0.390 & 0.142 \\
+\multicolumn{8}{@{}l}{\emph{ResNet-56, held-out images (teacher top-1 $73.3\%$)}} \\
+Scalar, 4 B & 0.238 & 0.237 & 0.133 & 0.148 & 0.177 & 0.202 & 0.168 \\
+Scalar, allocated, 4 B & 0.207 & 0.206 & 0.130 & 0.142 & 0.163 & 0.180 & 0.145 \\
+Top-3 & 1.185 & 0.899 & 0.265 & 0.317 & 0.432 & 0.564 & 0.230 \\
+Top-6 & 0.667 & 0.548 & 0.199 & 0.235 & 0.311 & 0.391 & 0.177 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{The Value of a Label}
+\label{app:value}
+
+Let $X$ be a teacher feature vector and $Y$ its class label, known to the encoder and to the student's data loader. For a family of codes, let $B(D)$ be the smallest number of bits per image at which it reaches distortion $D$ without the label. We let the code use the label in one way: the encoder subtracts the class mean and the decoder adds it back. If the family then reaches $D$ with $b$ bits, we call $B(D) - b$ the \emph{value of the label} at that point. Shared parameters such as codebooks are not counted here. Figure~\ref{fig:total} includes them.
+
+Two families cover most practical codes. An \emph{additive vector code} with $s$ stages stores $s$ indices and reconstructs the sum of the chosen words, one from each of $s$ codebooks of $k$ words. One further codebook may be smaller, so that every whole number of bits is available. A \emph{scalar code} projects on $q$ directions and quantizes each coordinate with $\beta$ bits. Distortion is squared error relative to the energy of centered $X$. Let $\eta_q$ be the share of that energy in the $q$ leading principal components, and let $q(D) = \min\{q : \eta_q \ge 1 - D\}$.
+
+\begin{theorem}[Value of a Label]
+\label{thm:value}
+Let $Y$ take $K \ge 2$ values.
+\begin{enumerate}\setlength{\itemsep}{1pt}
+    \item \textbf{Ideal codes.} The rate-distortion functions satisfy $0 \le R_X(D) - R_{X\mid Y}(D) \le I(X;Y) \le \log_2 K$.
+    \item \textbf{Additive vector codes.} Let $k \ge 2$ be a power of two and $m = \big\lceil \tfrac{K-1}{k-1} \big\rceil$. With optimized codebooks and assignments, the value of the label at $s$ full stages is at most
+    \begin{equation}
+    \label{eq:cap}
+        V_{\max} = (m-1)\log_2 k + \big\lceil \log_2\!\big(K - (m-1)(k-1)\big) \big\rceil
+    \end{equation}
+    bits, and at least $\log_2 k\,\big(\lceil q(D)/(k-1) \rceil - s\big)$ bits when only full stages are used. For every $K$, $k$ and $s$ there is a source whose value equals $V_{\max}$.
+    \item \textbf{Scalar codes.} Without the label, distortion $D$ needs at least $q(D)$ directions. If $r$ directions suffice with the label, the value is at least $\beta\,(q(D) - r)$ bits.
+\end{enumerate}
+\end{theorem}
+
+Part (1) is classical~\citep{gray1972conditional,gray1973new,park2026prismquant}. Parts (2) and (3) count dimensions (proof below). One codebook of $k$ words costs $\log_2 k$ bits and lets the reconstruction move in $k-1$ new directions, enough to place the means of $k-1$ further classes. One scalar coordinate costs $\beta$ bits and adds a single direction. When $k \ge K$, one word names the class and $V_{\max} = \lceil \log_2 K \rceil$, essentially the ideal value. When $k < K$ several stages are needed and $V_{\max}$ grows roughly like $\tfrac{K}{k}\log_2 k$. It is a worst-case bound: the value on a given source can be smaller, and codebooks that are not optimized can exceed it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_value.pdf}
+\caption{\textbf{Bits saved by the label.} (a)~Distortion against rate with and without the label. The arrow is the label's value to the scalar code at one distortion. (b)~The value at each rate, for a scalar code with optimized bit allocation and for residual vector quantization with 256 codewords per stage. (c)~Value of the label to residual vector quantization, on held-out rows, as the codebook size $k$ or the class count $K$ changes. Dashes mark $V_{\max}$ from Theorem~\ref{thm:value}, which holds for optimized codebooks. Ours are fitted greedily and can exceed it.}
+\label{fig:value}
+\end{figure}
+
+\paragraph{Measurements.}
+We compare residual vector quantization, an additive code whose codebooks are fitted one stage at a time by $k$-means, with two scalar codes on principal components. The \emph{allocated} scalar code distributes its bits greedily over coordinates. The \emph{2-bit} scalar code rotates the leading $r$ components at random and spends two bits on each. We trace them on two CIFAR-100 teachers, at seven rates from $8$ to $32$ bits and with no interpolation between operating points (Figure~\ref{fig:value}). Residual vector quantization with 256-word codebooks gains $4$ to $7$ bits from the label, close to the $6.64$ bits that name one of $100$ classes. The allocated scalar code gains $44$ to $45$ bits on ResNet-56 and $146$ to $149$ on ResNet-32$\times$4. For the 2-bit code, part (3) guarantees at least $26$ and $86$ bits at ranks $2$, $4$, $8$ and $16$. The measured values are at least $42$ and $164$. Part of this is the noise floor of two bits per coordinate: at rank $16$ on ResNet-32$\times$4 the class-blind code does not reach the target at any rank.
+
+\paragraph{Public networks.}
+We repeated the measurement on $15$ CIFAR-100 classifiers trained by others~\citep{chen2020cifarmodels}, with criteria fixed in advance (Table~\ref{tab:value_external}). On every network, at the same seven rates, the label is worth $3$ to $7$ bits to the residual quantizer, with a median of $5$. Over all budgets from $8$ to $32$ bits the range is $2$ to $7$. To the bit-allocated scalar code it is worth $28$ to $246$ bits, with a median of $69$. The scalar value grows with collapse: its rank correlation with the between-class share of energy is $0.92$ across networks. VGG-11 and VGG-13 fall below the trend. Their guaranteed minimum from part (3) is also low, which means that fewer dimensions hold their class means. The value to the vector quantizer hardly changes.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Value of the label in bits as codewords run short.} Medians over rates, on rows not used for fitting. $V_{\max}$ is the bound of Theorem~\ref{thm:value} for optimized codebooks. ``Not reached'': the class-blind code did not catch up within our budget.}
+\label{tab:codewords}
+\footnotesize
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+Classes $K$ & Words $k$ & $V_{\max}$ & R56 & R32$\times$4 \\
+\midrule
+100 & 1024 & 7 & 3 & 2 \\
+100 & 256 & 7 & 6 & 5 \\
+100 & 128 & 7 & 7 & 7 \\
+100 & 64 & 12 & 13 & 14 \\
+100 & 32 & 18 & 21 & 29 \\
+100 & 16 & 28 & 27 & not reached \\
+\midrule
+50 & 32 & 10 & 11 & 11 to 12 \\
+25 & 32 & 5 & 5 & 5 to 6 \\
+10 & 32 & 4 & 2 & 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Codewords against classes.}
+$V_{\max}$ jumps once a codebook has fewer words than there are classes, and so do the measurements. We varied the codebook size with all $100$ classes, and the class count with $32$ words, and measured the value on rows not used for fitting (Table~\ref{tab:codewords} and Figure~\ref{fig:value}c). In each setting it is nearly constant over rates. With several words per class it falls below $\log_2 K$. With fewer words than classes it rises to $27$ bits and beyond. Our codebooks are fitted greedily and evaluated on new rows, so they are not covered by the bound and exceed it in places, by as much as $29$ against $18$. The lower bound of part (2) is much weaker on these features. The agreement with $V_{\max}$ is therefore an empirical finding and not a consequence of the theorem.
+
+Standard vector quantizers use $256$ words per stage~\citep{jegou2011pq,huijben2024qinco}. For $1000$ classes $V_{\max}$ is then $32$ bits, against $10$ for an ideal code.
+
+\paragraph{Proof of Theorem~\ref{thm:value}.}
+
+\begin{proof}
+(1) Ignoring $Y$ is allowed, so $R_{X\mid Y}(D) \le R_X(D)$. Take any test channel feasible for the conditional problem and marginalize over $Y$ given $X$. The distortion is unchanged and
+\begin{equation}
+    I(X;\hat X) \le I(X; Y, \hat X) = I(X;Y) + I(X;\hat X \mid Y).
+\end{equation}
+Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H(Y) \le \log_2 K$.
+
+(2) \emph{Upper bound.} Let $\mu_1,\dots,\mu_K$ be the class means. Use $m-1$ codebooks of $k$ words and one of $K - (m-1)(k-1) \le k$ words. Each of the first $m-1$ holds the zero vector and the differences $\mu_c - \mu_K$ for $k-1$ classes $c < K$. The last holds the zero vector and the differences for the remaining $K - 1 - (m-1)(k-1)$ classes. Add $\mu_K$ to every word of one codebook. A row of class $c < K$ takes its difference from the codebook that holds it and zero from the others, and a row of class $K$ takes zero everywhere, so the $m$ words sum to the class mean. Append the optimal $s$-stage code for $X - \mathbb{E}[X \mid Y]$, whose codebooks are shared by all classes. The result is an additive code for $X$ with the distortion of the conditioned code and $V_{\max}$ more bits. The encoder does not need the label, because choosing the nearest sum of words cannot do worse than these assignments. If only full stages are allowed, $m\log_2 k$ replaces $V_{\max}$. The same argument, with the $m$ full stages placed first, gives $m \log_2 k$ at budgets that end in a partial stage.
+
+\emph{Lower bound.} The sums of one word from each of $n$ codebooks of $k$ words lie in an affine subspace of dimension at most $n(k-1)$: fix one reference word per codebook, and every sum is the sum of references plus one difference per codebook. For centered $X$ the best affine subspace of dimension $q$ leaves distortion $1-\eta_q$, so reaching $D$ needs $n(k-1) \ge q(D)$.
+
+\emph{Sharpness.} Let $X$ be the direct sum of the $K$ vertices of a regular simplex, indexed by a uniform $Y$, and $s$ independent centered simplices with $k$ vertices each. With the label, $s$ stages reach zero distortion. Without it, zero distortion requires the sums of words to contain the support of $X$, whose affine dimension is $K - 1 + s(k-1)$. A code with $n$ full stages and a last codebook of $w \le k$ words spans at most $n(k-1) + w - 1$ dimensions, so it needs $n \ge s + m - 1$, and $w \ge K - (m-1)(k-1)$ when $n = s+m-1$.
+
+(3) A scalar code of rank $q$ reconstructs in a subspace of dimension $q$, so its distortion is at least $1-\eta_q$ whatever its quantizer. Reaching $D$ without the label needs $q \ge q(D)$ and at least $\beta\,q(D)$ bits. With the label it used $\beta r$.
+\end{proof}
+
+\paragraph{What the measurements do and do not show.}
+Part (1) and the upper bound in part (2) concern optimal codes. Our residual quantizer is fitted greedily by $k$-means, one stage at a time, so its measured value may exceed either bound, and a value below $\log_2 K$ does not show that the code is close to optimal. A code with $k = 256$ and a rate that is not a multiple of $8$ bits uses a smaller last codebook. Class means and shared codebooks are not counted in bits per row. For $N = 50{,}000$ and four stages, logit codebooks take about $100$\,KiB, half the size of the row codes, and Section~\ref{sec:students} compares total sizes. In Figure~\ref{fig:value}(a,b) the codebooks are fitted on the rows they encode, as they would be when the table is built. In Figure~\ref{fig:value}(c) they are fitted on $30{,}000$ rows and evaluated on the other $15{,}000$. The greedy bit allocation assigns one bit at a time, up to six per coordinate, to the coordinate with the largest predicted Gaussian gain.
+
+\paragraph{Public networks.}
+Table~\ref{tab:value_external} lists the networks behind Appendix~\ref{app:value}. Features with more than $256$ dimensions are first projected on their $256$ leading principal components, which drops at most $4.5\%$ of the energy, and distortion is measured within that subspace. Before measuring at one-bit resolution we required that (W1) the value for the residual quantizer be at most $\log_2 256 = 8$ bits everywhere with a median below $\log_2 100$, (W2) the value for the bit-allocated scalar code exceed $8$ bits everywhere, and (W3) the bound of part (3) never exceed the measured value of the 2-bit code. All three hold. They replace an earlier version that interpolated between 8-bit stages, under which we had seen two of the networks.
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Bits saved by the label on 15 public CIFAR-100 networks}, ordered by within-class energy share. Ranges are over rates of $8$ to $32$ bits with the label. The last column is the guaranteed minimum of Theorem~\ref{thm:value}(3) for two bits per coordinate at ranks 2 to 16.}
+\label{tab:value_external}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Network & Within-class energy & Residual VQ & Scalar, allocated & Bound, 2-bit scalar \\
+\midrule
+ShuffleNetV2 $0.5\times$ & 0.575 & 4 to 6 & 31 to 33 & 18 to 28 \\
+ResNet-20 & 0.460 & 4 to 6 & 28 to 29 & 14 to 24 \\
+MobileNetV2 $0.5\times$ & 0.456 & 4 to 7 & 41 to 42 & 26 to 36 \\
+ResNet-32 & 0.420 & 4 to 6 & 35 & 18 to 30 \\
+ShuffleNetV2 $1.0\times$ & 0.388 & 4 to 7 & 68 to 71 & 48 to 58 \\
+ResNet-44 & 0.385 & 4 to 7 & 40 to 41 & 22 to 36 \\
+MobileNetV2 $1.0\times$ & 0.357 & 4 to 7 & 59 to 62 & 38 to 52 \\
+ResNet-56 & 0.356 & 4 to 6 & 44 to 45 & 26 to 38 \\
+ShuffleNetV2 $2.0\times$ & 0.220 & 4 to 7 & 126 to 129 & 84 to 98 \\
+RepVGG-A0 & 0.193 & 4 to 7 & 122 to 128 & 74 to 88 \\
+VGG-11 & 0.116 & 3 to 6 & 65 to 85 & 16 to 38 \\
+VGG-13 & 0.101 & 3 to 6 & 70 to 90 & 16 to 40 \\
+RepVGG-A2 & 0.086 & 4 to 7 & 214 to 215 & 122 to 140 \\
+VGG-16 & 0.031 & 3 to 6 & 153 to 207 & 72 to 92 \\
+VGG-19 & 0.023 & 3 to 7 & 192 to 246 & 104 to 110 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Price of a state.}
+If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, then $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters.
+
+
+\section{Conditioned Scalar Codes at Low Rates}
+\label{app:lowrate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig3_lowrate.pdf}
+\caption{\textbf{Low-rate coding on ResNet-32$\times$4 (training rows).} (a)~The two terms of Theorem~\ref{thm:prepca}; the percentage is the share of omitted centroid energy. (b)~Total predictive distortion. Storing class means and nothing else already beats Global and Post-PCA at 8 bytes or less. (c)~Within-class $R^2$ of the logits, where class means score zero by construction and Post-PCA is close to Pre-PCA.}
+\label{fig:lowrate}
+\end{figure}
+
+An INT8 copy of the projected classifier (at most $0.25$\,B per image on CIFAR-100) lets the decoder produce all $K$ logits from the feature code. At $r=16$ on ResNet-32$\times$4, about $4$\,B per image, training Z-KL is $0.950$ for Global, $0.854$ for Post-PCA and $0.0454$ for Pre-PCA. Two controls put this in context. A table of class means alone reaches $0.090$, so most of the improvement comes from the means. On held-out images this teacher misclassifies $21.8\%$ of inputs, the label often names the wrong mean, and the advantage of Pre-PCA over Global falls to $1.6\times$. Students train on the training rows, but a teacher that does not interpolate its training set will gain less. The first term of Theorem~\ref{thm:prepca} vanishes by $r = 124$, where Post-PCA and Pre-PCA perform alike (Figure~\ref{fig:lowrate}a). A $256$-way $k$-means index with rank-12 scalar residuals, which needs no label, matches the label-conditioned scalar code ($0.046$ against $0.045$).
 
 \section{Exact Conditional Distortion, PCA Truncation, and Pre-PCA Residual Subspaces}
 \label{app:cond_distortion}
@@ -62,63 +288,6 @@ where $\rho_{\mathrm{full}} = \mathbb{E}_N\|x_i - \tilde{M}_{y_i}\|_2^2$ include
 \subsection{Centroid Scaling}
 For $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, Lemma~\ref{lem:emp_orth} gives $\mathbb{E}_N\|h_i(\alpha)\|_2^2 = \eta_r[\rho_r + \alpha^2(1-\rho_r)]$ and $\rho_r(\alpha) = \rho_r / [\rho_r + \alpha^2(1-\rho_r)]$. With exact centroids, residual MSE does not depend on $\alpha$. Global input energy grows with $\alpha^2$, but global \emph{distortion} need not be monotone for every distribution, because it depends on where coordinates fall relative to the thresholds. The monotone growth in Figure~\ref{fig:mechanism}(b) is a measurement on these features.
 
-\subsection{Value of a Label: Proof of Theorem~\ref{thm:value}}
-\label{app:value}
-
-\begin{proof}
-(1) Ignoring $Y$ is allowed, so $R_{X\mid Y}(D) \le R_X(D)$. Take any test channel feasible for the conditional problem and marginalize over $Y$ given $X$. The distortion is unchanged and
-\begin{equation}
-    I(X;\hat X) \le I(X; Y, \hat X) = I(X;Y) + I(X;\hat X \mid Y).
-\end{equation}
-Taking the infimum gives $R_X(D) \le I(X;Y) + R_{X\mid Y}(D)$, and $I(X;Y) \le H(Y) \le \log_2 K$.
-
-(2) \emph{Upper bound.} Let $\mu_1,\dots,\mu_K$ be the class means. Use $m-1$ codebooks of $k$ words and one of $K - (m-1)(k-1) \le k$ words. Each of the first $m-1$ holds the zero vector and the differences $\mu_c - \mu_K$ for $k-1$ classes $c < K$. The last holds the zero vector and the differences for the remaining $K - 1 - (m-1)(k-1)$ classes. Add $\mu_K$ to every word of one codebook. A row of class $c < K$ takes its difference from the codebook that holds it and zero from the others, and a row of class $K$ takes zero everywhere, so the $m$ words sum to the class mean. Append the optimal $s$-stage code for $X - \mathbb{E}[X \mid Y]$, whose codebooks are shared by all classes. The result is an additive code for $X$ with the distortion of the conditioned code and $V_{\max}$ more bits. The encoder does not need the label, because choosing the nearest sum of words cannot do worse than these assignments. If only full stages are allowed, $m\log_2 k$ replaces $V_{\max}$. The same argument, with the $m$ full stages placed first, gives $m \log_2 k$ at budgets that end in a partial stage.
-
-\emph{Lower bound.} The sums of one word from each of $n$ codebooks of $k$ words lie in an affine subspace of dimension at most $n(k-1)$: fix one reference word per codebook, and every sum is the sum of references plus one difference per codebook. For centered $X$ the best affine subspace of dimension $q$ leaves distortion $1-\eta_q$, so reaching $D$ needs $n(k-1) \ge q(D)$.
-
-\emph{Sharpness.} Let $X$ be the direct sum of the $K$ vertices of a regular simplex, indexed by a uniform $Y$, and $s$ independent centered simplices with $k$ vertices each. With the label, $s$ stages reach zero distortion. Without it, zero distortion requires the sums of words to contain the support of $X$, whose affine dimension is $K - 1 + s(k-1)$. A code with $n$ full stages and a last codebook of $w \le k$ words spans at most $n(k-1) + w - 1$ dimensions, so it needs $n \ge s + m - 1$, and $w \ge K - (m-1)(k-1)$ when $n = s+m-1$.
-
-(3) A scalar code of rank $q$ reconstructs in a subspace of dimension $q$, so its distortion is at least $1-\eta_q$ whatever its quantizer. Reaching $D$ without the label needs $q \ge q(D)$ and at least $\beta\,q(D)$ bits. With the label it used $\beta r$.
-\end{proof}
-
-\paragraph{What the measurements do and do not show.}
-Part (1) and the upper bound in part (2) concern optimal codes. Our residual quantizer is fitted greedily by $k$-means, one stage at a time, so its measured value may exceed either bound, and a value below $\log_2 K$ does not show that the code is close to optimal. A code with $k = 256$ and a rate that is not a multiple of $8$ bits uses a smaller last codebook. Class means and shared codebooks are not counted in bits per row. For $N = 50{,}000$ and four stages, logit codebooks take about $100$\,KiB, half the size of the row codes, and Section~\ref{sec:students} compares total sizes. In Figure~\ref{fig:value}(a,b) the codebooks are fitted on the rows they encode, as they would be when the table is built. In Figure~\ref{fig:value}(c) they are fitted on $30{,}000$ rows and evaluated on the other $15{,}000$. The greedy bit allocation assigns one bit at a time, up to six per coordinate, to the coordinate with the largest predicted Gaussian gain.
-
-\paragraph{Public networks.}
-Table~\ref{tab:value_external} lists the networks behind Section~\ref{sec:worth}. Features with more than $256$ dimensions are first projected on their $256$ leading principal components, which drops at most $4.5\%$ of the energy, and distortion is measured within that subspace. Before measuring at one-bit resolution we required that (W1) the value for the residual quantizer be at most $\log_2 256 = 8$ bits everywhere with a median below $\log_2 100$, (W2) the value for the bit-allocated scalar code exceed $8$ bits everywhere, and (W3) the bound of part (3) never exceed the measured value of the 2-bit code. All three hold. They replace an earlier version that interpolated between 8-bit stages, under which we had seen two of the networks.
-
-\begin{table}[h]
-\centering
-\caption{\textbf{Bits saved by the label on 15 public CIFAR-100 networks}, ordered by within-class energy share. Ranges are over rates of $8$ to $32$ bits with the label. The last column is the guaranteed minimum of Theorem~\ref{thm:value}(3) for two bits per coordinate at ranks 2 to 16.}
-\label{tab:value_external}
-\footnotesize
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-Network & Within-class energy & Residual VQ & Scalar, allocated & Bound, 2-bit scalar \\
-\midrule
-ShuffleNetV2 $0.5\times$ & 0.575 & 4 to 6 & 31 to 33 & 18 to 28 \\
-ResNet-20 & 0.460 & 4 to 6 & 28 to 29 & 14 to 24 \\
-MobileNetV2 $0.5\times$ & 0.456 & 4 to 7 & 41 to 42 & 26 to 36 \\
-ResNet-32 & 0.420 & 4 to 6 & 35 & 18 to 30 \\
-ShuffleNetV2 $1.0\times$ & 0.388 & 4 to 7 & 68 to 71 & 48 to 58 \\
-ResNet-44 & 0.385 & 4 to 7 & 40 to 41 & 22 to 36 \\
-MobileNetV2 $1.0\times$ & 0.357 & 4 to 7 & 59 to 62 & 38 to 52 \\
-ResNet-56 & 0.356 & 4 to 6 & 44 to 45 & 26 to 38 \\
-ShuffleNetV2 $2.0\times$ & 0.220 & 4 to 7 & 126 to 129 & 84 to 98 \\
-RepVGG-A0 & 0.193 & 4 to 7 & 122 to 128 & 74 to 88 \\
-VGG-11 & 0.116 & 3 to 6 & 65 to 85 & 16 to 38 \\
-VGG-13 & 0.101 & 3 to 6 & 70 to 90 & 16 to 40 \\
-RepVGG-A2 & 0.086 & 4 to 7 & 214 to 215 & 122 to 140 \\
-VGG-16 & 0.031 & 3 to 6 & 153 to 207 & 72 to 92 \\
-VGG-19 & 0.023 & 3 to 7 & 192 to 246 & 104 to 110 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\paragraph{Price of a state.}
-If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, then $H(S \mid Y) = h_2(\pi) + \pi\log_2(K-1)$. With no labels, $H(S) \le \log_2 K_c$ for $K_c$ clusters.
-
-% ============================================================================
 \section{Finite-Rank Spherical Quantization Predictor}
 \label{app:spherical}
 
@@ -231,4 +400,261 @@ Let $L = N M$ be the stored row count ($M=1$ for single/averaged views, $M=K_{\m
     S_{\mathrm{Mixed\text{-}Bit}} &= K(K + 2) + m(K + 5) + \lceil L B_{\mathrm{row}}/8 \rceil, \\
     S_{\mathrm{Sparse\text{-}INT8}} &= L(2k + 4) \;\; (K \le 256), \qquad L(3k + 4) \;\; (256 < K \le 32768).
 \end{align}
+
+
+\section{Predictor Details, Training Checkpoints and Static Caches}
+\label{app:checkpoints}
+
+Let $R \in \mathbb{R}^{d\times r}$ have orthonormal columns, $h_i = R^\top x_i$ with retained variance $\eta_r = \mathbb{E}_N\|h_i\|_2^2$, $\mu_c$ the mean of $h_i$ in class $c$, and $\rho_r = \mathbb{E}_N\|h_i - \mu_{y_i}\|_2^2/\eta_r$ the within-class share of projected energy. The stored means $\tilde\mu_c$ have relative error $\varepsilon_\mu \sim 10^{-5}$. $Q$ is the 4-level quantizer and $D(X,Q) = \sum_i\|Q(a_i)-a_i\|_2^2/\sum_i\|a_i\|_2^2$ its normalized distortion.
+
+\paragraph{How much conditioning lowers distortion.}
+At a fixed rank, subtracting class means lowers the quantization error by the ratio of total to within-class energy, corrected for how well one global scale fits the two sets of vectors. The correction depends only on vector norms, because a randomly rotated vector has known coordinate statistics~\citep{vargaftik2022eden,zandieh2025turboquant}. This gives a prediction without fitted parameters (Propositions~\ref{prop:cond_dist} and~\ref{prop:spherical_pred} in Appendix~\ref{app:checkpoints}). On the $15$ public networks its median error is $0.34\%$ and its maximum $1.71\%$ over $41$ settings, against $12.6\%$ and $90.6\%$ for the energy ratio alone (Table~\ref{tab:external}).
+
+\begin{proposition}[Class-Conditional Distortion Identity]
+\label{prop:cond_dist}
+Let $D_G$ and $D_R$ be the normalized distortions of $Q$ on $\{h_i\}$ and on $\{h_i - \tilde\mu_{y_i}\}$. On the fitting set, the projected errors of the two codecs satisfy
+\begin{equation}
+\label{eq:one_law}
+    \mathcal{E}_G = \eta_r D_G, \qquad \mathcal{E}_R = \eta_r(\rho_r + \varepsilon_\mu)D_R, \qquad G_{\mathrm{proj}} = \frac{\mathcal{E}_G}{\mathcal{E}_R} = \frac{D_G}{(\rho_r + \varepsilon_\mu)D_R},
+\end{equation}
+and full-space errors add the common truncation term: $G_{\mathrm{full}} = (1 - \eta_r + \mathcal{E}_G)/(1 - \eta_r + \mathcal{E}_R)$.
+\end{proposition}
+
+Setting $D_G = D_R$ gives $G_{\mathrm{proj}} \approx 1/\rho_r$, which fails for strongly collapsed teachers, whose residual norms are more dispersed than their feature norms. On VGG-19 at rank $16$, $1/\rho_r$ predicts a gain above $50\times$, and the measured gain is $28.1\times$. The next result needs norms only.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig1_mechanism.pdf}
+\caption{\textbf{Why conditioning helps a scalar quantizer.} (a)~Thresholds fitted to all features separate the class centroids. Thresholds fitted to residuals resolve variation within a class. (b)~Rescaling the centroids of real ResNet-32$\times$4 features, $h_i(\alpha) = u_i + \alpha\mu_{y_i}$, changes the error of the global codec from $0.0202$ to $0.418$ and leaves the residual codec at $0.0202$. The trained network sits at $\alpha=1$, a $5.97\times$ gap.}
+\label{fig:mechanism}
+\end{figure}
+
+\begin{proposition}[Finite-Rank Predictor]
+\label{prop:spherical_pred}
+For $r \ge 2$ and $O$ Haar-distributed on $\mathcal{O}(r)$, the expected 2-bit error on $X=\{a_i\}$ with norms $n_i$ and rotation-invariant scale $s$ is $\mathcal{D}_r(X) = \frac{1}{N}\sum_i \Psi_r(n_i; s)$. Here $\Psi_r(0;s) = rs^2\ell_1^2$, and for $n > 0$
+\begin{equation}
+    \Psi_r(n; s) = n^2 + r s^2[\ell_1^2 M_0(z_n) + \ell_2^2(1 - M_0(z_n))] - 2rns[\ell_1 M_1(z_n) + \ell_2(m_r - M_1(z_n))],
+\end{equation}
+where $t$ and $\ell_1, \ell_2$ are the threshold and levels of $Q$, $z_n = \min\{1, ts/n\}$, $M_m(z) = \mathrm{B}_{z^2}(\frac{m+1}{2}, \frac{r-1}{2})/\mathrm{B}(\frac{1}{2}, \frac{r-1}{2})$ and $m_r = M_1(1)$.
+\end{proposition}
+
+The predicted gain is $\hat G = \mathcal{D}_r(\{h_i\})/\mathcal{D}_r(\{h_i-\tilde\mu_{y_i}\})$. It needs norms, a rank and the fixed quantizer constants. Nothing is fitted to observed gains.
+
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Predicted and measured gain of class conditioning at 2 bits.} Training rows, errors averaged over five rotations. Rows marked 50k are the teachers used for final evaluation.}
+\label{tab:law_regimes}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Teacher & $d$ & $K$ & $r$ & $\eta_r$ & $\rho_r$ & $1/\rho_r$ & $\hat{G}$ & $G_{\mathrm{proj}}$ & Error \\
+\midrule
+STL-10 ViT-B/16 & 768 & 10 & 64 & 0.597 & 0.609 & 1.64 & 1.53 & 1.54 & 0.44\% \\
+CIFAR-100 R56 (45k) & 64 & 100 & 60 & 0.997 & 0.353 & 2.83 & 2.66 & 2.67 & 0.39\% \\
+CIFAR-100 R56 (50k) & 64 & 100 & 60 & 0.998 & 0.345 & 2.89 & 2.73 & 2.72 & 0.32\% \\
+STL-10 R56 & 64 & 10 & 60 & 1.000 & 0.263 & 3.80 & 3.57 & 3.57 & 0.23\% \\
+CIFAR-100 R32$\times$4 (45k) & 256 & 100 & 124 & 0.993 & 0.143 & 6.98 & 5.97 & 5.97 & 0.13\% \\
+CIFAR-100 R32$\times$4 (50k) & 256 & 100 & 124 & 0.993 & 0.139 & 7.21 & 6.02 & 6.01 & 0.25\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Static caches.}
+Table~\ref{tab:law_regimes} covers convolutional and transformer teachers. The predictor is within $0.44\%$ on every row, while $1/\rho_r$ overshoots by $6\%$ to $20\%$. Conditioning is worth little where the features are not collapsed: on the pretrained ViT-B/16, $\rho_r = 0.609$ and truncation dominates the error, so the full-space gain is $1.06\times$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig2_predictor.pdf}
+\caption{\textbf{Predicting the gain.} (a)~The gain is not a function of $\mathrm{NC}_1$: on STL-10 between epochs 50 and 75, $\mathrm{NC}_1$ falls threefold while the gain drops from $2.56$ to $2.37$. (b)~The same checkpoints and $15$ public networks against the norm-based predictor. (c)~Relative error of $1/\rho_r$ and of the predictor, with medians.}
+\label{fig:longit}
+\end{figure}
+
+\paragraph{Checkpoints.}
+We then evaluated $23$ checkpoints from three training runs (Figure~\ref{fig:longit}). Neural collapse is usually summarized by $\mathrm{NC}_1 = \frac{1}{K}\operatorname{tr}(\Sigma_W\Sigma_B^+)$, which weights each between-class direction by its inverse eigenvalue. A scalar quantizer responds instead to the ratio of energies $\rho_r$ and to norm dispersion, so the two can disagree. On STL-10 between epochs 50 and 75, $\mathrm{NC}_1$ falls from $2.68$ to $0.90$ while $\rho_r$ rises from $0.405$ to $0.426$, and the gain shrinks. The same happens on CIFAR-100 ResNet-56 between epochs 10 and 25. The predictor follows both reversals. Its relative error over all checkpoints is $0.60\%$ median, $0.87\%$ mean and $3.60\%$ maximum. The corresponding errors of $1/\rho_r$ are $1.95\%$, $3.10\%$ and $16.03\%$, and the predictor is closer on $17$ of $23$ checkpoints.
+
+\section{Corrupted Labels}
+\label{app:corrupted}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig4_state.pdf}
+\caption{\textbf{Conditioning on unreliable labels (ResNet-32$\times$4).} (a)~Z-KL of residual coding relative to Global at $r=124$ as centroids are rescaled and labels corrupted; red cells are failures. (b)~Repairs at $r=16$. A fallback bit limits the damage, and coding the exceptions removes it. (c)~Bits per row spent by the exception index, compared with the conditional entropy of the state.}
+\label{fig:state}
+\end{figure}
+
+\paragraph{Corrupted labels.}
+If a fraction $\pi$ of labels disagrees with the teacher's cluster, uniformly over the other classes, the price is $h_2(\pi) + \pi\log_2(K-1)$, about one bit per row at $\pi = 10\%$. Ignoring the problem is costly, because a wrong centroid pushes the residual outside the quantizer's range. Collapse makes this worse, since the residual scale shrinks relative to centroid separation. Figure~\ref{fig:state}(a) varies both factors in real features. At the trained geometry ($\alpha=1$) residual coding loses to Global once $2\%$ of labels are wrong, and at $\alpha = 2$ it loses at $1\%$. With weak collapse ($\alpha \le 0.5$) it never loses in the tested range. Feature error gives no warning of this: at $5\%$ corruption the residual code still has $2.19\times$ lower feature MSE and $2.1\times$ higher Z-KL.
+
+
+
+A one-bit repair stores, for each row, whether the global code has lower KL. It guarantees the better of the two stored codes on every encoded row, but the rows sent to the global code lose the benefit of conditioning. It is better to pay for the state itself. Our \emph{exception index} computes centroids from the given labels, reassigns each row to its nearest centroid, refits once, and stores the new state only where it differs from the label. At $r=16$ this holds training Z-KL at $0.0454$ from $0\%$ to $40\%$ corruption, where the fallback bit rises to $0.133$ at $10\%$ and $0.452$ at $40\%$ (Figure~\ref{fig:state}b). It costs $1.70$ bits per row at $10\%$ corruption with a plain fixed-length code, against an entropy of $0.98$. The experiment corrupts the conditioning labels of a teacher trained on clean ones, so it tests disagreement between label and cluster, not a teacher that has itself learned noisy labels.
+
+\section{Further Student Experiments}
+\label{app:students}
+
+\subsection{Development Runs and Earlier Predictions}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Development runs (held-out top-1, seed 42).} Sizes include shared tables. The three italic groups at the bottom secure class identity in different ways. Class means are counted as INT8 logits. The ResNet-20 run stored them in FP16 ($20$\,KiB). Blank entries were not run.}
+\label{tab:students_dev}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{R32$\times$4 $\rightarrow$ R8$\times$4} & \multicolumn{2}{c}{R56 $\rightarrow$ R20} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Stored target & Size (KiB) & Z-KL & Top-1 & Z-KL & Top-1 \\
+\midrule
+No teacher & 0 & & 71.48 & & 67.92 \\
+Class means only & 10 & 0.090 & 74.48 & 0.202 & 67.20 \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{Class identity not secured}} \\
+Scalar, class-blind (Global) & 197 & 0.950 & 70.70 & 0.260 & 66.48 \\
+Scalar, label after PCA (Post-PCA) & 199 & 0.854 & 71.44 & 0.216 & 66.28 \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{From the label}} \\
+Scalar, class means kept, blind basis (Mid-PCA) & 207 & 0.048 & 75.08 & 0.081 & \\
+Scalar, label before PCA (Pre-PCA) & 207 & 0.045 & 75.82 & 0.082 & 68.76 \\
+\multicolumn{6}{@{}l}{\emph{From a stored cluster index}} \\
+$k$-means index and scalar residual & 222 & 0.046 &  & 0.089 & 68.56 \\
+\multicolumn{6}{@{}l}{\emph{From a vector codebook}} \\
+Residual VQ, 2 bytes per row & 149 & 0.051 & 74.54 & 0.112 & 68.50 \\
+Residual VQ, 4 bytes per row & 298 & 0.037 & 74.02 & 0.063 & 69.04 \\
+\midrule
+High-rate class-residual scalar & 1538 / 745 & 0.007 & 75.30 & 0.016 & 69.50 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These runs use one or two seeds and the $5{,}000$ held-out images. Intervals and $p$-values cover image sampling only, not training randomness. Pre-PCA and class means both moved by about $1.5$ points between seeds $42$ and $123$ on ResNet-8$\times$4, so single accuracies in Table~\ref{tab:students_dev} are less reliable than those of Table~\ref{tab:students}.
+
+\paragraph{Label after PCA.}
+Post-PCA uses the label but discards the part of the class means outside the retained basis. We see no resolved gain over the class-blind table on either pair ($+0.74$ and $-0.20$ points). Mid-PCA differs from it only in storing the class means at full dimension, and raises ResNet-8$\times$4 from $71.44$ to $75.08$ ($p < 10^{-9}$).
+
+\paragraph{Smaller tables and a cluster index.}
+A label-free residual quantizer of $149$\,KiB, smaller than the class-blind scalar table, gains $3.84$ points over it on ResNet-8$\times$4 and $2.02$ on ResNet-20. We had predicted gains of at least $2$ and $1$ points. On ResNet-20, replacing the label by a $k$-means index costs $0.20$ points ($95\%$ interval $-0.94$ to $1.34$).
+
+\paragraph{Predictions fixed before these runs.}
+We had predicted that Pre-PCA would beat Global by at least one point on ResNet-8$\times$4, which held ($5.12$ points). For ResNet-20 we had predicted that Pre-PCA would beat Post-PCA by less than one point, and this failed ($2.48$). We had predicted that the label-free vector code would beat Global by $3$ and $1$ points, which held ($3.32$ and $2.56$), and that it would finish within $1.1$ points of Pre-PCA on both pairs. This failed on ResNet-8$\times$4 at seed $42$ ($-1.80$). The three seeds of the final experiment do not show such a gap ($+0.26$).
+
+\subsection{Equal-Distortion Targets}
+\label{app:intervention}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Held-out top-1 of the runs in Section~\ref{sec:intervention} and Table~\ref{tab:repaired}, by seed.} All distilled students use weight $9$.}
+\label{tab:runs}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}llrrrrrrr@{}}
+\toprule
+Pair & Target & 456 & 789 & 1000 & 1 & 2 & 3 & Mean \\
+\midrule
+R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher & 71.66 & 72.08 & 71.62 &  &  &  & 71.79 \\
+ & Teacher logits, FP16 & 75.52 & 75.50 & 75.20 &  &  &  & 75.41 \\
+ & Teacher logits $+$ shared error, same sign & 72.18 & 72.38 & 71.74 &  &  &  & 72.10 \\
+ & Teacher logits $+$ shared error, random sign & 70.32 & 70.32 & 70.78 &  &  &  & 70.47 \\
+ & Class means only & 74.56 & 74.42 & 74.28 &  &  &  & 74.42 \\
+ & Scalar, class-blind, allocated, 4 B & 72.18 & 71.58 & 72.04 &  &  &  & 71.93 \\
+ & Scalar, class-blind, allocated, 8 B & 73.64 & 73.64 & 74.48 &  &  &  & 73.92 \\
+ & Scalar, class-blind, allocated, 4 B, repaired & 74.10 & 74.86 & 74.42 &  &  &  & 74.46 \\
+ & Residual VQ, no label, 1 B & 74.04 & 73.70 & 74.10 &  &  &  & 73.95 \\
+ & Top-3 cache, 9 B & 73.56 & 73.60 & 73.24 &  &  &  & 73.47 \\
+ & Top-3 cache, 9 B, repaired & 74.34 & 74.76 & 74.82 &  &  &  & 74.64 \\
+\midrule
+R56 $\rightarrow$ R20 & No teacher & 68.08 & 67.96 & 68.18 &  &  &  & 68.07 \\
+ & Teacher logits, FP16 & 69.94 & 70.02 & 70.04 &  &  &  & 70.00 \\
+ & Teacher logits $+$ shared error, same sign & 68.38 & 67.96 & 68.32 & 68.38 & 68.28 & 67.14 & 68.08 \\
+ & Teacher logits $+$ shared error, random sign & 69.12 & 69.66 & 69.46 & 69.56 & 69.48 & 70.50 & 69.63 \\
+ & Class means only & 66.86 & 67.74 & 67.16 &  &  &  & 67.25 \\
+ & Scalar, class-blind, allocated, 4 B & 68.12 & 67.56 & 68.30 &  &  &  & 67.99 \\
+ & Scalar, class-blind, allocated, 4 B, repaired & 69.48 & 69.24 & 69.66 &  &  &  & 69.46 \\
+ & Residual VQ, no label, 1 B & 67.70 & 67.44 & 67.46 &  &  &  & 67.53 \\
+ & Top-3 cache, 9 B & 65.40 & 66.70 & 66.94 &  &  &  & 66.35 \\
+ & Top-3 cache, 9 B, repaired & 68.66 & 69.02 & 68.72 &  &  &  & 68.80 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Predictions and outcomes.}
+We predicted that random signs would cost less than the same sign by at least $1$ point on ResNet-8$\times$4 and $0.5$ on ResNet-20 with intervals that exclude zero. This holds on ResNet-20 only. We predicted that the same-sign target would be at most half a point above no teacher, which holds on both pairs, and that the random-sign target would have a higher mean than no teacher on both, which holds on ResNet-20 only.
+
+\paragraph{Runs added late.}
+The twelve top-$3$ runs were added after the outcome of the repaired scalar table was known, with their predictions fixed before the first of them started.
+
+\paragraph{Runs that we planned and did not train.}
+A third target, with the sign reversed on a quarter of each class, was meant to test whether a half dose falls between the two. We dropped it on both pairs after seeing the outcomes above and before training any of its students, because it could no longer change what we claim. Six single-seed development runs that belonged to earlier questions were dropped at the same time. Two predictions fixed in advance therefore stay untested, one on label-conditioned residual VQ against Pre-PCA and one on a $k$-means index on ResNet-8$\times$4.
+
+\subsection{Loss-Weight Control}
+\label{app:lossweight}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Held-out top-1 at different distillation weights, by seed.} The predictions were that the class-blind table at its best weight is at most half a point above no teacher, and that its mean is below that of Pre-PCA at weight $9$, on both pairs. Both hold.}
+\label{tab:lossweight}
+\footnotesize
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Pair & Stored target & Weight & Seed 456 & Seed 789 & Seed 1000 & Mean \\
+\midrule
+R32$\times$4 $\rightarrow$ R8$\times$4 & No teacher &  & 71.66 & 72.08 & 71.62 & 71.79 \\
+ & Scalar, class-blind, allocated & 3 & 71.18 & 72.40 & 72.36 & 71.98 \\
+ & Scalar, class-blind, allocated & 9 & 72.18 & 71.58 & 72.04 & 71.93 \\
+ & Pre-PCA & 9 & 74.14 & 74.52 & 73.88 & 74.18 \\
+\midrule
+R56 $\rightarrow$ R20 & No teacher &  & 68.08 & 67.96 & 68.18 & 68.07 \\
+ & Scalar, class-blind, allocated & 1 & 67.40 & 68.18 & 68.26 & 67.95 \\
+ & Scalar, class-blind, allocated & 3 & 67.86 & 68.26 & 68.22 & 68.11 \\
+ & Scalar, class-blind, allocated & 9 & 68.12 & 67.56 & 68.30 & 67.99 \\
+ & Pre-PCA & 1 & 68.36 & 68.32 & 69.10 & 68.59 \\
+ & Pre-PCA & 3 & 68.48 & 68.86 & 69.34 & 68.89 \\
+ & Pre-PCA & 9 & 69.22 & 69.92 & 68.54 & 69.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{A Metric That Failed}
+\label{app:metric}
+
+On ResNet-20 at seed $42$, total Z-KL ranks class means far ahead of a top-6 sparse cache that trains a better student. This led us to propose the within-class cosine
+\begin{equation}
+    \text{WC-Cos} = \mathbb{E}_N \cos\!\big(z_i - \bar z_{y_i},\; \hat z_i - \bar{\hat z}_{y_i}\big),
+\end{equation}
+where $z_i$ and $\hat z_i$ are standardized teacher and decoded logits and bars are class averages. It removes the class means before comparing. Over the eight targets that suggested it, its Spearman correlation with accuracy is $0.98$ and its Pearson correlation is $0.976$. We then fixed its predictions for the low-rate runs on ResNet-8$\times$4, and they failed. WC-Cos places Post-PCA beside Pre-PCA, which finishes $4.38$ points higher, and ranks Global above class means, which finish $3.78$ points higher. Two models that add a cost for distorted class means, also fixed in advance, missed the rank-16 results on ResNet-20 by $1.2$ and $1.5$ points on average. We report these failures because they shaped the rest of the paper: the metric ignored exactly the part of the error that matters most at low rates.
+
+\section{Experimental Protocols}
+\label{app:protocols}
+
+\paragraph{Data splits.}
+CIFAR-100 screening and dissection runs use a stratified split of the 50k training images into 45k for training and 5k for validation. Teachers, feature means, PCA bases, centroids and readout tables are fitted on the 45k images only, and the test set is not evaluated during these runs. The $48$ runs of the final experiment use the same split, and their final checkpoints were evaluated on the test set once, after all of them had finished. The CIFAR-100 test set was not untouched before that: an early phase of the project reported test accuracy for students trained on all 50k images with other targets and losses, from the same teacher and student architectures. Seed $456$ was among the seeds of that phase. We then moved to the 45k/5k split. No code, rank, loss weight or seed of the final experiment was chosen on the test set after that change, but we cannot exclude that the early results shaped which ideas we pursued. Results are final-epoch accuracy, never the best epoch.
+
+\paragraph{Training.}
+Students follow the 240-epoch schedule of \citet{tian2020crd}: SGD with momentum $0.9$, weight decay $5\times10^{-4}$, batch size $64$, and learning rate $0.05$ divided by ten at epochs 150, 180 and 210. Z-score KD uses $T = 2$ and weight $9$ unless stated otherwise. On ResNet-56, epochs take $6.92$\,s with stored logits and $10.72$\,s with the live teacher.
+
+% ============================================================================
+\section{Additional Figures}
+\label{app:extra_figs}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig_architecture.pdf}
+\caption{\textbf{Pipeline.} The teacher runs once. Students read the table and decode logits, features, or both.}
+\label{fig:app_arch}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig_epoch_trajectories.pdf}
+\caption{\textbf{All 23 checkpoints by epoch.} (a)~$\mathrm{NC}_1$. (b)~Measured gain (markers) and the prediction of Proposition~\ref{prop:spherical_pred} (dashed).}
+\label{fig:app_trajectories}
+\end{figure}
+
+% ============================================================================
+\section{Reproducibility}
+\label{app:repro}
+
+Every table and figure is generated from JSON summaries tracked in the repository, and a script compares the reported numbers with those files. \texttt{ctq\_reference.py} is a standalone implementation of the codecs, router and losses, tested for numerical agreement with the main library. \texttt{scripts/run\_imagenet\_colab.py} and \texttt{docs/CLOUD\_GPU\_RUNBOOK.md} contain the fixed ImageNet-1K protocol.
 

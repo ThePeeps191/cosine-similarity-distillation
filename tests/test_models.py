@@ -5,7 +5,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
-from simhash_csd.models import BasicBlock, CIFARResNet, resnet20, resnet56
+from ctq_kd.models import BasicBlock, CIFARResNet, resnet20, resnet56
 
 
 def test_basicblock_identity_shortcut():

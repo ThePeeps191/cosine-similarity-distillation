@@ -43,8 +43,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoModel, get_cosine_schedule_with_warmup
 
-from simhash_csd.config import Config
-from simhash_csd.core import (
+from ctq_kd.config import Config
+from ctq_kd.core import (
     BussgangProjector,
     bussgang_1bit_loss,
     center_and_normalize,
@@ -53,8 +53,8 @@ from simhash_csd.core import (
     make_pca_rand_orth_matrix,
     quantize_fingerprints,
 )
-from simhash_csd.trainer import prepare_teacher_cache, train_student
-from simhash_csd.utils import empty_cache, format_bytes, set_seed, sync_device
+from ctq_kd.trainer import prepare_teacher_cache, train_student
+from ctq_kd.utils import empty_cache, format_bytes, set_seed, sync_device
 from scripts.run_nlp_bge_bench import STUDENT_ID, TEACHER_ID, _cls_pool, _mean_pool, eval_stsb, prepare_nlp_cache
 from scripts.run_nlp_val_and_oracles import (
     _compute_stsb_nonoverlap_indices,

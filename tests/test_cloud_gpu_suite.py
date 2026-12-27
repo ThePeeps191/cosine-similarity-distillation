@@ -43,8 +43,8 @@ from scripts.run_imagenet_colab import (
     run_priority_suite,
     train_imagenet_student,
 )
-from simhash_csd.config import Config
-from simhash_csd.core import dequantize_fingerprints
+from ctq_kd.config import Config
+from ctq_kd.core import dequantize_fingerprints
 
 
 @pytest.fixture(scope="module")
@@ -309,6 +309,8 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
     """Verify exact packed-vs-dense parity for 2-bit residual+fallback (2D/3D/odd rank) & mixed-bit byte-crossing rows."""
     from scripts.run_imagenet_colab import (
         _estimated_full_imagenet_sketch_mb,
+        IndexedImageFolder,
+        _eval_transform,
         _prepare_mixed_bit_runtime,
         _unpack_batch_2bit_and_readout,
         _unpack_batch_mixed_bit_logits,
@@ -317,8 +319,9 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
         extract_imagenet_sketches,
         train_imagenet_student,
     )
-    from simhash_csd.core import (
+    from ctq_kd.core import (
         LLOYD_2BIT_LEVELS,
+        compute_pack_bytes,
         dequantize_fingerprints,
         pack_mixed_bit_residual,
         unpack_mixed_bit_residual,
@@ -387,6 +390,25 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
         atol=1e-5,
     )
 
+    # The repaired cache adds the mean error of the images with the same stored top class, to INT8 precision
+    sk_fix = extract_imagenet_logit_baseline(
+        data_dir, work_dir, codec="sparse_topk", top_m=2, crop_mode="center_1view",
+        batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=dummy_t, repaired=True,
+    )
+    fix_blob = torch.load(sk_fix, map_location="cpu", weights_only=False)
+    assert sk_fix != sk_sp and torch.equal(fix_blob["pack"]["indices"], sp_blob["pack"]["indices"])
+    assert fix_blob["payload_bytes"] - sp_blob["payload_bytes"] == compute_pack_bytes(fix_blob["pack"]["class_logits"])
+    ds_all = IndexedImageFolder(str(synthetic_imagenet_dir / "train"), transform=_eval_transform(32))
+    every = torch.arange(len(ds_all))
+    with torch.no_grad():
+        exact = dummy_t(torch.stack([ds_all[i][0] for i in range(len(ds_all))]))
+    stored = _unpack_batch_sparse_logits(sp_blob["pack"], every, device=torch.device("cpu"))
+    fixed = _unpack_batch_sparse_logits(fix_blob["pack"], every, device=torch.device("cpu"))
+    top = sp_blob["pack"]["indices"][:, 0].long()
+    want = stored + torch.stack([(exact - stored)[top == c].mean(0) if (top == c).any() else torch.zeros(4) for c in range(4)])[top]
+    assert torch.allclose(fixed, want, atol=float((want - stored).abs().max()) / 127 + 1e-5)
+    assert (fixed - exact).pow(2).mean() < (stored - exact).pow(2).mean()
+
     common = dict(data_dir=data_dir, work_dir=work_dir, epochs=1, batch_size=8, num_workers=0, num_classes=4, img_size=32, seed=42)
     for m, skp in (
         ("dual_2bit_global", sk_glob),
@@ -394,6 +416,7 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
         ("residual_unified_zkd", sk_res),
         ("mixed_bit_logits", sk_mix),
         ("sparse_topk_logits", sk_sp),
+        ("sparse_topk_repaired_logits", sk_fix),
     ):
         s = train_imagenet_student(method=m, sketch_path=skp, run_tag=f"t_{m}", **common)
         assert s["completed"] is True and s["payload_bytes"] > 0
@@ -470,7 +493,7 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
 def test_imagenet_prepca_streaming_mixed_bit_and_incomplete_pilot_no_lock(synthetic_imagenet_dir, tmp_path):
     """Regression tests for Astra #7 P0s: Pre-PCA + min_kl, streaming mixed-bit parity, and incomplete pilot locking."""
     import torchvision
-    from simhash_csd.core import compute_pack_bytes, pack_mixed_bit_residual, unpack_mixed_bit_residual
+    from ctq_kd.core import compute_pack_bytes, pack_mixed_bit_residual, unpack_mixed_bit_residual
     from scripts.run_imagenet_colab import (
         _estimated_full_imagenet_sketch_mb,
         _pack_mixed_bit_residual_streaming,
@@ -544,7 +567,7 @@ def test_imagenet_prepca_streaming_mixed_bit_and_incomplete_pilot_no_lock(synthe
 
 def test_reference_implementation_prepca_and_minkl_parity():
     """Verify standalone ctq_reference.py matches core for Post-PCA & Pre-PCA + min_kl."""
-    from simhash_csd.core import build_csd_artifacts, reconstruct_l3_sketches
+    from ctq_kd.core import build_csd_artifacts, reconstruct_l3_sketches
     from ctq_reference import extract_class_residual_sketches, unpack_sketches
 
     torch.manual_seed(7)
@@ -798,7 +821,7 @@ def test_shared_error_diagnostic_on_clustered_features() -> None:
 
 def test_wide_first_codebook_decodes_with_the_right_word_offsets() -> None:
     from scripts.run_imagenet_colab import _pack_stage_indices, _prepare_vq_logit_runtime, _unpack_batch_vq_logits
-    from simhash_csd.core import quantize_fingerprints
+    from ctq_kd.core import quantize_fingerprints
 
     bits, g, cpu = [10, 8, 8, 6], torch.Generator().manual_seed(0), torch.device("cpu")
     words = torch.randn(sum(1 << b for b in bits), 7, generator=g)

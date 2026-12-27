@@ -32,7 +32,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     build_csd_artifacts,
     dequantize_fingerprints,
     dkd_loss_fn,

@@ -17,9 +17,9 @@ for _p in (_os.path.join(_ROOT, "src"), _ROOT):
         _sys.path.insert(0, _p)
 
 import torch
-from simhash_csd.core import build_csd_artifacts
-from simhash_csd.models import resnet20, resnet32x4, resnet56, vgg8_cifar
-from simhash_csd.utils import count_parameters, format_bytes, get_model_size_bytes
+from ctq_kd.core import build_csd_artifacts
+from ctq_kd.models import resnet20, resnet32x4, resnet56, vgg8_cifar
+from ctq_kd.utils import count_parameters, format_bytes, get_model_size_bytes
 
 
 def main() -> None:

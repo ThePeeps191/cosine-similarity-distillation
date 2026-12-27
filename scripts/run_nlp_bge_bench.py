@@ -37,8 +37,8 @@ import torch.nn.functional as F
 from datasets import load_dataset
 from transformers import AutoModel, AutoTokenizer
 
-from simhash_csd.config import Config
-from simhash_csd.core import (
+from ctq_kd.config import Config
+from ctq_kd.core import (
     center_and_normalize,
     charikar_cosine_matrix,
     compute_pack_bytes,
@@ -47,7 +47,7 @@ from simhash_csd.core import (
     make_random_matrix,
     quantize_fingerprints,
 )
-from simhash_csd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
+from ctq_kd.utils import empty_cache, format_bytes, get_model_size_bytes, set_seed, sync_device
 
 TEACHER_ID = "BAAI/bge-large-en-v1.5"
 STUDENT_ID = "google/bert_uncased_L-4_H-256_A-4"
@@ -281,7 +281,7 @@ def _profile_nlp_hardware(
     )
     return {
         "online_bge_large": prof_online,
-        "simhash_csd": prof_simhash,
+        "ctq_kd": prof_simhash,
         "speedup": speedup,
         "mem_ratio": mem_ratio,
     }

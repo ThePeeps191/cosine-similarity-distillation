@@ -38,7 +38,7 @@ from scipy.stats import pearsonr, spearmanr
 
 from scripts.verify_icml_theory import stratified_split_indices
 from scripts.verify_icml_unified_metrics import _wc_metrics
-from simhash_csd.core import (
+from ctq_kd.core import (
     build_csd_artifacts,
     pack_mixed_bit_residual,
     pack_resid_sparse_topk,

@@ -165,7 +165,7 @@ def fig_value(val: dict[str, Any], trans: dict[str, Any], ext: dict[str, Any] | 
     ax.set_xticks([0.2, 1, 3, 10], ["0.2", "1", "3", "10"])
     ax.minorticks_off()
     ax.legend(handles=[Line2D([], [], marker="s", ls="", color=C_ORANGE, label="$K=100$, vary $k$"), Line2D([], [], marker="s", ls="", color=C_PURPLE, label="$k=32$, vary $K$"),
-                       Line2D([], [], marker="_", ls="", ms=8, color=C_BLACK, label="Theorem 1, part 2")],
+                       Line2D([], [], marker="_", ls="", ms=8, color=C_BLACK, label=r"$V_{\max}$")],
               loc="upper right", fontsize=6.2, handletextpad=0.1)
     ax.set_title("(c) Codebook against class count")
     _save(fig, "fig_value")
@@ -487,31 +487,27 @@ def fig_shared(floor: dict[str, Any], transfer: dict[str, Any]) -> None:
     _save(fig, "fig_shared")
 
 
-def fig_intervention(cands: dict[str, dict[str, Any]], split: dict[str, Any], stem: str = "fig_intervention") -> None:
-    """Held-out accuracy of three targets with equal Z-KL against the part of it that a class shares."""
+def fig_intervention(cands: dict[str, dict[str, Any]], stem: str = "fig_intervention") -> None:
+    """Held-out gain over no teacher: exact logits, the same logits with one added error, and a table before and after repair."""
     _style()
-    fig, axes = plt.subplots(1, 2, figsize=(3.35, 1.95), gridspec_kw={"wspace": 0.36})
-    for ax, tag, pre, cache, title in ((axes[0], "a", "bt_r8x4_", "r32x4_45k", "to ResNet-8$\\times$4"), (axes[1], "b", "bt_r20_", "r56_45k", "to ResNet-20")):
-        c = cands[pre]
-        iv = split[cache]["intervention"]
-        xs, ms = [], []
-        for arm in ("same", "half", "flip"):
-            x = iv[arm]["zkl_shared"] / iv[arm]["zkl"]
-            v = list(c[f"{pre}err_{arm}"]["seed_map"].values())
-            ax.scatter([x] * len(v), v, s=11, facecolor="white", edgecolor=C_BLUE, linewidth=0.8, zorder=3)
-            xs.append(x)
-            ms.append(np.mean(v))
-        ax.plot(xs, ms, "-o", color=C_BLUE, markeredgecolor="white", markeredgewidth=0.6, zorder=4)
-        main = ("456", "789", "1000")
-        for arm, lab, ls in (("fp16_logits", "exact logits", "--"), ("ce", "no teacher", ":")):
-            m = np.mean([c[f"{pre}{arm}"]["seed_map"][k] for k in main])
-            ax.axhline(m, color=C_GRAY, lw=0.9, ls=ls, zorder=1)
-            ax.annotate(lab, (1.04, m), xytext=(0, 1.5), textcoords="offset points", ha="right", fontsize=6.0, color=C_GRAY)
-        ax.set(xlim=(-0.05, 1.07), xlabel="shared part of Z-KL")
-        ax.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
-        ax.set_title(f"({tag}) {title}")
-        ax.margins(y=0.12)
-    axes[0].set_ylabel("held-out top-1")
+    rows = [("fp16_logits", "Exact logits", C_BLACK), ("err_same", "+ shared error", C_BLUE), ("err_flip", "+ random-sign error", C_ORANGE),
+            ("alloc32_global", "Scalar table, 4 B", C_BLUE), ("alloc32_repaired", "same table, repaired", C_GREEN)]
+    ys = [0, 1, 2, 3.5, 4.5]
+    seeds = ("456", "789", "1000")
+    fig, axes = plt.subplots(1, 2, figsize=(3.35, 1.65), sharey=True, gridspec_kw={"wspace": 0.1})
+    for ax, pre, title in ((axes[0], "bt_r8x4_", "(a) ResNet-8$\\times$4"), (axes[1], "bt_r20_", "(b) ResNet-20")):
+        ce = cands[pre][f"{pre}ce"]["seed_map"]
+        for y, (arm, _, col) in zip(ys, rows):
+            d = [cands[pre][pre + arm]["seed_map"][k] - ce[k] for k in seeds]
+            ax.plot([0, np.mean(d)], [y, y], "-", color=col, lw=1.2, alpha=0.5, zorder=2)
+            ax.scatter(d, [y] * 3, s=11, facecolor="white", edgecolor=col, linewidth=0.8, zorder=3)
+            ax.plot(np.mean(d), y, "o", color=col, ms=4.6, markeredgecolor="white", markeredgewidth=0.5, zorder=4)
+        ax.axvline(0, color=C_BLACK, lw=0.8, zorder=1)
+        ax.set_yticks(ys, [r[1] for r in rows])
+        ax.tick_params(axis="y", length=0)
+        ax.set(ylim=(5.1, -0.6), xlabel="gain (points)")
+        ax.grid(axis="y", visible=False)
+        ax.set_title(title)
     _save(fig, stem)
 
 
@@ -653,6 +649,7 @@ def main() -> None:
     fig5_students(unified)
     fig_students(_load("summary_icml_final_matrix"), _load("summary_icml_final_matrix_stats"))
     fig_shared(_load("summary_icml_shared_floor"), _load("summary_icml_error_transfer"))
+    fig_intervention({"bt_r8x4_": _load("summary_icml_r32x4_lowrate_45k")["candidates"], "bt_r20_": _load("summary_icml_r56_breakthroughs_45k")["candidates"]})
     fig6_headless(spec, unified)
     fig7_prospective()
     make_fig_architecture()

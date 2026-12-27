@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch
 import torch.nn.functional as F
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     ProjectorHead,
     SimHashRelationalQueue,
     audit_privacy_inversion,
@@ -26,8 +26,8 @@ from simhash_csd.core import (
     rkd_loss_fn,
     unpack_sparse_topk,
 )
-from simhash_csd.data import augment_cifar_batch
-from simhash_csd.models import get_model, mobilenetv2_cifar, resnet8x4, resnet20, resnet56
+from ctq_kd.data import augment_cifar_batch
+from ctq_kd.models import get_model, mobilenetv2_cifar, resnet8x4, resnet20, resnet56
 
 
 def test_orthogonal_random_matrix_seed_reproducibility():
@@ -188,7 +188,7 @@ def test_rkd_and_snr_corr_losses():
 
 
 def test_crd_loss_and_dist_t2_scaling():
-    from simhash_csd.core import CRDLoss
+    from ctq_kd.core import CRDLoss
 
     torch.manual_seed(15)
     crd = CRDLoss(s_dim=64, t_dim=64, n_data=200, feat_dim=32, nce_k=64)
@@ -209,7 +209,7 @@ def test_crd_loss_and_dist_t2_scaling():
 
 
 def test_zero_byte_prototype_dist_loss():
-    from simhash_csd.core import build_zero_byte_sketch_prototypes, simhash_prototype_dist_loss
+    from ctq_kd.core import build_zero_byte_sketch_prototypes, simhash_prototype_dist_loss
 
     torch.manual_seed(16)
     sketches = torch.sign(torch.randn(200, 64))
@@ -237,7 +237,7 @@ def test_zero_byte_prototype_dist_loss():
 
 
 def test_itq_knn_denoising_and_rel_head():
-    from simhash_csd.core import ResidualRelHead, denoise_1bit_sketches, make_itq_matrix
+    from ctq_kd.core import ResidualRelHead, denoise_1bit_sketches, make_itq_matrix
 
     torch.manual_seed(17)
     # Anisotropic low-rank features (3 clusters in R^32)
@@ -269,7 +269,7 @@ def test_itq_knn_denoising_and_rel_head():
 
 
 def test_bussgang_projector_and_losses():
-    from simhash_csd.core import BussgangProjector, bussgang_1bit_loss
+    from ctq_kd.core import BussgangProjector, bussgang_1bit_loss
 
     torch.manual_seed(18)
     for in_dim, out_dim in ((64, 64), (64, 128), (512, 64)):
@@ -287,7 +287,7 @@ def test_bussgang_projector_and_losses():
 
 
 def test_pca_rand_orth_energy_and_bussgang_alpha():
-    from simhash_csd.core import BussgangProjector, bussgang_1bit_loss, make_pca_rand_orth_matrix
+    from ctq_kd.core import BussgangProjector, bussgang_1bit_loss, make_pca_rand_orth_matrix
 
     torch.manual_seed(19)
     # Create low-rank features in R^64 (energy concentrated in top-8 dims)
@@ -329,7 +329,7 @@ def test_2bit_lloyd_max_quantization_and_distortion():
 
 
 def test_norm_uint8_and_vkd_orthogonal_parametrization_and_tung_sp():
-    from simhash_csd.core import (
+    from ctq_kd.core import (
         BussgangProjector,
         bussgang_1bit_loss,
         dequantize_norms_uint8,
@@ -376,8 +376,8 @@ def test_norm_uint8_and_vkd_orthogonal_parametrization_and_tung_sp():
 
 def test_trainer_strict_zero_test_peeking_when_val_fraction_positive(tmp_path, monkeypatch):
     """When val_fraction > 0, train_student must NEVER evaluate test_loader."""
-    import simhash_csd.trainer as tr
-    from simhash_csd.config import Config
+    import ctq_kd.trainer as tr
+    from ctq_kd.config import Config
 
     class DummyLoader:
         def __init__(self, n: int, name: str):
@@ -424,7 +424,7 @@ def test_trainer_strict_zero_test_peeking_when_val_fraction_positive(tmp_path, m
 
 def test_build_csd_artifacts_zero_validation_leakage():
     """Perturbing held-out validation rows must not alter ANY training artifact (incl. legacy class branches)."""
-    from simhash_csd.core import build_csd_artifacts, dequantize_fingerprints
+    from ctq_kd.core import build_csd_artifacts, dequantize_fingerprints
 
     torch.manual_seed(99)
     N, K = 200, 10
@@ -488,7 +488,7 @@ def test_standalone_reference_implementation_matches_core():
 
 def test_class_residual_readout_bn_modes_and_zero_leakage():
     """Verify class-conditional residual coding, INT8 readout, BN modes, MLP projector, and zero val leakage."""
-    from simhash_csd.core import (
+    from ctq_kd.core import (
         BussgangProjector,
         MLPProjector,
         build_csd_artifacts,
@@ -545,7 +545,7 @@ def test_class_residual_readout_bn_modes_and_zero_leakage():
     assert fp_s[c0_rows].std(dim=0).mean().item() > 1e-3
 
     # NCKD & Z-score standardized KD loss gradients + BN modes + MLP projector
-    from simhash_csd.core import zkd_loss_fn
+    from ctq_kd.core import zkd_loss_fn
     s_logits = torch.randn(16, K, requires_grad=True)
     l_nckd = nckd_loss_fn(s_logits, z1[:16], labels[:16], T=4.0)
     l_nckd.backward()
@@ -568,8 +568,8 @@ def test_class_residual_readout_bn_modes_and_zero_leakage():
 
 def test_trainer_resume_branching_and_distill_decay(tmp_path, monkeypatch):
     """Verify exact mid-training resume checkpointing and distillation relaxation run cleanly."""
-    import simhash_csd.trainer as tr
-    from simhash_csd.config import Config
+    import ctq_kd.trainer as tr
+    from ctq_kd.config import Config
 
     class DummyIndexedLoader:
         def __init__(self, n: int, return_index: bool):
@@ -641,7 +641,7 @@ def test_trainer_resume_branching_and_distill_decay(tmp_path, monkeypatch):
 
 def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
     """Verify 4-bit Lloyd-Max, mixed-bit class-residual codec budget & zero-leakage, and 1-bit fallback."""
-    from simhash_csd.core import (
+    from ctq_kd.core import (
         build_csd_artifacts,
         compute_pack_bytes,
         dequantize_fingerprints,
@@ -727,7 +727,7 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
 
     # 4. Regression tests for Astra #3 audit fixes:
     # (a) Exact Lloyd-Max convergence & MSE integral at 5 bits (~0.002499, NOT 0.002025)
-    from simhash_csd.core import _gaussian_lloyd_max_codebook, pack_sparse_topk, unpack_sparse_topk
+    from ctq_kd.core import _gaussian_lloyd_max_codebook, pack_sparse_topk, unpack_sparse_topk
     _, _, nmse5 = _gaussian_lloyd_max_codebook(5)
     assert 0.00245 < nmse5 < 0.00255, f"5-bit Lloyd-Max MSE not converged: {nmse5}"
     # (b) Infeasible mixed-bit budget raises ValueError
@@ -764,7 +764,7 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
     h_mmse, _ = reconstruct_l3_sketches(a_mmse["sample_jl_artifacts"], labels=noisy_labels)
     assert z_g0 is not None and z_r0 is not None and z_mkl is not None
     # Per-row exact Z-KL dominance check (fixes scale re-estimation bug caught in audit!)
-    from simhash_csd.core import logit_standardize
+    from ctq_kd.core import logit_standardize
     pt = F.softmax(logit_standardize(logits_f) / 2.0, dim=1)
     row_kl_g = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(z_g0) / 2.0, dim=1))).sum(dim=1)
     row_kl_r = (pt * (pt.clamp(min=1e-12).log() - F.log_softmax(logit_standardize(z_r0) / 2.0, dim=1))).sum(dim=1)
@@ -787,16 +787,16 @@ def test_4bit_lloyd_mixed_bit_codec_and_1bit_fallback_zero_leakage():
 
     # (f) prepare_teacher_cache raises FileNotFoundError when cache_key_by_ckpt=True and ckpt missing
     import pytest as _pt
-    from simhash_csd.config import Config
-    from simhash_csd.trainer import prepare_teacher_cache
+    from ctq_kd.config import Config
+    from ctq_kd.trainer import prepare_teacher_cache
     with _pt.raises(FileNotFoundError):
         prepare_teacher_cache(Config(), teacher_arch="resnet56", teacher_ckpt="/nonexistent/ckpt.pth", cache_key_by_ckpt=True)
 
 
 def test_trainer_offline_mixed_logit_and_matched_consumers(tmp_path, monkeypatch):
     """Verify offline_mixed_logit, offline_class_kd (DKD/Z-KD), and offline_zkd_oracle train cleanly."""
-    import simhash_csd.trainer as tr
-    from simhash_csd.config import Config
+    import ctq_kd.trainer as tr
+    from ctq_kd.config import Config
 
     class DummyLoader:
         def __init__(self, n: int, return_index: bool):
@@ -909,7 +909,7 @@ def test_standalone_reference_tier2_class_residual_and_fallback():
 
 def test_pre_pca_residual_dominates_low_rank_and_minkl_fallback():
     """Verify Pre-PCA residual coding beats Post-PCA when r < min(d, K-1) and obeys exact min_kl dominance."""
-    from simhash_csd.core import build_csd_artifacts, logit_standardize, reconstruct_l3_sketches
+    from ctq_kd.core import build_csd_artifacts, logit_standardize, reconstruct_l3_sketches
 
     torch.manual_seed(123)
     n, d, k, r = 600, 64, 30, 8  # r=8 < min(64, 29)
@@ -966,7 +966,7 @@ def test_pre_pca_residual_dominates_low_rank_and_minkl_fallback():
 
 def test_fallback_shuffle_isolation_and_centroid_feat_only():
     """Verify shuffle_feat_only/shuffle_pred_only/centroid_feat_only preserve exact fallback isolation."""
-    from simhash_csd.core import build_csd_artifacts, reconstruct_l3_sketches
+    from ctq_kd.core import build_csd_artifacts, reconstruct_l3_sketches
 
     torch.manual_seed(7)
     n, d, k, r = 200, 32, 10, 16
@@ -1000,7 +1000,7 @@ def test_fallback_shuffle_isolation_and_centroid_feat_only():
 
 def test_resid_sparse_topk_and_singleton_overcomplete_guards():
     """Verify resid_sparse_topk, singleton relational guard, and overcomplete readout guard."""
-    from simhash_csd.core import (
+    from ctq_kd.core import (
         build_csd_artifacts,
         csd_jl_relational_loss,
         pack_resid_sparse_topk,
@@ -1041,9 +1041,9 @@ def test_resid_sparse_topk_and_singleton_overcomplete_guards():
 
 def test_trainer_mixed_default_lam_rel_zero_and_new_methods(monkeypatch, tmp_path):
     """Verify offline_mixed_logit defaults to lam_rel=0 (pure M), plus U_from_M, resid_sparse, and Pre-PCA."""
-    import simhash_csd.trainer as tr
-    from simhash_csd.config import Config
-    from simhash_csd.data import FastCIFAR100TensorLoader
+    import ctq_kd.trainer as tr
+    from ctq_kd.config import Config
+    from ctq_kd.data import FastCIFAR100TensorLoader
 
     torch.manual_seed(5)
     n, k = 128, 10

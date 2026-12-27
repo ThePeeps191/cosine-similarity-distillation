@@ -31,7 +31,7 @@ import torch.nn.functional as F
 from scipy.stats import pearsonr, spearmanr
 from sklearn.cluster import MiniBatchKMeans
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     build_csd_artifacts,
     center_and_normalize,
     dequantize_fingerprints,

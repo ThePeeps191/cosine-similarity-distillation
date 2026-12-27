@@ -17,7 +17,7 @@ import torchvision.transforms as T
 from torch.utils.data import DataLoader, Dataset
 
 if TYPE_CHECKING:
-    from simhash_csd.config import Config
+    from ctq_kd.config import Config
 
 
 def _train_transform(config: Config) -> T.Compose:

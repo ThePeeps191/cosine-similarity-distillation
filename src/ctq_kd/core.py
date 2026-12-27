@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from simhash_csd.data import _load_raw_cifar100, augment_cifar_batch
+from ctq_kd.data import _load_raw_cifar100, augment_cifar_batch
 
 
 # ============================================================================

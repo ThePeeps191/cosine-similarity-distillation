@@ -5,8 +5,8 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
-from simhash_csd.config import Config
-from simhash_csd.data import (
+from ctq_kd.config import Config
+from ctq_kd.data import (
     get_cifar100_loaders,
     IndexedCIFAR100,
     get_indexed_cifar100_loaders,

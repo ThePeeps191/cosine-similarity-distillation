@@ -47,7 +47,7 @@ def class_damage(pair: str, ok: dict[str, np.ndarray], labels: np.ndarray) -> di
     from scripts.predict_student_ranking import _readout
     from scripts.verify_icml_theory import stratified_split_indices
     from scripts.verify_label_value import CACHES, allocated_scalar_logits, class_means
-    from simhash_csd.core import logit_standardize
+    from ctq_kd.core import logit_standardize
 
     td = torch.load(CACHES[CACHE_OF[pair]], map_location="cpu", weights_only=False)
     y = td["labels"].long()

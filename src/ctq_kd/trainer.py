@@ -39,8 +39,8 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR, MultiStepLR
 
-from simhash_csd.config import Config
-from simhash_csd.core import (
+from ctq_kd.config import Config
+from ctq_kd.core import (
     BussgangProjector,
     CRDLoss,
     MLPProjector,
@@ -77,9 +77,9 @@ from simhash_csd.core import (
     unpack_sparse_topk,
     zkd_loss_fn,
 )
-from simhash_csd.data import get_fast_cifar100_loaders
-from simhash_csd.models import get_model
-from simhash_csd.utils import (
+from ctq_kd.data import get_fast_cifar100_loaders
+from ctq_kd.models import get_model
+from ctq_kd.utils import (
     count_parameters,
     empty_cache,
     format_bytes,

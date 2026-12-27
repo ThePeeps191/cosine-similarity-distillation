@@ -38,7 +38,7 @@ import scipy.special as sp
 import torch
 import torch.nn.functional as F
 
-from simhash_csd.core import (
+from ctq_kd.core import (
     LLOYD_2BIT_LEVELS,
     LLOYD_2BIT_THRESH,
     build_csd_artifacts,

@@ -24,8 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from scripts.verify_icml_theory import stratified_split_indices  # noqa: E402
-from simhash_csd.data import _load_raw_cifar100  # noqa: E402
-from simhash_csd.models import get_model  # noqa: E402
+from ctq_kd.data import _load_raw_cifar100  # noqa: E402
+from ctq_kd.models import get_model  # noqa: E402
 
 LOCK = "artifacts/prereg_final_matrix.json"
 OUT = "artifacts/summary_icml_final_matrix.json"

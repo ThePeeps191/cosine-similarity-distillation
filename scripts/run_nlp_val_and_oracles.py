@@ -46,8 +46,8 @@ import torch.nn.functional as F
 from datasets import load_dataset
 from transformers import AutoModel, AutoTokenizer
 
-from simhash_csd.config import Config
-from simhash_csd.core import (
+from ctq_kd.config import Config
+from ctq_kd.core import (
     BussgangProjector,
     bussgang_1bit_loss,
     center_and_normalize,
@@ -58,7 +58,7 @@ from simhash_csd.core import (
     make_random_matrix,
     quantize_fingerprints,
 )
-from simhash_csd.utils import empty_cache, format_bytes, set_seed, sync_device
+from ctq_kd.utils import empty_cache, format_bytes, set_seed, sync_device
 from scripts.run_nlp_bge_bench import STUDENT_ID, TEACHER_ID, _cls_pool, _mean_pool, eval_stsb, prepare_nlp_cache
 
 

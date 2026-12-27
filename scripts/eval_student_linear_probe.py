@@ -31,9 +31,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from simhash_csd.config import Config
-from simhash_csd.data import _load_raw_cifar100
-from simhash_csd.models import get_model
+from ctq_kd.config import Config
+from ctq_kd.data import _load_raw_cifar100
+from ctq_kd.models import get_model
 
 
 @torch.no_grad()

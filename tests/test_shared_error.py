@@ -2,7 +2,7 @@ import torch
 
 from scripts.shared_error import class_means, error_split, random_signs, repair, shared_error_logits, topk_logits
 from scripts.verify_repair_groups import repair_by, repair_topk, wrong_labels
-from simhash_csd.core import logit_standardize
+from ctq_kd.core import logit_standardize
 
 
 def _toy(n=2000, k=10):

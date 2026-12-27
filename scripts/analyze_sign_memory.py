@@ -24,8 +24,8 @@ import torch
 from scripts.analyze_error_transfer import outputs
 from scripts.evaluate_final_matrix import PAIRS, _base
 from scripts.shared_error import _kl, _soft, global_scalar_logits, load_pair, shared_error_logits
-from simhash_csd.core import logit_standardize
-from simhash_csd.data import _load_raw_cifar100
+from ctq_kd.core import logit_standardize
+from ctq_kd.data import _load_raw_cifar100
 
 OUT = "artifacts/summary_icml_sign_memory.json"
 

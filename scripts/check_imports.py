@@ -16,14 +16,15 @@ for p in (os.path.join(ROOT, "src"), ROOT):
         sys.path.insert(0, p)
 
 MODULES = [
+    "ctq_kd",
     "simhash_csd",
-    "simhash_csd.config",
-    "simhash_csd.utils",
-    "simhash_csd.models",
-    "simhash_csd.data",
-    "simhash_csd.core",
-    "simhash_csd.trainer",
-    "simhash_csd.plotting",
+    "ctq_kd.config",
+    "ctq_kd.utils",
+    "ctq_kd.models",
+    "ctq_kd.data",
+    "ctq_kd.core",
+    "ctq_kd.trainer",
+    "ctq_kd.plotting",
     "scripts.verify_icml_theory",
     "scripts.verify_icml_cpu_mechanisms",
     "scripts.verify_icml_breakthrough_theory",

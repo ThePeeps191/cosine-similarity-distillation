@@ -28,7 +28,7 @@ REPLACEMENTS = [
     (r"Copyright \(c\) (\d+) Danny Wang", r"Copyright (c) \1 Anonymous Author(s)"),
     # A commit hash or a UTC offset in a locked prediction file can identify the public repository.
     (r'("git_head_at_lock": )"[0-9a-f]{7,40}"', r'\1"withheld for review"'),
-    (r'("locked_at": "[\dT:.-]{19})[^"]*"', r'\1"'),
+    (r'("(?:locked|recorded)_at": "[\dT:.-]{19})[^"]*"', r'\1"'),
 ]
 
 
