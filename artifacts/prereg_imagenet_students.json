@@ -1,0 +1,73 @@
+{
+ "locked_at": "2026-12-27T00:44:10-06:00",
+ "status": "Locked before any ImageNet image was processed and before the diagnosis. It adds to prereg_imagenet_shared_error.json and prereg_imagenet_repair_groups.json and changes neither.",
+ "design": {
+  "pair": "torchvision ResNet-34 to ResNet-18 on the full ImageNet-1K training set",
+  "metric": "final-epoch top-1 on the 50,000 official validation images, evaluated once per run",
+  "loss": "cross-entropy plus Z-score KD, T=2, weight 9, 10% warmup of the KD weight",
+  "seeds": [
+   42,
+   43,
+   44
+  ],
+  "three_seed_arms": [
+   "baseline",
+   "exact_logits",
+   "sparse_topk_logits (k=5)",
+   "sparse_topk_repaired_logits",
+   "class_mean_logits",
+   "alloc_logits (4 bytes)",
+   "alloc_repaired_logits",
+   "shared_error_logits"
+  ],
+  "one_seed_arms": [
+   "random_sign_logits",
+   "rvq_wide_logits",
+   "rvq_logits"
+  ],
+  "epochs": "100 for every arm, or 30 for every arm if measured loading speed puts a 100-epoch run above 12 hours",
+  "view": "One stored center crop. If exact_logits is less than 0.5 points above baseline at seed 42, four stored crops (fkd_kcrop) for every stored table and baseline_fkd as the reference, and all contrasts use that view.",
+  "contrasts": "paired by seed, 95% t intervals, verdicts on unrounded means"
+ },
+ "basis": {
+  "CIFAR-100, points (R32x4->R8x4, R56->R20)": {
+   "exact - no teacher": [
+    3.62,
+    1.93
+   ],
+   "exact - shared error added": [
+    3.31,
+    1.78
+   ],
+   "repaired - stored, scalar 4 B": [
+    2.53,
+    1.47
+   ],
+   "repaired - stored, top-3": [
+    1.17,
+    2.45
+   ],
+   "repaired scalar - class means": [
+    0.04,
+    2.21
+   ]
+  },
+  "against IT1": "The FKD paper reports 79.51 with top-5 labels and an even tail against 79.48 with full labels for a ResNet-50 student with many crops at T=1, so a top-5 cache may lose little on ImageNet.",
+  "scale": "Published gains of online distillation for this pair are 0.9 to 2.3 points in total."
+ },
+ "hypotheses": {
+  "IT1": "Primary. The repaired top-5 cache has a mean at least 0.3 points above the stored one, and the interval excludes zero.",
+  "IT2": "The repaired scalar table has a mean at least 0.3 points above the stored one.",
+  "IT3": "Adding the shared error of the scalar table to exact logits removes at least half of their gain over no teacher.",
+  "IT4": "The repaired scalar table has a higher mean than class means alone, because this teacher varies more within classes.",
+  "IT5": "The wide first codebook has higher accuracy than four codebooks of 256 words at seed 42."
+ },
+ "no_prediction": "random_sign_logits against shared_error_logits. The two CIFAR-100 pairs disagree. Report Z-KL and top-1 agreement with the outcome.",
+ "decision_rules": {
+  "IT1 fails": "Limit the claim that repairing top-k caches improves students to CIFAR-100, also in the abstract.",
+  "IT2 fails": "Limit the claim that the repair rescues a finished table to CIFAR-100.",
+  "IT3 fails": "Say that shared error removes most of the gain on CIFAR-100 and not on ImageNet.",
+  "IT4 fails": "Recommend class means on both datasets and drop the repaired scalar table as a recommendation.",
+  "always": "Report every arm and seed, and the use of validation accuracy of the two references for the choice of view."
+ }
+}

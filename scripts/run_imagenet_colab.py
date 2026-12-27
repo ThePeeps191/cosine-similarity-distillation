@@ -124,6 +124,9 @@ EXTENDED_IMAGENET_METHODS = [
     "alloc_logits",
     "alloc_repaired_logits",
     "sparse_topk_repaired_logits",
+    "exact_logits",
+    "shared_error_logits",
+    "random_sign_logits",
 ]
 # Logit targets that decode as a sum of table rows. All but the class means use r // 4 bytes per row:
 #   rvq_logits             residual VQ, 256 words per stage, no label
@@ -133,6 +136,11 @@ EXTENDED_IMAGENET_METHODS = [
 #   alloc_repaired_logits  the same plus one INT8 row of mean logit error per class
 # A top-k cache as stored, and plus one INT8 row of mean logit error per stored top class (no label used)
 SPARSE_LOGIT_METHODS = ("sparse_topk_logits", "sparse_topk_repaired_logits")
+# References and the added-error test. All three decode exact teacher logits from FP16 features:
+#   exact_logits           the upper reference
+#   shared_error_logits    plus the class-mean error of alloc_logits, the same for every image of a class
+#   random_sign_logits     plus the same vectors with a random sign per image, scaled to equal Z-KL
+EXACT_LOGIT_METHODS = ("exact_logits", "shared_error_logits", "random_sign_logits")
 VQ_LOGIT_METHODS = ("rvq_logits", "rvq_class_logits", "class_mean_logits", "rvq_wide_logits", "alloc_logits", "alloc_repaired_logits")
 ALL_IMAGENET_METHODS = PRIORITY_SUITE_ORDER + EXTENDED_IMAGENET_METHODS
 _BIT_SHIFTS = torch.tensor([7, 6, 5, 4, 3, 2, 1, 0], dtype=torch.uint8)
@@ -907,6 +915,8 @@ def _wide_stage_bits(n_bytes: int, num_classes: int) -> list[int]:
 
 def _pack_stage_indices(index: torch.Tensor, bits: list[int]) -> torch.Tensor:
     """(N, stages) indices to (N, sum(bits) / 8) bytes, first stage in the lowest bits."""
+    if all(b == 8 for b in bits):
+        return index.to(torch.uint8)
     assert sum(bits) % 8 == 0 and sum(bits) <= 56
     word = torch.zeros(len(index), dtype=torch.int64, device=index.device)
     shift = 0
@@ -917,6 +927,8 @@ def _pack_stage_indices(index: torch.Tensor, bits: list[int]) -> torch.Tensor:
 
 
 def _unpack_stage_indices(codes: torch.Tensor, bits: list[int]) -> torch.Tensor:
+    if all(b == 8 for b in bits):
+        return codes.long()
     word = torch.zeros(len(codes), dtype=torch.int64, device=codes.device)
     for j in range(codes.shape[1]):
         word |= codes[:, j].long() << (8 * j)
@@ -1815,10 +1827,14 @@ def run_offline_diagnostics(
     batch_size: int = 256,
     num_workers: int = 8,
     seed: int = 42,
+    use_val: bool = False,
 ) -> dict[str, Any]:
+    """Diagnosis on training images. The official validation images are read only with ``use_val``."""
     os.makedirs(work_dir, exist_ok=True)
     out_path = os.path.join(work_dir, "imagenet_teacher_diagnostics.json")
     ctq_path = os.path.join(work_dir, "imagenet_ctq_diagnostics.json")
+    if os.path.exists(ctq_path):
+        raise SystemExit(f"{ctq_path} exists and holds scored predictions. Use another --work-dir for a second diagnosis.")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     raw_ds = torchvision.datasets.ImageFolder(root=os.path.join(data_dir, "train"))
@@ -1856,10 +1872,10 @@ def run_offline_diagnostics(
         if step % 100 == 0:
             print(f"[Diagnose Extract] {min((step + 1) * batch_size, len(ds)):,}/{len(ds):,} ({time.time()-t0:.1f}s)", flush=True)
 
-    # Extract up to 10,000 val features for held-out IN3 Q1-Q4 two-basis routing verification
+    # Up to 10,000 validation features for the older IN3 routing check, only on request
     feats_va, labels_va = None, None
     val_dir = os.path.join(data_dir, "val")
-    if os.path.isdir(val_dir):
+    if use_val and os.path.isdir(val_dir):
         raw_val = torchvision.datasets.ImageFolder(root=val_dir)
         n_va = min(10000, len(raw_val))
         va_idx = sorted(rng.choice(len(raw_val), size=n_va, replace=False).tolist()) if n_va < len(raw_val) else list(range(len(raw_val)))
@@ -2030,7 +2046,7 @@ def profile_gpu_efficiency(
                     loss = loss + 2.5 * csd_jl_relational_loss(s_norm, t_h, is_1bit=False, tau=0.15, kl_weight=1.0, mse_weight=1.0)
                     assert bg_proj is not None
                     loss = loss + 5.0 * bussgang_1bit_loss(bg_proj, feat_f - ema_s, t_h, mode="orth_cos", orth_weight=0.0)
-            elif method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS):
+            elif method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS, *EXACT_LOGIT_METHODS):
                 loss = ce + 9.0 * zkd_loss_fn(logits_f, synth_logits, T=2.0)
             else:
                 ema_s.mul_(0.9).add_(feat_f.detach().mean(0, keepdim=True), alpha=0.1)
@@ -2683,6 +2699,270 @@ def extract_imagenet_sketches(
     return out_path
 
 
+def _teacher_and_digest(teacher_model: nn.Module | None) -> tuple[nn.Module, str]:
+    teacher = (
+        torchvision.models.resnet34(weights=torchvision.models.ResNet34_Weights.IMAGENET1K_V1)
+        if teacher_model is None else teacher_model
+    ).eval()
+    h = hashlib.sha1()
+    for name, v in sorted(teacher.state_dict().items()):
+        h.update(name.encode())
+        h.update(v.detach().cpu().contiguous().numpy().tobytes())
+    return teacher, h.hexdigest()
+
+
+@torch.no_grad()
+def extract_teacher_features(
+    data_dir: str,
+    work_dir: str,
+    crop_mode: str = "center_1view",
+    num_crops: int = 4,
+    crop_seed: int = 2026,
+    batch_size: int = 256,
+    num_workers: int = 8,
+    subset_indices: list[int] | None = None,
+    tag: str = "imagenet",
+    img_size: int = 224,
+    teacher_model: nn.Module | None = None,
+) -> str:
+    """One teacher pass over the training set. FP16 penultimate features, labels and the classifier.
+
+    Every logit table is built from this file, so the teacher runs once per view setting. The file is also the
+    artifact of ``exact_logits``: features times classifier give the teacher logits up to FP16 rounding.
+    """
+    os.makedirs(work_dir, exist_ok=True)
+    train_root = os.path.join(data_dir, "train")
+    n, sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
+    teacher, digest = _teacher_and_digest(teacher_model)
+    suffix = f"fkd{num_crops}" if crop_mode == "fkd_kcrop" else crop_mode
+    out_path = os.path.join(work_dir, f"{tag}_resnet34_features_{suffix}_cs{crop_seed}.pt")
+    want = {"num_samples": n, "samples_sha1": sha1, "img_size": img_size, "teacher_sha1": digest}
+    if os.path.exists(out_path):
+        sk = torch.load(out_path, map_location="cpu", weights_only=False)
+        bad = {k: (sk.get(k), v) for k, v in want.items() if sk.get(k) != v}
+        if bad:
+            raise RuntimeError(f"{out_path} was built for other data or another teacher: {sorted(bad)}. Remove or rename it.")
+        return out_path
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if crop_mode == "center_1view":
+        ds: Dataset = IndexedImageFolder(train_root, transform=_eval_transform(img_size), subset_indices=subset_indices)
+        eff_bs = batch_size
+    else:
+        ds = MultiViewExtractImageFolder(train_root, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed, size=img_size, subset_indices=subset_indices)
+        eff_bs = max(16, batch_size // (5 if crop_mode == "multiview_5avg" else num_crops))
+    loader = _make_loader(ds, batch_size=eff_bs, shuffle=False, num_workers=num_workers, pin_memory=(device.type == "cuda"))
+    teacher = teacher.to(device)
+    M = num_crops if crop_mode == "fkd_kcrop" else 1
+    d = teacher.fc.weight.shape[1]
+    feats, y = torch.empty((n * M, d), dtype=torch.float16), torch.empty(n, dtype=torch.long)
+    t0 = time.time()
+    for step, batch in enumerate(loader):
+        imgs, y_b, idx = batch[0], batch[1], batch[2].long()
+        y[idx] = y_b.long()
+        if imgs.ndim == 5:
+            B, V = imgs.shape[:2]
+            _, f = _extract_penultimate(teacher, imgs.flatten(0, 1).to(device, non_blocking=True))
+            f = f.float().reshape(B, V, d)
+            if M == 1:
+                feats[idx] = f.mean(1).half().cpu()
+            else:
+                feats[(idx.unsqueeze(1) * M + torch.arange(M)).reshape(-1)] = f.reshape(-1, d).half().cpu()
+        else:
+            _, f = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
+            feats[idx] = f.half().cpu()
+        if step % 500 == 0:
+            print(f"[Teacher features] {min((step + 1) * eff_bs, n):,}/{n:,} ({time.time() - t0:.0f}s)", flush=True)
+    W, bias = teacher.fc.weight.detach().float().cpu(), teacher.fc.bias.detach().float().cpu()
+    _atomic_torch_save({
+        **want, "codec": "features", "feats": feats, "labels": y, "W": W, "bias": bias, "crop_mode": crop_mode, "num_crops": M,
+        "crop_seed": crop_seed, "payload_bytes": compute_pack_bytes({"feats": feats, "W": W, "bias": bias}),
+    }, out_path)
+    print(f"[Extract DONE] {out_path} (teacher features, {time.time() - t0:.0f}s)", flush=True)
+    return out_path
+
+
+def _load_teacher_features(label_remap: dict[int, int] | None = None, **kw: Any) -> tuple[dict[str, Any], torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The cache, and labels, classifier and bias restricted to the active classes."""
+    fc = torch.load(extract_teacher_features(**kw), map_location="cpu", weights_only=False)
+    y, W, bias = fc["labels"], fc["W"], fc["bias"]
+    if label_remap is not None:
+        y = torch.tensor([label_remap[int(v)] for v in y])
+        if len(label_remap) < W.shape[0]:
+            inv = {new: old for old, new in label_remap.items()}
+            sel = torch.tensor([inv[c] for c in range(len(label_remap))])
+            W, bias = W[sel], bias[sel]
+    return fc, y, W, bias
+
+
+@torch.no_grad()
+def extract_added_error_targets(
+    data_dir: str, work_dir: str, method: str, r: int = 16, crop_mode: str = "center_1view", seed: int = 42,
+    tag: str = "imagenet", num_classes: int = 1000, label_remap: dict[int, int] | None = None, match_rows: int = 50_000, **kw: Any,
+) -> str:
+    """Exact logits plus the class-mean error of ``alloc_logits`` in Z-scored logits, with equal or random signs.
+
+    Signs are drawn from ``seed`` per stored view and balanced within every class. The random-sign error is scaled so that its Z-KL
+    on ``match_rows`` random rows equals that of the same-sign error, as in the CIFAR-100 experiment.
+    """
+    from scripts.shared_error import random_signs
+
+    assert method in ("shared_error_logits", "random_sign_logits")
+    common = dict(data_dir=data_dir, work_dir=work_dir, crop_mode=crop_mode, tag=tag, label_remap=label_remap, **kw)
+    table = torch.load(extract_imagenet_vq_logits(method="alloc_logits", stages=max(1, r // 4), seed=seed, num_classes=num_classes, **common), map_location="cpu", weights_only=False)
+    out_path = os.path.join(work_dir, f"{tag}_resnet34_{method}_r{r}_{table['crop_mode']}_cs{table['crop_seed']}_seed{seed}.pt")
+    fc, y, W, bias = _load_teacher_features(**common)
+    same = ("num_samples", "samples_sha1", "img_size", "teacher_sha1")
+    if os.path.exists(out_path):
+        sk = torch.load(out_path, map_location="cpu", weights_only=False)
+        if all(sk.get(k) == fc[k] for k in same):
+            return out_path
+        raise RuntimeError(f"{out_path} does not match the data or the teacher. Remove or rename the stale file.")
+    M = fc["num_crops"]
+    y = y.repeat_interleave(M)  # one row per stored view
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rt, W, bias, rows = _prepare_vq_logit_runtime(table["pack"], device), W.to(device), bias.to(device), len(y)
+    err = torch.zeros(num_classes, num_classes, dtype=torch.float64, device=device)
+
+    def exact(i: torch.Tensor) -> torch.Tensor:
+        return logit_standardize(fc["feats"][i].to(device).float() @ W.T + bias)
+
+    for s0 in range(0, rows, 16384):
+        i = torch.arange(s0, min(rows, s0 + 16384))
+        err.index_add_(0, y[i].to(device), (logit_standardize(_unpack_batch_vq_logits(rt, i // M, y[i], device, i % M)) - exact(i)).double())
+    b = (err / torch.bincount(y, minlength=num_classes).clamp(min=1).to(device)[:, None]).float()
+    signs, gain = torch.ones(rows), 1.0
+    pick = torch.randperm(rows, generator=torch.Generator().manual_seed(seed))[:match_rows]
+
+    def zkl(sign: torch.Tensor, g: float) -> float:
+        total = 0.0
+        for j in pick.split(8192):
+            z = exact(j)
+            p, q = (torch.log_softmax(logit_standardize(v) / 2.0, 1) for v in (z, z + g * sign[j].to(device)[:, None] * b[y[j].to(device)]))
+            total += float((p.exp() * (p - q)).sum())
+        return 4.0 * total / len(pick)
+
+    goal = zkl(signs, 1.0)
+    if method == "random_sign_logits":
+        signs = random_signs(y, seed)
+        lo, hi = 0.25, 4.0
+        for _ in range(16):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if zkl(signs, mid) < goal else (lo, mid)
+        gain = (lo + hi) / 2
+    hits = float(np.mean([float((exact(j).argmax(1) == (exact(j) + gain * signs[j].to(device)[:, None] * b[y[j].to(device)]).argmax(1)).float().mean()) for j in pick.split(8192)]))
+    stats = {"zkl": zkl(signs, gain), "zkl_same_sign": goal, "gain": gain, "top1_agreement": hits}
+    print(f"[Extract DONE] {out_path} {stats}", flush=True)
+    _atomic_torch_save({
+        **{k: fc[k] for k in same}, "codec": method, "class_error": b.cpu(), "signs": signs.to(torch.int8), "gain": gain, "stats": stats,
+        "features": {k: fc[k] for k in ("feats",)}, "W": W.cpu(), "bias": bias.cpu(), "crop_mode": fc["crop_mode"], "num_crops": M,
+        "crop_seed": fc["crop_seed"], "payload_bytes": fc["payload_bytes"],
+    }, out_path)
+    return out_path
+
+
+def _prepare_exact_logit_runtime(sk: dict[str, Any], device: torch.device, label_remap: dict[int, int] | None = None) -> dict[str, Any]:
+    W, bias = sk["W"], sk["bias"]
+    if label_remap is not None and len(label_remap) < W.shape[0]:
+        inv = {new: old for old, new in label_remap.items()}
+        sel = torch.tensor([inv[c] for c in range(len(label_remap))])
+        W, bias = W[sel], bias[sel]
+    rt = {"feats": (sk["features"]["feats"] if "features" in sk else sk["feats"]).to(device), "W": W.to(device), "bias": bias.to(device), "num_crops": int(sk["num_crops"])}
+    if "class_error" in sk:
+        rt.update(class_error=sk["class_error"].to(device), signs=sk["signs"].to(device), gain=float(sk["gain"]))
+    return rt
+
+
+def _unpack_batch_exact_logits(
+    rt: dict[str, Any], idx: torch.Tensor, labels: torch.Tensor, device: torch.device, crop_k: torch.Tensor | None = None,
+) -> torch.Tensor:
+    row = idx.to(device).long()
+    if rt["num_crops"] > 1:
+        assert crop_k is not None, "crop_k required for multi-crop tables"
+        row = row * rt["num_crops"] + crop_k.to(device).long()
+    out = rt["feats"][row].float() @ rt["W"].T + rt["bias"]
+    if "class_error" in rt:
+        out = logit_standardize(out) + rt["gain"] * rt["signs"][row].float()[:, None] * rt["class_error"][labels.to(device).long()]
+    return out
+
+
+@torch.no_grad()
+def check_stored_tables(work_dir: str, tag: str = "imagenet", n_rows: int = 50_000, seed: int = 0) -> dict[str, Any]:
+    """Z-KL, shared Z-KL and top-1 agreement of every logit table in ``work_dir``, decoded as in training.
+
+    The diagnosis measures codes in their ideal form. This stage measures the packed tables that students read,
+    on random training rows. It needs the feature cache of the same view and trains nothing.
+    """
+    import glob
+
+    from scripts.shared_error import error_split
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out: dict[str, Any] = {}
+    paths = sorted(glob.glob(os.path.join(work_dir, f"{tag}_resnet34_*.pt")))
+    for ref in (p for p in paths if "_resnet34_features_" in p):
+        fc = torch.load(ref, map_location="cpu", weights_only=False)
+        rt0, M, n = _prepare_exact_logit_runtime(fc, device), int(fc["num_crops"]), int(fc["num_samples"])
+        g = torch.Generator().manual_seed(seed)
+        i = torch.randperm(n, generator=g)[:n_rows]
+        ck, y = torch.randint(0, M, (len(i),), generator=g), fc["labels"][i]
+        truth = _unpack_batch_exact_logits(rt0, i, y, device, ck).cpu()
+        _, yc = torch.unique(y, return_inverse=True)  # classes without a sampled row have no class average
+        for path in paths:
+            if path == ref:
+                continue
+            sk = torch.load(path, map_location="cpu", weights_only=False)
+            if any(sk.get(k) != fc.get(k) for k in ("samples_sha1", "crop_mode", "num_crops", "crop_seed", "teacher_sha1")):
+                continue
+            codec, parts = str(sk.get("codec", "")), []
+            for s0 in range(0, len(i), 8192):
+                a = (i[s0 : s0 + 8192], y[s0 : s0 + 8192])
+                if codec in VQ_LOGIT_METHODS:
+                    parts.append(_unpack_batch_vq_logits(_prepare_vq_logit_runtime(sk["pack"], device), *a, device, ck[s0 : s0 + 8192]).cpu())
+                elif codec == "sparse_topk":
+                    parts.append(_unpack_batch_sparse_logits(sk["pack"], a[0], device, ck[s0 : s0 + 8192]).cpu())
+                elif codec in EXACT_LOGIT_METHODS:
+                    parts.append(_unpack_batch_exact_logits(_prepare_exact_logit_runtime(sk, device), *a, device, ck[s0 : s0 + 8192]).cpu())
+            if parts:
+                e = error_split(truth, torch.cat(parts), yc)
+                e.pop("true_class_prob")
+                out[os.path.basename(path)] = {**e, "payload_bytes": int(sk["payload_bytes"]), "rows": len(i)}
+                print(f"  {os.path.basename(path):70s} Z-KL {e['zkl']:.4f} | shared {e['zkl_shared']:.4f} | top-1 agreement {e['top1_agreement']:.3f} | {format_bytes(int(sk['payload_bytes']))}", flush=True)
+    with open(os.path.join(work_dir, "stored_table_errors.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    return out
+
+
+@torch.no_grad()
+def _sparse_table_from_features(out_path: str, top_m: int, repaired: bool, num_classes: int, label_remap: dict[int, int] | None, **kw: Any) -> str:
+    """Top-k INT8 logits with a flat tail at the mean omitted logit, optionally with one INT8 row per stored top class."""
+    fc, _, W, bias = _load_teacher_features(label_remap=label_remap, **kw)
+    k = min(int(top_m), num_classes)
+    want = {**{a: fc[a] for a in ("num_samples", "samples_sha1", "img_size", "teacher_sha1", "crop_seed")}, "top_m": k, "repaired": repaired, "num_classes": num_classes}
+    if os.path.exists(out_path):
+        sk = torch.load(out_path, map_location="cpu", weights_only=False)
+        if all(sk.get(a) == v for a, v in want.items()):
+            return out_path
+        raise RuntimeError(f"{out_path} does not match the data, the teacher or the options. Remove or rename the stale file.")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    W, bias, rows, parts = W.to(device), bias.to(device), len(fc["feats"]), []
+    err_sum, err_n = torch.zeros(num_classes, num_classes, dtype=torch.float64), torch.zeros(num_classes, dtype=torch.float64)
+    for s0 in range(0, rows, 8192):
+        lg = (fc["feats"][s0 : s0 + 8192].to(device).float() @ W.T + bias).cpu()
+        pk = pack_sparse_topk(lg, top_m=k, quant="int8")
+        parts.append(pk)
+        if repaired:
+            top = pk["indices"][:, 0].long()  # torch.topk sorts, so the first index is the top class
+            err_sum.index_add_(0, top, (lg - unpack_sparse_topk(pk)).double())
+            err_n.index_add_(0, top, torch.ones(len(top), dtype=torch.float64))
+    pack: dict[str, Any] = {"mode": "sparse_int8", **{a: torch.cat([q[a] for q in parts]) for a in ("indices", "values", "vmin", "span")}, "shape": (rows, num_classes), "num_crops": fc["num_crops"]}
+    if repaired:
+        pack["class_logits"] = quantize_fingerprints((err_sum / err_n.clamp(min=1)[:, None]).float(), mode="int8")
+    payload = compute_pack_bytes({a: v for a, v in pack.items() if a != "num_crops"})
+    _atomic_torch_save({**want, "codec": "sparse_topk", "pack": pack, "crop_mode": fc["crop_mode"], "num_crops": fc["num_crops"], "payload_bytes": payload}, out_path)
+    print(f"[Extract DONE] {out_path} (top-{k}{', repaired' if repaired else ''}, {format_bytes(payload)})", flush=True)
+    return out_path
+
+
 @torch.no_grad()
 def extract_imagenet_logit_baseline(
     data_dir: str,
@@ -2716,18 +2996,21 @@ def extract_imagenet_logit_baseline(
     cs_s = f"_cs{crop_seed}" if crop_seed != 2026 else ""
     cfg_tag = f"b{target_total_bytes}" if codec == "mixed_bit" else f"k{top_m}{'_repaired' if repaired else ''}"
     out_path = os.path.join(work_dir, f"{tag}_resnet34_{codec}_{cfg_tag}_{suffix}{cs_s}.pt")
-    if os.path.exists(out_path):
+    if os.path.exists(out_path) and codec == "mixed_bit":
         sk = torch.load(out_path, map_location="cpu", weights_only=False)
         if (
             sk.get("num_samples") == expected_n
             and sk.get("samples_sha1") == expected_sha1
             and int(sk.get("crop_seed", crop_seed)) == int(crop_seed)
-            and (codec != "sparse_topk" or int(sk.get("top_m", top_m)) == int(top_m))
-            and ("class_logits" in sk["pack"]) == repaired
-            and (codec != "mixed_bit" or int(sk.get("target_total_bytes", target_total_bytes)) == int(target_total_bytes))
+            and int(sk.get("target_total_bytes", target_total_bytes)) == int(target_total_bytes)
         ):
             return out_path
 
+    if codec == "sparse_topk":
+        return _sparse_table_from_features(
+            out_path, top_m, repaired, num_classes, label_remap, data_dir=data_dir, work_dir=work_dir, crop_mode=crop_mode, num_crops=num_crops,
+            crop_seed=crop_seed, batch_size=batch_size, num_workers=num_workers, subset_indices=subset_indices, tag=tag, img_size=img_size, teacher_model=teacher_model,
+        )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if crop_mode == "center_1view":
         ds: Dataset = IndexedImageFolder(train_root, transform=_eval_transform(img_size), subset_indices=subset_indices, label_remap=label_remap)
@@ -2752,85 +3035,34 @@ def extract_imagenet_logit_baseline(
         inv_map = {new_c: orig_c for orig_c, new_c in label_remap.items()}
         active_cls_idx = torch.tensor([inv_map[i] for i in range(num_classes)], dtype=torch.long)
 
-    if codec == "sparse_topk":
-        # True streaming sparse packing (ZERO full N x M x K logit tensor in RAM!)
-        k_eff = min(int(top_m), num_classes)
-        idx_dtype = torch.uint8 if num_classes <= 256 else torch.int16
-        sp_indices = torch.empty((total_rows, k_eff), dtype=idx_dtype)
-        sp_values = torch.empty((total_rows, k_eff), dtype=torch.uint8)
-        sp_vmin = torch.empty((total_rows,), dtype=torch.float16)
-        sp_span = torch.empty((total_rows,), dtype=torch.float16)
-        err_sum, err_n = torch.zeros(num_classes, num_classes, dtype=torch.float64), torch.zeros(num_classes, dtype=torch.float64)
-        for batch in loader:
-            if crop_mode == "center_1view":
-                imgs, _, idx, _ = batch
-                lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
-                lg_b = lg.float().cpu()
-                if active_cls_idx is not None and lg_b.shape[-1] > num_classes:
-                    lg_b = lg_b[:, active_cls_idx]
-                flat_i = idx.long()
-            else:
-                views, _, idx = batch
-                B, V, C, H, W = views.shape
-                lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
-                lg = lg.float().reshape(B, V, -1).cpu()
-                if active_cls_idx is not None and lg.shape[-1] > num_classes:
-                    lg = lg[:, :, active_cls_idx]
-                if is_3d:
-                    lg_b = lg.reshape(B * V, -1)
-                    flat_i = (idx.long().unsqueeze(1) * M + torch.arange(M).unsqueeze(0)).reshape(-1)
-                else:
-                    lg_b = lg.mean(dim=1)
-                    flat_i = idx.long()
-            sub_pk = pack_sparse_topk(lg_b, top_m=k_eff, quant="int8")
-            sp_indices[flat_i] = sub_pk["indices"]
-            sp_values[flat_i] = sub_pk["values"]
-            sp_vmin[flat_i] = sub_pk["vmin"]
-            sp_span[flat_i] = sub_pk["span"]
-            if repaired:
-                top = sub_pk["indices"][:, 0].long()  # torch.topk sorts, so the first index is the top class
-                err_sum.index_add_(0, top, (lg_b - unpack_sparse_topk(sub_pk)).double())
-                err_n.index_add_(0, top, torch.ones(len(top), dtype=torch.float64))
-        pack = {
-            "mode": "sparse_int8",
-            "indices": sp_indices,
-            "values": sp_values,
-            "vmin": sp_vmin,
-            "span": sp_span,
-            "shape": (total_rows, num_classes),
-            "num_crops": M,
-        }
-        if repaired:
-            pack["class_logits"] = quantize_fingerprints((err_sum / err_n.clamp(min=1)[:, None]).float(), mode="int8")
-    else:
-        # Store FP16 logits (2x lower RAM than FP32) and guard against full-ImageNet host OOM
-        logits_fp16 = torch.empty((N, M, num_classes) if is_3d else (N, num_classes), dtype=torch.float16)
-        labels_all = torch.empty(N, dtype=torch.long)
-        for batch in loader:
-            if crop_mode == "center_1view":
-                imgs, y_b, idx, _ = batch
-                labels_all[idx] = y_b.long()
-                lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
-                lg_c = lg.float().cpu()
-                if active_cls_idx is not None and lg_c.shape[-1] > num_classes:
-                    lg_c = lg_c[:, active_cls_idx]
-                logits_fp16[idx] = lg_c.half()
-            else:
-                views, y_b, idx = batch
-                if label_remap is not None:
-                    y_b = torch.tensor([label_remap[int(v)] for v in y_b], dtype=torch.long)
-                labels_all[idx] = y_b.long()
-                B, V, C, H, W = views.shape
-                lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
-                lg = lg.float().reshape(B, V, -1).cpu()
-                if active_cls_idx is not None and lg.shape[-1] > num_classes:
-                    lg = lg[:, :, active_cls_idx]
-                logits_fp16[idx] = (lg if is_3d else lg.mean(dim=1)).half()
-        flat_logits = logits_fp16.reshape(-1, num_classes)
-        flat_labels = labels_all.unsqueeze(1).expand(N, M).reshape(-1) if is_3d else labels_all
-        budget = target_total_bytes if target_total_bytes > 0 else int(flat_logits.shape[0] * 32 + num_classes * (num_classes + 2) + 4096)
-        pack = _pack_mixed_bit_residual_streaming(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes, chunk_n=4096)
-        pack["num_crops"] = M
+    # Store FP16 logits (2x lower RAM than FP32) and guard against full-ImageNet host OOM
+    logits_fp16 = torch.empty((N, M, num_classes) if is_3d else (N, num_classes), dtype=torch.float16)
+    labels_all = torch.empty(N, dtype=torch.long)
+    for batch in loader:
+        if crop_mode == "center_1view":
+            imgs, y_b, idx, _ = batch
+            labels_all[idx] = y_b.long()
+            lg, _ = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
+            lg_c = lg.float().cpu()
+            if active_cls_idx is not None and lg_c.shape[-1] > num_classes:
+                lg_c = lg_c[:, active_cls_idx]
+            logits_fp16[idx] = lg_c.half()
+        else:
+            views, y_b, idx = batch
+            if label_remap is not None:
+                y_b = torch.tensor([label_remap[int(v)] for v in y_b], dtype=torch.long)
+            labels_all[idx] = y_b.long()
+            B, V, C, H, W = views.shape
+            lg, _ = _extract_penultimate(teacher, views.reshape(B * V, C, H, W).to(device, non_blocking=True))
+            lg = lg.float().reshape(B, V, -1).cpu()
+            if active_cls_idx is not None and lg.shape[-1] > num_classes:
+                lg = lg[:, :, active_cls_idx]
+            logits_fp16[idx] = (lg if is_3d else lg.mean(dim=1)).half()
+    flat_logits = logits_fp16.reshape(-1, num_classes)
+    flat_labels = labels_all.unsqueeze(1).expand(N, M).reshape(-1) if is_3d else labels_all
+    budget = target_total_bytes if target_total_bytes > 0 else int(flat_logits.shape[0] * 32 + num_classes * (num_classes + 2) + 4096)
+    pack = _pack_mixed_bit_residual_streaming(flat_logits, flat_labels, target_total_bytes=budget, num_classes=num_classes, chunk_n=4096)
+    pack["num_crops"] = M
 
     if teacher_model is None:
         del teacher
@@ -2881,56 +3113,28 @@ def extract_imagenet_vq_logits(
 
     assert method in VQ_LOGIT_METHODS
     os.makedirs(work_dir, exist_ok=True)
-    train_root = os.path.join(data_dir, "train")
-    n, sha1 = compute_dataset_samples_sha1(train_root, subset_indices=subset_indices)
+    if method == "rvq_wide_logits":  # fail before the teacher pass, not after it
+        _wide_stage_bits(stages, num_classes)
+        if stages > 7:
+            raise ValueError("rvq_wide_logits packs at most 7 bytes per row. Use --r 28 or less.")
+    fc, y, W, bias = _load_teacher_features(
+        label_remap=label_remap, data_dir=data_dir, work_dir=work_dir, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed,
+        batch_size=batch_size, num_workers=num_workers, subset_indices=subset_indices, tag=tag, img_size=img_size, teacher_model=teacher_model,
+    )
+    n, M, feats = fc["num_samples"], fc["num_crops"], fc["feats"]
     suffix = f"fkd{num_crops}" if crop_mode == "fkd_kcrop" else crop_mode
     st_s = "" if method == "class_mean_logits" else f"_s{stages}"
     out_path = os.path.join(work_dir, f"{tag}_resnet34_{method}{st_s}_{suffix}_cs{crop_seed}_seed{seed}.pt")
+    want = {**{k: fc[k] for k in ("num_samples", "samples_sha1", "img_size", "teacher_sha1")}, "fit_rows": fit_rows, "num_classes": num_classes}
     if os.path.exists(out_path):
         sk = torch.load(out_path, map_location="cpu", weights_only=False)
-        if sk.get("num_samples") == n and sk.get("samples_sha1") == sha1 and int(sk.get("img_size", 0)) == img_size:
+        if all(sk.get(k) == v for k, v in want.items()):
             return out_path
-        raise RuntimeError(f"{out_path} does not match the dataset at {train_root}. Remove or rename the stale file.")
+        raise RuntimeError(f"{out_path} does not match the data, the teacher or the options. Remove or rename the stale file.")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    if crop_mode == "center_1view":
-        ds: Dataset = IndexedImageFolder(train_root, transform=_eval_transform(img_size), subset_indices=subset_indices)
-        views, eff_bs = 1, batch_size
-    else:
-        ds = MultiViewExtractImageFolder(train_root, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed, size=img_size, subset_indices=subset_indices)
-        views = 5 if crop_mode == "multiview_5avg" else num_crops
-        eff_bs = max(16, batch_size // views)
-    loader = _make_loader(ds, batch_size=eff_bs, shuffle=False, num_workers=num_workers, pin_memory=(device.type == "cuda"))
-    teacher = (
-        torchvision.models.resnet34(weights=torchvision.models.ResNet34_Weights.IMAGENET1K_V1)
-        if teacher_model is None else teacher_model
-    ).to(device).eval()
-    W, bias = teacher.fc.weight.detach().float(), teacher.fc.bias.detach().float()
-    if label_remap is not None and len(label_remap) < W.shape[0]:
-        inv = {new: old for old, new in label_remap.items()}
-        sel = torch.tensor([inv[c] for c in range(len(label_remap))], device=device)
-        W, bias = W[sel], bias[sel]
-    M = num_crops if crop_mode == "fkd_kcrop" else 1
+    W, bias = W.to(device), bias.to(device)
     d = W.shape[1]
-    feats = torch.empty((n * M, d), dtype=torch.float16)
-    y = torch.empty(n, dtype=torch.long)
-    for batch in loader:
-        imgs, y_b, idx = batch[0], batch[1], batch[2].long()
-        y[idx] = torch.tensor([label_remap[int(v)] for v in y_b]) if label_remap is not None else y_b.long()
-        if imgs.ndim == 5:
-            B, V = imgs.shape[:2]
-            _, f = _extract_penultimate(teacher, imgs.flatten(0, 1).to(device, non_blocking=True))
-            f = f.float().reshape(B, V, d)
-            if M == 1:
-                feats[idx] = f.mean(1).half().cpu()
-            else:
-                feats[(idx.unsqueeze(1) * M + torch.arange(M)).reshape(-1)] = f.reshape(-1, d).half().cpu()
-        else:
-            _, f = _extract_penultimate(teacher, imgs.to(device, non_blocking=True))
-            feats[idx] = f.half().cpu()
-    if teacher_model is None:
-        del teacher
-
     rows, chunk = n * M, 16384
     y_rows = y.repeat_interleave(M)
     total = torch.zeros(d, dtype=torch.float64, device=device)
@@ -3010,8 +3214,8 @@ def extract_imagenet_vq_logits(
             pack["class_logits"] = quantize_fingerprints((err / count).float().cpu(), mode="int8")
     payload = compute_pack_bytes({k: v for k, v in pack.items() if k != "num_crops"})
     _atomic_torch_save({
-        "codec": method, "pack": pack, "num_samples": n, "samples_sha1": sha1, "crop_mode": crop_mode, "num_crops": M,
-        "crop_seed": crop_seed, "img_size": img_size, "stages": 0 if method == "class_mean_logits" else stages, "payload_bytes": payload,
+        **want, "codec": method, "pack": pack, "crop_mode": crop_mode, "num_crops": M,
+        "crop_seed": crop_seed, "stages": 0 if method == "class_mean_logits" else stages, "payload_bytes": payload,
     }, out_path)
     print(f"[Extract DONE] {out_path} ({method}, {format_bytes(payload)})", flush=True)
     return out_path
@@ -3098,6 +3302,14 @@ def _resolve_or_extract_artifact(
             tag=tag, img_size=img_size, num_classes=num_classes, label_remap=label_remap,
             teacher_model=teacher_model,
         )
+    if method in EXACT_LOGIT_METHODS:
+        kw = dict(
+            data_dir=data_dir, work_dir=work_dir, crop_mode=crop_mode, num_crops=num_crops, crop_seed=crop_seed, batch_size=batch_size,
+            num_workers=num_workers, subset_indices=subset_indices, tag=tag, img_size=img_size, teacher_model=teacher_model,
+        )
+        if method == "exact_logits":
+            return extract_teacher_features(**kw)
+        return extract_added_error_targets(method=method, r=r, seed=seed, num_classes=num_classes, label_remap=label_remap, **kw)
     if method in VQ_LOGIT_METHODS:
         # r // 4 one-byte stages, so the row code has the size of a 2-bit rank-r scalar code
         return extract_imagenet_vq_logits(
@@ -3186,6 +3398,7 @@ def train_imagenet_student(
     mixed_rt: dict[str, Any] | None = None
     sparse_pack: dict[str, Any] | None = None
     vq_rt: dict[str, Any] | None = None
+    exact_rt: dict[str, Any] | None = None
     r, eta_r, payload_bytes = 0, 1.0, 0
     offline_feature_methods = (
         "simhash", "simhash_bussgang", "dual_2bit_global",
@@ -3193,7 +3406,7 @@ def train_imagenet_student(
         "residual_readout_zkd", "residual_readout_dkd",
         "residual_unified_zkd", "residual_unified_dkd",
     )
-    if method in offline_feature_methods or method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS):
+    if method in offline_feature_methods or method in ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS, *EXACT_LOGIT_METHODS):
         assert sketch_path is not None and os.path.exists(sketch_path), f"Missing artifact file: {sketch_path}"
         sk = torch.load(sketch_path, map_location="cpu", weights_only=False)
         exp_n, exp_sha1 = compute_dataset_samples_sha1(train_root, subset_indices=train_subset_indices)
@@ -3243,6 +3456,8 @@ def train_imagenet_student(
                 sparse_pack["class_rows"] = dequantize_fingerprints(sparse_pack["class_logits"], device=device)
         elif method in VQ_LOGIT_METHODS:
             vq_rt = _prepare_vq_logit_runtime(sk["pack"], device=device)
+        elif method in EXACT_LOGIT_METHODS:
+            exact_rt = _prepare_exact_logit_runtime(sk, device, label_remap)
     elif method in ("sp_online", "kd_online", "zkd_online"):
         if teacher_model is not None:
             teacher = teacher_model.to(device).eval()
@@ -3257,7 +3472,7 @@ def train_imagenet_student(
     use_fkd_aug = (
         (train_aug == "fkd")
         or (method == "baseline_fkd" and crop_mode == "fkd_kcrop")
-        or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS) and crop_mode == "fkd_kcrop")
+        or (train_aug == "auto" and method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS + EXACT_LOGIT_METHODS) and crop_mode == "fkd_kcrop")
     )
     if use_fkd_aug:
         train_ds: Dataset = FKDCropTrainImageFolder(
@@ -3332,7 +3547,7 @@ def train_imagenet_student(
     run_cfg = {
         "method": method,
         "artifact": artifact_id,
-        "crop_mode": crop_mode if method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS) else ("fkd_kcrop" if use_fkd_aug else "standard_rrc"),
+        "crop_mode": crop_mode if method in (offline_feature_methods + ("mixed_bit_logits",) + SPARSE_LOGIT_METHODS + VQ_LOGIT_METHODS + EXACT_LOGIT_METHODS) else ("fkd_kcrop" if use_fkd_aug else "standard_rrc"),
         "train_aug": "fkd" if use_fkd_aug else "standard",
         "num_crops": num_crops if use_fkd_aug else 1,
         "crop_seed": crop_seed if use_fkd_aug else 0,
@@ -3352,6 +3567,7 @@ def train_imagenet_student(
         "logit_loss": logit_loss,
         "precision": precision_str,
         "seed": seed,
+        "train_samples_sha1": compute_dataset_samples_sha1(train_root, subset_indices=train_subset_indices)[1],
     }
 
     start_ep, best_top1, best_top5 = 1, 0.0, 0.0
@@ -3555,9 +3771,12 @@ def train_imagenet_student(
                         loss = ce + warm * dkd_loss_fn(logits_f, t_z, targets, T=1.0, alpha=1.0, beta=2.0)
                     else:
                         loss = ce + (warm * 9.0) * zkd_loss_fn(logits_f, t_z, T=2.0)
-                elif method in VQ_LOGIT_METHODS:
-                    assert vq_rt is not None
-                    t_z = _unpack_batch_vq_logits(vq_rt, idx, targets, device, crop_k=crop_k)
+                elif method in VQ_LOGIT_METHODS or method in EXACT_LOGIT_METHODS:
+                    if exact_rt is not None:
+                        t_z = _unpack_batch_exact_logits(exact_rt, idx, targets, device, crop_k=crop_k)
+                    else:
+                        assert vq_rt is not None
+                        t_z = _unpack_batch_vq_logits(vq_rt, idx, targets, device, crop_k=crop_k)
                     if logit_loss == "dkd":
                         loss = ce + warm * dkd_loss_fn(logits_f, t_z, targets, T=1.0, alpha=1.0, beta=2.0)
                     else:
@@ -4265,12 +4484,21 @@ def run_priority_suite(
 # CLI Entry Point
 # ============================================================================
 
+def _hours_left(started: float, max_hours: float | None) -> float | None:
+    """Hours left for training: the per-call budget counted from process start, and the shell's CTQ_DEADLINE (epoch seconds)."""
+    left = [] if max_hours is None else [max_hours - (time.time() - started) / 3600.0]
+    if os.environ.get("CTQ_DEADLINE"):
+        left.append((float(os.environ["CTQ_DEADLINE"]) - time.time()) / 3600.0)
+    return min(left) if left else None
+
+
 def main() -> None:
+    started = time.time()
     p = argparse.ArgumentParser(description="Turnkey Cloud-GPU ImageNet-1K Suite (ResNet-34 -> ResNet-18)")
     p.add_argument(
         "--stage",
         default="suite",
-        choices=["preflight", "diagnose", "profile_gpu", "profile_loader", "pilot", "extract", "train", "both", "suite"],
+        choices=["preflight", "diagnose", "profile_gpu", "profile_loader", "pilot", "extract", "train", "both", "check_tables", "suite"],
     )
     p.add_argument("--data-dir", required=False, default="", help="Path to ImageNet-1K root (contains train/ and val/)")
     p.add_argument("--work-dir", required=True, help="Writable persistent checkpoint & summary directory (e.g., Drive)")
@@ -4307,6 +4535,7 @@ def main() -> None:
     p.add_argument("--bf16", action="store_true", help="Enable CUDA bfloat16 autocast")
     p.add_argument("--tf32", action="store_true", help="Enable TensorFloat-32 on A100/H100 (default: strict IEEE FP32)")
     p.add_argument("--diag-samples", type=int, default=50000)
+    p.add_argument("--diag-use-val", action="store_true", help="Also read 10,000 official validation images in --stage diagnose (off by default)")
     p.add_argument("--pilot-classes", type=int, default=1000)
     p.add_argument("--pilot-max-per-class", type=int, default=100)
     p.add_argument("--pilot-epochs", type=int, default=30)
@@ -4347,8 +4576,12 @@ def main() -> None:
     if args.stage == "diagnose":
         run_offline_diagnostics(
             args.data_dir, args.work_dir, n_samples=args.diag_samples,
-            batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
+            batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed, use_val=args.diag_use_val,
         )
+        return
+
+    if args.stage == "check_tables":
+        check_stored_tables(args.work_dir)
         return
 
     if args.stage == "pilot":
@@ -4407,28 +4640,28 @@ def main() -> None:
         )
         return
 
-    sk_path = None
-    eff_sp_m = args.sparse_top_m if args.sparse_top_m > 0 else 9
-    if args.stage in ("extract", "both"):
-        sk_path = _resolve_or_extract_artifact(
-            method=args.method, data_dir=args.data_dir, work_dir=args.work_dir, r=args.r,
-            crop_mode=args.crop_mode, num_crops=args.num_crops, quant_mode=args.quant_mode,
-            residual_mode=args.residual_mode, residual_pca_mode=args.residual_pca_mode,
-            residual_fallback=args.residual_fallback,
-            top_m=eff_sp_m, target_total_bytes=args.target_total_bytes,
-            batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
-        )
-    elif args.stage == "train":
-        sk_path = _resolve_or_extract_artifact(
-            method=args.method, data_dir=args.data_dir, work_dir=args.work_dir, r=args.r,
-            crop_mode=args.crop_mode, num_crops=args.num_crops, quant_mode=args.quant_mode,
-            residual_mode=args.residual_mode, residual_pca_mode=args.residual_pca_mode,
-            residual_fallback=args.residual_fallback,
-            top_m=eff_sp_m, target_total_bytes=args.target_total_bytes,
-            batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
-        )
+    logit_tables = ("mixed_bit_logits", *SPARSE_LOGIT_METHODS, *VQ_LOGIT_METHODS, *EXACT_LOGIT_METHODS)
+    if args.method in logit_tables and args.logit_loss == "zkd" and (args.kd_alpha, args.kd_temp) != (p.get_default("kd_alpha"), p.get_default("kd_temp")):
+        raise SystemExit("--kd-alpha and --kd-temp have no effect here. Stored logit tables use Z-score KD with T=2 and weight 9.")
+    left = _hours_left(started, args.max_hours)
+    if left is not None and left <= 0:
+        print("[Budget Stop] The session deadline has passed. Nothing was started.", flush=True)
+        raise SystemExit(3)
+    top_m = args.sparse_top_m if args.sparse_top_m > 0 else 9
+    sk_path = _resolve_or_extract_artifact(
+        method=args.method, data_dir=args.data_dir, work_dir=args.work_dir, r=args.r,
+        crop_mode=args.crop_mode, num_crops=args.num_crops, quant_mode=args.quant_mode,
+        residual_mode=args.residual_mode, residual_pca_mode=args.residual_pca_mode,
+        residual_fallback=args.residual_fallback,
+        top_m=top_m, target_total_bytes=args.target_total_bytes,
+        batch_size=eff_bs, num_workers=args.num_workers, seed=args.seed,
+    )
     if args.stage in ("train", "both"):
-        train_imagenet_student(
+        # One checkpoint name per configuration, so that a timing run or another table never meets this run's checkpoint
+        parts = [args.method, args.crop_mode + (f"{args.num_crops}" if args.crop_mode == "fkd_kcrop" else "")]
+        parts += [f"k{top_m}"] if args.method in SPARSE_LOGIT_METHODS else [f"r{args.r}"] if sk_path is not None else []
+        parts += [args.logit_loss] if args.logit_loss != "zkd" else []
+        res = train_imagenet_student(
             args.data_dir, args.work_dir, sketch_path=sk_path, method=args.method,
             crop_mode=args.crop_mode, train_aug=args.train_aug, num_crops=args.num_crops,
             epochs=eff_epochs, batch_size=eff_bs,
@@ -4436,10 +4669,13 @@ def main() -> None:
             tau_rel=args.tau_rel, lam_rel=args.lam_rel, lam_bg=args.lam_bg,
             kd_alpha=args.kd_alpha, kd_temp=args.kd_temp,
             use_bf16=args.bf16, allow_tf32=args.tf32, num_workers=args.num_workers,
-            seed=args.seed, max_hours=args.max_hours,
+            seed=args.seed, max_hours=_hours_left(started, args.max_hours),
             local_ckpt_dir=args.local_ckpt_dir, drive_sync_every=args.drive_sync_every,
             logit_loss=args.logit_loss, eval_val_during_train=bool(args.eval_val_every_epoch),
+            run_tag="_".join([*parts, f"ep{eff_epochs}", f"s{args.seed}"]),
         )
+        if not res["completed"]:
+            raise SystemExit(3)  # lets a shell loop stop instead of starting the next arm
 
 
 if __name__ == "__main__":

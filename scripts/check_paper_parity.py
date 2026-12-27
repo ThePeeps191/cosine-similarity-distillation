@@ -228,7 +228,7 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
           and all(se[c]["tables"][k]["stored"]["zkl"] > cm[c] for c in se for k in ("glob_r16_ro", "alloc32_global", "top3", "top6")), "Repaired tables beat class means alone, stored scalar and top-k tables do not")
     wf = [(r["wide_first"]["equal_26_26_26_26"], r["wide_first"]["wide_102_26_26_6"]) for r in (ca, cb)]
     check(all(f"${e['shared']:.3f}$ to ${w['shared']:.3f}$" in tex_body and f"${e['zkl']:.3f}$ to ${w['zkl']:.3f}$" in tex_body for e, w in wf)
-          and sorted(round(e["shared"] / w["shared"]) for e, w in wf) == [6, 64] and "$6$ and $64$ times" in tex_body, "Wide first codebook: shared error and Z-KL in TeX")
+          and sorted(round(e["shared"] / w["shared"]) for e, w in wf) == [6, 64] and "$64$ and $6$ times" in tex_body, "Wide first codebook: shared error and Z-KL in TeX")
     tr = _load_json("artifacts/summary_icml_error_transfer.json")
     sl = [tr[p][a][f"{k}_slope_mean"] for k in ("shared", "image") for p in tr for a in ("glob_r16_ro", "alloc32_global")]
     check(f"slopes of ${min(sl[:4]):.2f}$ to ${max(sl[:4]):.2f}$" in tex_body and f"slopes of ${min(sl[4:]):.2f}$ to ${max(sl[4:]):.2f}$" in tex_body, "Transfer slopes of shared and image-specific error in TeX")
@@ -286,7 +286,7 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     lost = [c_[z_ + "err_same"]["mean"] / c_[z_ + "ce"]["mean"] for c_ in (fa, fb)]
     kept = [lr["contrasts"][p_]["alloc32_repaired - ce"]["mean"] / c_[z_ + "ce"]["mean"] for p_, c_ in (("r32x4_r8x4", fa), ("r56_r20", fb))]
     check(all(0.88 < v < 0.93 for v in lost) and "about nine tenths" in tex_body, f"Shared error erases about nine tenths of the gain ({lost[0]:.3f}, {lost[1]:.3f})")
-    check(f"keeps ${100 * kept[0]:.0f}\\%$ and ${100 * kept[1]:.0f}\\%$ of the gain" in tex_body and round(50000 * 200 / 1024) == 9766 and round(9766 / 208) == 47, "Share of the gain kept by the repaired table in TeX")
+    check(f"keeps ${100 * kept[0]:.0f}\\%$ and ${100 * kept[1]:.0f}\\%$ of the gain" in tex_body and round(50000 * 200 / 1024) == 9766 and round(9766 / 209) == 47, "Share of the gain kept by the repaired table in TeX")
     for p_, c_ in (("r32x4_r8x4", fa), ("r56_r20", fb)):
         g_ = c_[z_ + "ce"]
         check(f"Exact logits, FP16 & 9766 & ${sf['means'][f'{p_}/fp16_logits']:.2f}_{{\\pm {sf['std'][f'{p_}/fp16_logits']:.2f}}}$ & ${g_['mean']:+.2f}$ $[{g_['t95'][0]:.2f}, {g_['t95'][1]:.2f}]$" in tex_body, f"FP16 row {p_} in TeX")
@@ -300,7 +300,7 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
           and f"total Z-KL is ${te['r56']['rvq1_global'][0]:.3f}$" in tex_body, "One-byte target errors in TeX")
     check(lr["complete"] and lr["verdicts"] == {"SE4": True, "SE4b": True}, "SE4 and SE4b hold")
     for p_ in ("r32x4_r8x4", "r56_r20"):
-        for a_, name in (("class_mean", "Class means only & 10"), ("alloc32_global", "Scalar, 4 B & 198"), ("alloc32_repaired", "Scalar, 4 B, repaired & 208"), ("alloc64_global", "Scalar, 8 B & 396"), ("rvq1_global", "Residual VQ, 1 B & 75"), ("top3", "Top-3, 9 B & 439"), ("top3_repaired", "Top-3, 9 B, repaired & 450")):
+        for a_, name in (("class_mean", "Class means only & 10"), ("alloc32_global", "Scalar, 4 B & 198"), ("alloc32_repaired", "Scalar, 4 B, repaired & 209"), ("alloc64_global", "Scalar, 8 B & 396"), ("rvq1_global", "Residual VQ, 1 B & 75"), ("top3", "Top-3, 9 B & 439"), ("top3_repaired", "Top-3, 9 B, repaired & 450")):
             if (p_, a_) not in acc:
                 continue
             g_ = paired(acc[p_, a_], acc[p_, "ce"], MAIN)
@@ -312,6 +312,23 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
           and f"(${ca[x_ + 'pre_pca_r16_ro']['mean']:+.2f}$ and ${cb[x_ + 'pre_pca_r16_ro']['mean']:+.2f}$ points, not resolved)" in tex_body
           and f"by ${cb[x_ + 'class_mean']['mean']:.2f}$ points (${cb[x_ + 'class_mean']['t95'][0]:.2f}$ to ${cb[x_ + 'class_mean']['t95'][1]:.2f}$)" in tex_body and f"(${ca[x_ + 'class_mean']['mean']:+.2f}$)" in tex_body
           and f"by ${ca[x_ + 'ce']['mean']:.2f}$ and ${cb[x_ + 'ce']['mean']:.2f}$ points" in tex_body, "Contrasts of the repaired table in TeX")
+
+    # 2j4. Bound on the allocated code, class means against scalar tables, older failed predictions
+    fl = _load_json("artifacts/summary_icml_shared_floor.json")
+    share = lambda v: v["codes"]["alloc_32bit"]["floor"] / v["codes"]["alloc_32bit"]["shared"]
+    own = [share(fl["caches"][c]) for c in ("r32x4_45k", "r56_45k")]
+    vgg = [share(v) for k, v in fl["external"].items() if isinstance(v, dict) and "codes" in v and k.startswith("vgg")]
+    rest = [share(v) for k, v in fl["external"].items() if isinstance(v, dict) and "codes" in v and not k.startswith("vgg")]
+    check(f"${100 * own[0]:.0f}\\%$ and ${100 * own[1]:.0f}\\%$ of it" in tex_body and len(vgg) == 4 and len(rest) == 11
+          and f"${100 * min(rest):.0f}\\%$ to ${100 * max(rest):.0f}\\%$" in tex_app and f"${100 * min(vgg):.0f}\\%$ to ${100 * max(vgg):.0f}\\%$" in tex_app, "Bound on the allocated scalar code in TeX")
+    check(all(v["codes"]["rvq_1"]["shared"] < 2e-4 for v in fl["caches"].values()) and "at most $0.0002$ at one byte" in tex_body, "One-byte vector code: shared error below 0.0002")
+    ac = _load_json("artifacts/summary_icml_final_matrix.json")["accuracy"]
+    wins = lambda arms: sum(x > y for p_ in ac for a_ in arms for b_ in ("glob_r16_ro", "alloc32_global") for x, y in zip(ac[p_][a_]["test"], ac[p_][b_]["test"]))
+    check(wins(("mid_pca_r16_ro", "pre_pca_r16_ro", "rvq4_global", "rvq4_class")) == 47 and wins(("class_mean",)) == 8 and "beat them in $8$ of $12$" in tex_body, "Matched comparisons: 47 of 48, class means alone 8 of 12")
+    tp = _load_json("artifacts/summary_icml_two_part.json")
+    check(not (tp["TP1"] or tp["TP2"] or tp["TP3"]) and "All three predictions about them fail" in tex_app, "TP1 to TP3 fail, as stated in TeX")
+    tr_ = _load_json("artifacts/summary_icml_error_transfer.json")
+    check(f"slopes of ${tr_['r32x4_r8x4']['rvq4_global']['shared_slope_mean']:.2f}$ and ${tr_['r56_r20']['rvq4_global']['shared_slope_mean']:.2f}$, so on ResNet-20" in tex_body, "Shared slopes of residual VQ in TeX")
 
     # 2k. Equal-distortion test (locked predictions SE1 to SE3)
     pr = _load_json("artifacts/summary_icml_locked_runs.json")["shared_error_primary"]
@@ -325,9 +342,9 @@ def run_parity_checks(strict: bool = False) -> tuple[list[str], list[str], list[
     check(all(f"${v['same']['zkl_shared']:.3f}$ of ${v['same']['zkl']:.3f}$ against ${v['flip']['zkl_shared']:.3f}$" in tex_body for v in iv), "Shared part of the two test targets in TeX")
     sm = _load_json("artifacts/summary_icml_sign_memory.json")
     ma, mb = sm["r32x4_r8x4"], sm["r56_r20"]
-    check(f"${100 * ma['slope_mean']:.0f}\\%$ of the random-sign error for ResNet-8$\\times$4 and ${100 * mb['slope_mean']:.0f}\\%$ for ResNet-20" in tex_body
+    check(f"slopes of ${ma['slope_mean']:.2f}$ for ResNet-8$\\times$4 and ${mb['slope_mean']:.2f}$ for ResNet-20" in tex_body
           and f"(Z-KL ${ma['target']['averaged']['zkl']:.3f}$ and ${mb['target']['averaged']['zkl']:.3f}$)" in tex_body
-          and f"(${100 * ma['target']['stored']['names_label']:.0f}\\%$ of images against ${100 * mb['target']['stored']['names_label']:.0f}\\%$)" in tex_body, "Memory of random signs and averaged targets in TeX")
+          and all(f"${100 * v['same']['top1_agreement']:.0f}\\%$ {w_} ${100 * v['flip']['top1_agreement']:.0f}\\%$" in tex_body for v, w_ in zip(iv, ("for the same sign and", "and"))), "Memory of random signs and averaged targets in TeX")
 
     # 3. Clean branding & anonymization checks
     check("SimHash-CSD" not in tex_all and "simhash_csd_reference" not in tex_all, "Zero stale SimHash-CSD branding in paper")

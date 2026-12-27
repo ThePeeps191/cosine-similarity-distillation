@@ -406,7 +406,7 @@ def test_imagenet_2bit_residual_fallback_and_mixed_bit_packed_minibatch_parity(
     fixed = _unpack_batch_sparse_logits(fix_blob["pack"], every, device=torch.device("cpu"))
     top = sp_blob["pack"]["indices"][:, 0].long()
     want = stored + torch.stack([(exact - stored)[top == c].mean(0) if (top == c).any() else torch.zeros(4) for c in range(4)])[top]
-    assert torch.allclose(fixed, want, atol=float((want - stored).abs().max()) / 127 + 1e-5)
+    assert torch.allclose(fixed, want, atol=float((want - stored).abs().max()) / 127 + 1e-2)  # features are cached in FP16
     assert (fixed - exact).pow(2).mean() < (stored - exact).pow(2).mean()
 
     common = dict(data_dir=data_dir, work_dir=work_dir, epochs=1, batch_size=8, num_workers=0, num_classes=4, img_size=32, seed=42)
@@ -831,3 +831,93 @@ def test_wide_first_codebook_decodes_with_the_right_word_offsets() -> None:
     dec = _unpack_batch_vq_logits(_prepare_vq_logit_runtime(pack, cpu), torch.arange(40), torch.zeros(40), cpu)
     first = torch.tensor([0, 1024, 1280, 1536])
     assert torch.allclose(dec, words[idx + first].sum(1), atol=0.1)
+
+
+def test_exact_and_added_error_targets_share_one_teacher_pass(synthetic_imagenet_dir: Path, tmp_path: Path, monkeypatch) -> None:
+    """Exact logits decode to the teacher's, the two added errors match in Z-KL, and the teacher runs once for all tables."""
+    import scripts.run_imagenet_colab as im
+    from ctq_kd.core import logit_standardize
+
+    torch.manual_seed(5)
+    cpu, teacher = torch.device("cpu"), torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    ds = im.IndexedImageFolder(str(synthetic_imagenet_dir / "train"), transform=im._eval_transform(32))
+    with torch.no_grad():
+        true = teacher(torch.stack([ds[i][0] for i in range(len(ds))]))
+    y, idx = torch.tensor([ds[i][1] for i in range(len(ds))]), torch.arange(len(ds))
+    calls = []
+    monkeypatch.setattr(im, "_extract_penultimate", lambda m, x, f=im._extract_penultimate: (calls.append(m is teacher), f(m, x))[1])
+    common = dict(data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), r=16, crop_mode="center_1view", num_crops=2, batch_size=8, num_workers=0, img_size=32, num_classes=4, teacher_model=teacher)
+    path = {m: im._resolve_or_extract_artifact(method=m, **common) for m in ("exact_logits", "alloc_logits", "shared_error_logits", "random_sign_logits")}
+    path |= {m: im._resolve_or_extract_artifact(method=m, top_m=2, **common) for m in ("sparse_topk_logits", "sparse_topk_repaired_logits")}
+    assert sum(calls) == -(-len(ds) // 8)
+    sk = {m: torch.load(p, map_location="cpu", weights_only=False) for m, p in path.items()}
+    dec = {m: im._unpack_batch_exact_logits(im._prepare_exact_logit_runtime(sk[m], cpu), idx, y, cpu) for m in im.EXACT_LOGIT_METHODS}
+    assert torch.allclose(dec["exact_logits"], true, atol=2e-2)
+    z = logit_standardize(true)
+    stored = logit_standardize(im._unpack_batch_vq_logits(im._prepare_vq_logit_runtime(sk["alloc_logits"]["pack"], cpu), idx, y, cpu))
+    mean = torch.stack([(stored - z)[y == c].mean(0) for c in range(4)])
+    assert torch.allclose(dec["shared_error_logits"], z + mean[y], atol=5e-2)
+    signs = sk["random_sign_logits"]["signs"]
+    assert all(abs(int(signs[y == c].sum())) <= 1 for c in range(4)) and set(signs.tolist()) == {-1, 1}
+    st = sk["random_sign_logits"]["stats"]
+    assert abs(st["zkl"] / st["zkl_same_sign"] - 1) < 0.02
+    errors = im.check_stored_tables(str(tmp_path))
+    assert len(errors) == 5 and errors[os.path.basename(path["sparse_topk_repaired_logits"])]["zkl"] < errors[os.path.basename(path["sparse_topk_logits"])]["zkl"]
+    for m in im.EXACT_LOGIT_METHODS:
+        s = im.train_imagenet_student(
+            data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), sketch_path=path[m], method=m, epochs=1, batch_size=8,
+            num_workers=0, num_classes=4, img_size=32, seed=42, run_tag=f"t_{m}",
+        )
+        assert s["completed"] is True
+    multi = {**common, "crop_mode": "fkd_kcrop"}
+    fc = torch.load(im._resolve_or_extract_artifact(method="exact_logits", **multi), map_location="cpu", weights_only=False)
+    p = im._resolve_or_extract_artifact(method="shared_error_logits", **multi)
+    rt = im._prepare_exact_logit_runtime(torch.load(p, map_location="cpu", weights_only=False), cpu)
+    for k in range(2):
+        gap = im._unpack_batch_exact_logits(rt, idx, y, cpu, torch.full_like(idx, k)) - logit_standardize(fc["feats"][idx * 2 + k].float() @ fc["W"].T + fc["bias"])
+        assert torch.allclose(gap, rt["class_error"][y], atol=1e-4)
+    s = im.train_imagenet_student(
+        data_dir=str(synthetic_imagenet_dir), work_dir=str(tmp_path), sketch_path=p, method="shared_error_logits", epochs=1, batch_size=8,
+        num_workers=0, num_classes=4, img_size=32, seed=42, run_tag="t_shared_fkd",
+    )
+    assert s["completed"] is True and s["num_crops"] == 2
+    other = torchvision.models.resnet34(weights=None, num_classes=4).eval()
+    with pytest.raises(RuntimeError, match="another teacher"):
+        im._resolve_or_extract_artifact(method="exact_logits", **{**common, "teacher_model": other})
+    with pytest.raises(ValueError, match="at most 7 bytes"):
+        im._resolve_or_extract_artifact(method="rvq_wide_logits", **{**common, "r": 124, "num_classes": 1000})
+
+
+def test_command_line_names_runs_and_stops_at_the_session_deadline(tmp_path: Path, monkeypatch) -> None:
+    import sys
+    import time
+
+    import scripts.run_imagenet_colab as im
+
+    seen: list[dict] = []
+    monkeypatch.setattr(im, "_preflight_check", lambda *a: None)
+    monkeypatch.setattr(im, "_resolve_or_extract_artifact", lambda method, **k: None if method == "baseline" else (time.sleep(0.2), "table.pt")[1])
+    monkeypatch.setattr(im, "train_imagenet_student", lambda *a, **k: (seen.append(k), {"completed": k["max_hours"] is None or k["max_hours"] > 0.5})[1])
+
+    def run(*args: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["x", "--data-dir", "d", "--work-dir", str(tmp_path), *args])
+        try:
+            im.main()
+        except SystemExit as e:
+            return int(e.code) if isinstance(e.code, int) else -1
+        return 0
+
+    monkeypatch.delenv("CTQ_DEADLINE", raising=False)
+    assert run("--stage", "both", "--method", "baseline", "--crop-mode", "center_1view", "--epochs", "1") == 0
+    assert run("--stage", "both", "--method", "baseline", "--crop-mode", "center_1view") == 0
+    assert run("--stage", "both", "--method", "sparse_topk_logits", "--sparse-top-m", "5", "--crop-mode", "center_1view", "--max-hours", "11") == 0
+    tags = [k["run_tag"] for k in seen]
+    assert tags == ["baseline_center_1view_ep1_s42", "baseline_center_1view_ep100_s42", "sparse_topk_logits_center_1view_k5_ep100_s42"]
+    assert seen[-1]["max_hours"] < 11 - 0.2 / 3600  # extraction counts against the budget
+    monkeypatch.setenv("CTQ_DEADLINE", str(time.time() + 900))
+    assert run("--stage", "both", "--method", "baseline", "--max-hours", "11") == 3 and seen[-1]["max_hours"] < 0.26
+    n = len(seen)
+    monkeypatch.setenv("CTQ_DEADLINE", str(time.time() - 1))
+    assert run("--stage", "both", "--method", "baseline") == 3 and len(seen) == n
+    monkeypatch.delenv("CTQ_DEADLINE")
+    assert run("--stage", "both", "--method", "alloc_logits", "--kd-temp", "4") == -1

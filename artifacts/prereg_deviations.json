@@ -39,5 +39,34 @@
   }
  ],
  "reason_for_seed_42_runs": "They belong to earlier single-seed questions that the paper no longer asks.",
- "order_change": "The one-byte runs of prereg_one_byte.json were moved ahead of the FP16 reference runs. No run was changed."
+ "order_change": "The one-byte runs of prereg_one_byte.json were moved ahead of the FP16 reference runs. No run was changed.",
+ "added_later": {
+  "recorded_at": "2026-12-27T00:43:13-06:00",
+  "source": "Found by the final outside audit. No run was added or removed because of it.",
+  "entries": [
+   {
+    "lock": "prereg_noise_repair.json",
+    "runs": [
+     "pre_pca_r16_noise20, its fallback and its exception index on R32x4->R8x4"
+    ],
+    "prediction": "NR1 to NR3",
+    "outcome": "not tested. These students were never trained, and no result was seen. Only the target errors in the lock file exist."
+   },
+   {
+    "lock": "prereg_student_ranking.json",
+    "prediction": "PR2 and PR3",
+    "outcome": "The lock asks for seven arms and says that no arm is dropped. Five were trained. On those both fail (Spearman 0.50 against 1.00, mean absolute error 1.735 against 1.422)."
+   },
+   {
+    "lock": "prereg_two_part.json",
+    "prediction": "TP1 to TP3",
+    "outcome": "All three failed. The text of the paper now says so for each."
+   },
+   {
+    "lock": "prereg_topk_repair.json",
+    "prediction": "none",
+    "outcome": "The lock counts FP16 values. The students read the unrounded values. Rounding changes the Z-KL of the target by less than 0.0001."
+   }
+  ]
+ }
 }

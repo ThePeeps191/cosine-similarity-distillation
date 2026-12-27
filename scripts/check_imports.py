@@ -59,6 +59,8 @@ MODULES = [
 def main() -> None:
     failed = []
     for mod in MODULES:
+        if mod == "scripts.build_anonymous_release" and not os.path.exists(os.path.join(ROOT, "scripts", "build_anonymous_release.py")):
+            continue  # not part of the anonymous release
         try:
             importlib.import_module(mod)
             print(f"  [OK]   {mod}")

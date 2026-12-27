@@ -16,7 +16,7 @@ Offline knowledge distillation runs the teacher once, stores its outputs, and tr
   | Exact logits, FP16 | 9766 | 75.41 ± 0.18 | 70.00 ± 0.05 |
   | Class means only | 10 | 74.42 ± 0.14 | 67.25 ± 0.45 |
   | Scalar, class-blind, 4 B | 198 | 71.93 ± 0.31 | 67.99 ± 0.39 |
-  | Same table, repaired | 208 | **74.46 ± 0.38** | **69.46 ± 0.21** |
+  | Same table, repaired | 209 | **74.46 ± 0.38** | **69.46 ± 0.21** |
   | Top-3 cache, 9 B | 439 | 73.47 ± 0.20 | 66.35 ± 0.83 |
   | Same cache, repaired without labels | 450 | **74.64 ± 0.26** | **68.80 ± 0.19** |
   | Residual VQ, 1 B | 75 | 73.95 ± 0.22 | 67.53 ± 0.14 |
@@ -31,7 +31,7 @@ Offline knowledge distillation runs the teacher once, stores its outputs, and tr
 - Little shared error is not enough. A one-byte vector table helps ResNet-8×4 and harms ResNet-20.
 - On ResNet-8×4 the repaired table is no better than its 10 KiB of class means, and an unrepaired top-3 cache already gains 1.68 points.
 - A within-class logit cosine that ordered eight early runs almost perfectly failed on later ones ([`artifacts/prereg_student_ranking.json`](artifacts/prereg_student_ranking.json)).
-- Some locked runs were dropped before they were trained. [`artifacts/prereg_deviations.json`](artifacts/prereg_deviations.json) lists them and the predictions left untested.
+- Some locked runs were dropped before they were trained. [`artifacts/prereg_deviations.json`](artifacts/prereg_deviations.json) lists them, the predictions left untested and other departures from the plan.
 
 Limits: all student results are on CIFAR-100, with one teacher per pair and three seeds. ImageNet-1K has not been run. Its predictions are locked and its code is ready (see [`docs/CLOUD_GPU_RUNBOOK.md`](docs/CLOUD_GPU_RUNBOOK.md)).
 
@@ -101,11 +101,8 @@ python scripts/run_icml_confirmatory.py --stage stl10_confirm
 python scripts/run_icml_confirmatory.py --stage cifar_r56_confirm
 python scripts/run_icml_confirmatory.py --stage cifar_r32x4_confirm
 
-# 5. Cloud GPU Pre-Flight & Preregistered ImageNet-1K Suite (see docs/CLOUD_GPU_RUNBOOK.md)
-python scripts/run_cifar_cuda_port_check.py --work-dir /tmp/cuda_port_check --preset fast --compare-bf16
-python scripts/run_imagenet_colab.py --stage diagnose --data-dir /data/imagenet --work-dir /out/imagenet
-python scripts/run_imagenet_colab.py --stage pilot --data-dir /data/imagenet --work-dir /out/imagenet --pilot-mode icml_4phase
-python scripts/run_imagenet_colab.py --stage suite --data-dir /data/imagenet --work-dir /out/imagenet
+# 5. ImageNet-1K on a cloud GPU. The order, the locked predictions and the time budget are in docs/CLOUD_GPU_RUNBOOK.md
+python scripts/run_imagenet_colab.py --stage diagnose --data-dir /data/imagenet --work-dir /out/imagenet --diag-samples 100000
 
 # 6. Compile the LaTeX paper
 tectonic paper/template.tex
@@ -150,7 +147,7 @@ cosine-similarity-distillation/
 │   ├── check_imports.py                  # Verifies all active library and script imports
 │   └── archive/                          # Archived Phase-1/2 exploration scripts
 ├── artifacts/                            # Tracked summary JSONs & auditable 74.5 KiB STL-10 sketch
-├── docs/CLOUD_GPU_RUNBOOK.md             # Preregistered cloud GPU runbook (CIFAR port check + ImageNet-1K)
+├── docs/CLOUD_GPU_RUNBOOK.md             # Step-by-step ImageNet-1K plan
 ├── paper/
 │   ├── template.tex                      # Main manuscript in ICML format (\ifanonymous toggle)
 │   ├── appendices_theory.tex             # Proofs, further experiments and protocols
