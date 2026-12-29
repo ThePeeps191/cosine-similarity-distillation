@@ -2,7 +2,8 @@ import pytest
 import torch
 
 from ctq_kd.core import logit_standardize
-from scripts.balanced_signs import ARMS, BLOCKS, balanced_targets, check_balance, class_signs, score
+from scripts.shared_error import class_means
+from scripts.balanced_signs import ARMS, BLOCKS, balanced_targets, check_balance, class_signs, score, slope
 
 
 def _toy(n=20000, k=100):
@@ -40,3 +41,11 @@ def test_score_needs_every_run_and_both_conditions():
     assert score(small)["one_sided_95_lower"] > 0 and not score(small)["passes"]
     del acc["bal_image_m"][18]
     assert score(acc) == {"complete": False, "missing_runs": 1}
+
+
+def test_slope_is_one_for_a_student_that_copies_and_small_for_random_signs():
+    t, dec, y, fit = _toy()
+    out, _ = balanced_targets(t, dec, y, fit, 11)
+    e = class_means((out["bal_class_p"][fit] - out["bal_class_m"][fit]) / 2, y[fit])
+    assert abs(slope(out["bal_class_p"][fit], out["bal_class_m"][fit], y[fit], e) - 1) < 1e-3
+    assert abs(slope(out["bal_image_p"][fit], out["bal_image_m"][fit], y[fit], e)) < 0.1

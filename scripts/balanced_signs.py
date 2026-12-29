@@ -90,11 +90,48 @@ def score(acc: dict[str, dict[int, float]], need: float = 0.5) -> dict[str, Any]
             "one_sided_95_lower": low, "t95": [float(d.mean()) - half, float(d.mean()) + half], "passes": bool(d.mean() >= need and low > 0)}
 
 
+def slope(plus: torch.Tensor, minus: torch.Tensor, y: torch.Tensor, imposed: torch.Tensor) -> float:
+    """BS2: how much of the imposed class error (K x K) two students trained on swapped signs copy. 1 is all of it."""
+    d = class_means((logit_standardize(plus) - logit_standardize(minus)) / 2, y)
+    return float((d * imposed).sum() / imposed.pow(2).sum())
+
+
+def copied_error(pair: str) -> dict[str, Any]:
+    """The slope of both arms in every block, on the held-out training rows (never the test set)."""
+    from ctq_kd.config import Config
+    from ctq_kd.data import _load_raw_cifar100
+    from scripts.eval_student_linear_probe import _extract_clean_features_and_logits
+    from scripts.shared_error import global_scalar_logits, load_pair
+
+    td, y, tr = load_pair({"r56_r20": "r56_45k", "r32x4_r8x4": "r32x4_45k"}[pair])
+    arch, prefix = {"r56_r20": "resnet20", "r32x4_r8x4": "resnet8x4"}[pair], FILES[pair][1]
+    held = torch.ones(len(y), dtype=torch.bool)
+    held[tr] = False
+    images, labels = _load_raw_cifar100(train=True)
+    if not torch.equal(labels.long().cpu(), y):
+        raise ValueError("The image order differs from the order of the teacher cache")
+    dec, cfg = global_scalar_logits(td, tr), Config()
+    out: dict[str, Any] = {"class": [], "image": []}
+    for block in BLOCKS:
+        t = balanced_targets(td["logits"], dec, y, tr, block)[0]
+        imposed = class_means((t["bal_class_p"][tr] - t["bal_class_m"][tr]) / 2, y[tr])
+        for arm in out:
+            p, m = (_extract_clean_features_and_logits(arch, f"results/{prefix}bal_{arm}_{s}_{arch}_s{block}_e240_last.pth", images[held], cfg)[1] for s in "pm")
+            out[arm].append(slope(p, m, y[held], imposed))
+    out["holds"] = all(c > i for c, i in zip(out["class"], out["image"])) and float(np.mean(out["class"])) >= 0.3
+    return out
+
+
 def main() -> None:
-    path, prefix = FILES[_sys.argv[1]]
+    pair = _sys.argv[1]
+    path, prefix = FILES[pair]
     with open(path) as f:
         cands = json.load(f)["candidates"]
     r = score({k.removeprefix(prefix): {int(s): float(v) for s, v in c["seed_map"].items()} for k, c in cands.items()})
+    if r["complete"]:
+        r = {"BS1": r, "BS2": copied_error(pair)}
+        with open(path.replace("summary_icml_balanced_signs", "summary_icml_balanced_score"), "w") as f:
+            json.dump(r, f, indent=1)
     print(json.dumps(r, indent=1))
 
 
