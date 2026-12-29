@@ -72,28 +72,60 @@ def _done(**top1):
 BASE = dict(full_s1=34.0, image_mean_s1=26.0, image_mean_vq_s1=30.0, top5_renorm_s1=12.0, top5_renorm_T1_s1=15.0, top5_flat_s1=8.0, top5_flat_T1_s1=20.0)
 
 
-@pytest.mark.parametrize("change,rule", [(dict(full_s1=31.5), "1_"), (dict(image_mean_vq_s1=26.9), "2_"), (dict(image_mean_vq_s1=27.9), "3_"),
-                                         (dict(top5_renorm_T1_s1=29.5), "4_"), (dict(top5_flat_T1_s1=29.5), "5_")])
-def test_each_rule_can_fail_alone(change, rule):
-    assert p.score(_done(**BASE), p.THRESHOLDS)["passes"]
-    r = p.score(_done(**{**BASE, **change}), p.THRESHOLDS)
-    assert not r["passes"] and not next(v for k, v in r["rules"].items() if k.startswith(rule))
+FULL = {**BASE, "class_mean_s1": 22.0, "class_mean_vq_s1": 28.0, "image_mean_s2": 26.0, "image_mean_vq_s2": 30.0, "full_s2": 34.0}
+PLAN = [tuple(x) for x in p.DEFAULT_PLAN["order"]]
 
 
-def test_score_waits_for_every_arm_and_for_paired_seeds():
-    assert not p.score(_done(**{k: v for k, v in BASE.items() if k != "top5_flat_s1"}), p.THRESHOLDS)["complete"]
-    assert not p.score(_done(**BASE, image_mean_s2=26.0), p.THRESHOLDS)["complete"]
+def _score(**change):
+    return p.score(_done(**{**FULL, **change}), p.THRESHOLDS, PLAN)
 
 
-def test_plan_depends_on_speed_only_and_early_stops():
-    assert len(p.plan_for(0.25, p.DEFAULT_PLAN)["runs"]) == 12
-    slow = p.plan_for(0.38, p.DEFAULT_PLAN)
+@pytest.mark.parametrize("change,rule", [(dict(full_s1=31.5, full_s2=31.5), "1"), (dict(image_mean_vq_s2=23.9), "2"), (dict(image_mean_vq_s2=25.9), "3"),
+                                         (dict(top5_renorm_T1_s1=29.5), "4"), (dict(top5_flat_T1_s1=29.5), "5")])
+def test_each_rule_fails_alone(change, rule):
+    assert _score()["verdict"] == "PASS"
+    r = _score(**change)
+    assert r["verdict"] == "FAIL"
+    failed = {k[0] for k, v in r["rules"].items() if not v}
+    assert rule in failed and failed <= {"2", "3"} if rule in "23" else failed == {rule}
+
+
+def test_no_pass_without_every_planned_run():
+    for name in FULL:
+        r = p.score(_done(**{k: v for k, v in FULL.items() if k != name}), p.THRESHOLDS, PLAN)
+        assert not r["complete"] and r["verdict"] == "NOT FINISHED"
+    with pytest.raises(SystemExit):
+        p.score(_done(**FULL, class_mean_s2=1.0), p.THRESHOLDS, PLAN)
+
+
+def test_a_rival_far_below_its_published_accuracy_is_not_a_pass():
+    assert _score(top5_renorm_s1=7.0, top5_renorm_T1_s1=9.0)["verdict"].startswith("NOT VALID")
+    assert _score(top5_renorm_s1=7.0, top5_renorm_T1_s1=9.6)["verdict"] == "PASS"
+
+
+def test_early_stops_count_as_failures():
+    r = p.score(_done(full_s1=30.0), p.THRESHOLDS, PLAN)
+    assert r["verdict"].startswith("FAIL, stopped early") and "rule 1" in r["verdict"]
+    assert "no room" in p.score(_done(full_s1=34.0, image_mean_s1=33.5), p.THRESHOLDS, PLAN)["verdict"]
+    assert "first" in p.stop_reason({}, "image_mean", 1, {}) and p.stop_reason({}, "full", 1, {}) is None
+
+
+def test_exact_thresholds_survive_floating_point():
+    assert p.stop_reason(_done(full_s1=32.004, image_mean_s1=31.004), "image_mean_vq", 1, {}) is None
+    assert p.stop_reason(_done(full_s1=32.004, image_mean_s1=31.006), "image_mean_vq", 1, {})
+    assert _score(top5_renorm_s1=28.998 + 0.002)["rules"]["4_beats_renormalized_top5"]
+
+
+def test_plan_depends_on_time_only():
+    assert len(p.plan_for(0.25, 0.4, p.DEFAULT_PLAN)["runs"]) == 12
+    slow = p.plan_for(0.38, 0.4, p.DEFAULT_PLAN)
     assert slow["fits"] and slow["dropped"] == p.DEFAULT_PLAN["drop_first"]
-    assert not p.plan_for(0.5, p.DEFAULT_PLAN)["fits"]
-    assert p.stop_reason({}, "full", 1, {}) is None and "first" in p.stop_reason({}, "image_mean", 1, {})
-    assert "rule 1" in p.stop_reason(_done(full_s1=30.0), "image_mean", 1, {})
-    assert "no room" in p.stop_reason(_done(full_s1=34.0, image_mean_s1=33.5), "image_mean_vq", 1, {})
-    assert p.stop_reason(_done(full_s1=34.0, image_mean_s1=26.0), "image_mean_vq", 1, {}) is None
+    assert not p.plan_for(0.5, 0.4, p.DEFAULT_PLAN)["fits"] and not p.plan_for(0.38, 0.6, p.DEFAULT_PLAN)["fits"]
+
+
+def test_saved_json_is_strict(tmp_path):
+    with pytest.raises(ValueError):
+        p.save_json(str(tmp_path / "x.json"), {"kl": float("inf")})
 
 
 def test_lock_matches_the_code_and_the_crops():

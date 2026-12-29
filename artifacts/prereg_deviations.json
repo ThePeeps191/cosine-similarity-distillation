@@ -81,6 +81,11 @@
     "runs": "all",
     "outcome": "not tested",
     "reason": "Replaced by prereg_label_pilot.json before any ImageNet run. A review judged the old plan unlikely to show a clear effect for its cost."
+   },
+   {
+    "recorded_at": "2026-12-29T12:12:55-06:00",
+    "lock": "prereg_label_pilot.json",
+    "change": "Replaced by prereg_label_pilot_v2.json before any run, after an outside audit of the code. Rules, arms and training are the same. The scorer, restarts and the budget check were fixed."
    }
   ]
  }

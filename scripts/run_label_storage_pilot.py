@@ -6,7 +6,7 @@ crop with CutMix, and a ResNet-18 student trained from scratch for 300 epochs (A
 128, cosine per epoch, KL at T=20). Published: 34.6% with full labels.
 
 Every arm writes its labels to real files and the student reads only those files. Crops are never stored: a counter-
-based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot.json.
+based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v2.json.
 
     images  --image-dir DIR          distilled JPEGs -> one uint8 file, checked against the locked hash
     val     --val-source DIR         official validation images (1,000 folders or parquet files) -> one uint8 file
@@ -35,7 +35,9 @@ import torch
 import torch.nn.functional as F
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot.json")
+EPS = 1e-6  # points of accuracy, so that 32.004 - 31.004 counts as 1
+CKPT_EVERY = 100  # epochs. Files replaced on Google Drive stay in its trash and use quota, so save rarely
+LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v2.json")
 K, SIDE, T = 1000, 224, 20.0
 WORDS, SHIFTS = (1024, 256, 256, 64), (0, 10, 18, 26)
 VAL_IMAGES = 50000
@@ -60,6 +62,23 @@ class Setup:
     @property
     def rows(self) -> int:
         return self.epochs * self.steps * self.batch
+
+
+class EarlyStop(SystemExit):
+    """An early stop of the locked rules or of the budget. Every other failure must stay visible."""
+
+
+def save_json(path: str, x: Any) -> None:
+    with open(path + ".tmp", "w") as f:
+        json.dump(x, f, indent=1, allow_nan=False)
+    os.replace(path + ".tmp", path)
+
+
+def load_json(path: str, default: Any = None) -> Any:
+    if not os.path.exists(path):
+        return default
+    with open(path) as f:
+        return json.load(f)
 
 
 # --------------------------------------------------------------------------------------------------------------- crops
@@ -248,14 +267,23 @@ class Run:
         self.lock = json.load(open(LOCK)) if os.path.exists(LOCK) else {}
         if self.locked:
             if not self.lock:
-                raise SystemExit("artifacts/prereg_label_pilot.json is missing")
+                raise SystemExit("artifacts/prereg_label_pilot_v2.json is missing")
             with open(os.path.abspath(__file__), "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != self.lock["code_sha256"]:
                     raise SystemExit("This script is not the locked version")
             if self.device.type != "cuda":
                 raise SystemExit("The locked pilot needs a CUDA GPU. Use --smoke elsewhere.")
+        self.clock, self.hours_file = time.time(), os.path.join(self.work, "hours.json")
         torch.backends.cudnn.benchmark = True
         torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
+
+    def tick(self) -> float:
+        """Adds the time since the last call to the total of all sessions. Returns the hours used so far."""
+        now = time.time()
+        total = load_json(self.hours_file, {"hours": 0.0})["hours"] + (now - self.clock) / 3600
+        self.clock = now
+        save_json(self.hours_file, {"hours": total})
+        return total
 
     def check_crops(self) -> str:
         h = crops_hash(self.s)
@@ -321,21 +349,28 @@ class Run:
             raise SystemExit(f"Expected {VAL_IMAGES} validation images, found {len(jobs)}")
         from concurrent.futures import ProcessPoolExecutor
 
-        x = np.lib.format.open_memmap(out + ".npy", mode="w+", dtype=np.uint8, shape=(len(jobs), 3, SIDE, SIDE))
+        for old in (out + ".npy", os.path.join(self.local, "val_labels.i64")):
+            if os.path.exists(old):
+                os.remove(old)
+        x = np.lib.format.open_memmap(out + ".tmp", mode="w+", dtype=np.uint8, shape=(len(jobs), 3, SIDE, SIDE))
         with ProcessPoolExecutor() as pool:
             for n, v in enumerate(pool.map(_val_image, [j[0] for j in jobs], chunksize=64)):
                 x[n] = v
         x.flush()
-        write(os.path.join(self.local, "val_labels.i64"), np.array([j[1] for j in jobs], dtype=np.int64))
-        acc = self.accuracy(self.teacher())
+        y = np.array([j[1] for j in jobs], dtype=np.int64)
+        acc = self.accuracy(self.teacher(), x, y)
         print(f"teacher top-1 {acc:.3f} (torchvision reports 69.758)")
         if abs(acc - 69.758) > 0.15:
             raise SystemExit("The validation set or its labels are wrong")
+        write(os.path.join(self.local, "val_labels.i64"), y)
+        os.replace(out + ".tmp", out + ".npy")  # last, so that only a complete and checked file has this name
 
     @torch.no_grad()
-    def accuracy(self, model: torch.nn.Module) -> float:
+    def accuracy(self, model: torch.nn.Module, x: np.ndarray | None = None, y: np.ndarray | None = None) -> float:
         model.eval()
-        if self.a.smoke:  # the distilled images stand in for the validation set
+        if x is not None:
+            pass
+        elif self.a.smoke:  # the distilled images stand in for the validation set
             x, y = self.image_tensor().cpu().numpy(), np.arange(self.s.images) // self.s.per_class
         else:
             x, y = np.load(os.path.join(self.local, "val.u8.npy"), mmap_mode="r"), np.fromfile(os.path.join(self.local, "val_labels.i64"), dtype=np.int64)
@@ -359,11 +394,31 @@ class Run:
                 out.append(teacher(render(images, batch_of(c, s, step, self.device))).half())
             z[e * s.steps * s.batch : (e + 1) * s.steps * s.batch] = torch.cat(out).cpu().numpy()
             if e % 25 == 0:
+                self.tick()
                 print(f"epoch {e} {(e + 1) * s.steps * s.batch / (time.time() - t0):.0f} images/s", flush=True)
         z.flush()
+        sample = self.probe(z)
+        probe = os.path.join(self.work, "full_probe.f16")
+        if os.path.exists(os.path.join(self.work, "tables.json")):  # a rebuild after a restart must give the same targets
+            self.compare_probe(sample, probe)
+        else:
+            write(probe, sample)
         os.replace(path + ".tmp", path)
 
-    def _chunks(self, rows: np.ndarray | None = None) -> Any:
+    def probe(self, z: np.ndarray) -> np.ndarray:
+        """Teacher logits of the first batch of every tenth epoch, 7.7 MB."""
+        s = self.s
+        return np.stack([np.array(z[e * s.steps * s.batch : e * s.steps * s.batch + s.batch]) for e in range(0, s.epochs, 10)])
+
+    def compare_probe(self, sample: np.ndarray, probe: str) -> None:
+        a, b = (torch.from_numpy(v.astype(np.float32)).reshape(-1, K) for v in (np.fromfile(probe, dtype=np.float16), sample))
+        for t in (T, 1.0):
+            pa, pb = torch.log_softmax(a / t, 1), torch.log_softmax(b / t, 1)
+            kl = float((pa.exp() * (pa - pb)).sum(1).mean()) * t * t
+            if not kl <= 1e-3:  # our 4-byte code has about 0.6 at T=20
+                raise SystemExit(f"The rebuilt full labels differ from the first ones (KL {kl:.2g} at T={t:g})")
+
+    def _chunks(self) -> Any:
         """Teacher logits with zero row mean, image, partner image and area share, one epoch at a time."""
         s, z = self.s, np.memmap(os.path.join(self.arm_dir("full"), "logits.f16"), dtype=np.float16, mode="r", shape=(self.s.rows, K))
         per = s.steps * s.batch
@@ -423,6 +478,9 @@ class Run:
 
     @torch.no_grad()
     def tables(self) -> None:
+        if self.locked and os.path.exists(os.path.join(self.work, "tables.json")):
+            print("The tables are finished and stay as they are, because students and checkpoints depend on them")
+            return
         s, crop_hash = self.s, self.check_crops()
         n_class = s.images // s.per_class
         cls = torch.zeros(K, K, device=self.device)
@@ -446,17 +504,15 @@ class Run:
             d = self.arm_dir(arm)
             report["arms"][arm] = {"bytes": bytes_of(d, s), "sha256": file_hash(d), **self.fidelity(arm)}
             r = report["arms"][arm]
-            print(f"{arm:16s} total {r['bytes']['total']:>13,} bytes  {r['bytes']['total'] / s.rows:8.2f} per crop  KL at T={r['temperature']:g}: {r['kl']:.4f}  top-1 agreement {r['top1_agreement']:.3f}", flush=True)
-        with open(os.path.join(self.work, "tables.json"), "w") as f:
-            json.dump(report, f, indent=1)
+            print(f"{arm:16s} total {r['bytes']['total']:>13,} bytes  {r['bytes']['total'] / s.rows:8.2f} per crop  KL at T={r['temperature']:g}: {'infinite' if r['kl'] is None else format(r['kl'], '.4f')}  top-1 agreement {r['top1_agreement']:.3f}", flush=True)
         if self.locked:
             bad = {a: report["arms"][a]["kl"] for a, (lo, hi) in self.lock["expected_kl"].items() if not lo <= report["arms"][a]["kl"] <= hi}
             if bad:
-                os.remove(os.path.join(self.work, "tables.json"))
                 raise SystemExit(f"KL outside the range of the CPU check, do not train: {bad}")
+        save_json(os.path.join(self.work, "tables.json"), report)  # last: its presence means that every table is complete
 
-    def fidelity(self, arm: str) -> dict[str, float]:
-        """T^2 KL(teacher || target) on every tenth epoch, read back from the files. Infinite for renormalized top-5."""
+    def fidelity(self, arm: str) -> dict[str, Any]:
+        """T^2 KL(teacher || target) on every tenth epoch, read back from the files. None if infinite (renormalized top-5)."""
         lab, s, kl, hit, n = Labels(arm, self.arm_dir(arm), self.s, self.device), self.s, 0.0, 0, 0
         full = Labels("full", self.arm_dir("full"), s, self.device)
         for e in range(0, s.epochs, 10):
@@ -467,7 +523,7 @@ class Run:
                 p = z if lab.temperature == T else torch.softmax(full.rows((e * s.steps + step) * s.batch, (e * s.steps + step + 1) * s.batch, None, None, 0) / lab.temperature, 1)
                 kl += float((p * (p.clamp_min(1e-30).log() - q.log())).sum()) * lab.temperature**2
                 hit, n = hit + int((p.argmax(1) == q.argmax(1)).sum()), n + s.batch
-        return {"temperature": lab.temperature, "kl": kl / n, "top1_agreement": hit / n}
+        return {"temperature": lab.temperature, "kl": kl / n if math.isfinite(kl) else None, "kl_is_infinite": math.isinf(kl), "top1_agreement": hit / n}
 
     # ---- students
     def _student(self, seed: int) -> tuple[torch.nn.Module, torch.optim.Optimizer]:
@@ -502,15 +558,22 @@ class Run:
             b = batch_of(c, s, step, self.device)
             self._step(m, opt, render(images, b), lab.target(e, step, b), lab.temperature)
         rate = (n - warm) * s.batch / (self._now() - t0)
-        hours = s.rows / rate / 3600
-        plan = plan_for(hours, self.lock.get("plan", DEFAULT_PLAN))
-        print(f"{rate:.0f} images/s, {60 * hours:.1f} minutes per student")
+        t0 = self._now()
+        self.accuracy(m)  # an untrained student, for the time only
+        torch.save({"model": m.state_dict(), "opt": opt.state_dict()}, os.path.join(self.work, "bench.ckpt"))
+        extra = self._now() - t0
+        os.remove(os.path.join(self.work, "bench.ckpt"))
+        hours = 1.03 * s.rows / rate / 3600 + 2 * extra / 3600
+        used = self.tick()
+        plan = plan_for(hours, used, self.lock.get("plan", DEFAULT_PLAN))
+        print(f"{rate:.0f} images/s, {60 * hours:.1f} minutes per student with checkpoints and evaluation, {used:.2f} hours used so far")
+        path = os.path.join(self.work, "plan.json")
+        if self.locked and os.path.exists(path):
+            print("The plan was fixed earlier and stays as it is:")
+            plan = load_json(path)
+        else:
+            save_json(path, {"images_per_second": rate, "hours_per_student": hours, **plan})
         print(json.dumps(plan, indent=1))
-        if self.locked and os.path.exists(os.path.join(self.work, "plan.json")):
-            print("The plan was fixed earlier and stays as it is")
-            return
-        with open(os.path.join(self.work, "plan.json"), "w") as f:
-            json.dump({"images_per_second": rate, "hours_per_student": hours, **plan}, f, indent=1)
 
     def _now(self) -> float:
         if self.device.type == "cuda":
@@ -520,37 +583,46 @@ class Run:
     def train(self) -> None:
         s, arm, seed = self.s, self.a.arm, self.a.seed
         name = f"{arm}_s{seed}"
-        out, ckpt = os.path.join(self.work, "students", name + ".json"), os.path.join(self.work, "students", name + ".ckpt")
-        os.makedirs(os.path.dirname(out), exist_ok=True)
+        folder = os.path.join(self.work, "students")
+        out, slots = os.path.join(folder, name + ".json"), [os.path.join(folder, f"{name}.ckpt{k}") for k in range(2)]
+        os.makedirs(folder, exist_ok=True)
         if os.path.exists(out):
             print(name, "is finished")
             return
+        tables, plan = load_json(os.path.join(self.work, "tables.json")), load_json(os.path.join(self.work, "plan.json"))
         if self.locked:
-            for n in ("tables", "plan"):
-                if not os.path.exists(os.path.join(self.work, n + ".json")):
-                    raise SystemExit(f"Run the {'bench' if n == 'plan' else n} stage first")
-            plan = json.load(open(os.path.join(self.work, "plan.json")))
+            if not tables or not plan:
+                raise SystemExit("Run the tables and bench stages first")
             if not plan["fits"]:
-                raise SystemExit("STOP: this GPU is too slow for the budget. Ask before going on")
+                raise EarlyStop("STOP: this GPU is too slow for the budget. Ask before going on")
             if [arm, seed] not in plan["runs"]:
                 raise SystemExit(f"{name} is not in the plan")
             stop = stop_reason(self.results(), arm, seed, self.lock)
             if stop:
-                raise SystemExit(stop)
+                raise EarlyStop(stop)
         crop_hash, images = self.check_crops(), self.image_tensor()
-        lab = Labels(arm, self.arm_dir(arm), s, self.device)
-        # Full labels are too large to keep between sessions. They are rebuilt from the same crops, so they are named by them.
-        label_hash = f"teacher logits of crops {crop_hash}" if arm == "full" else file_hash(self.arm_dir(arm))
+        if arm == "full":  # too large to keep between sessions, so it is rebuilt from the same crops and compared with a sample
+            lab = Labels(arm, self.arm_dir(arm), s, self.device)
+            self.compare_probe(self.probe(lab.logits), os.path.join(self.work, "full_probe.f16"))
+            label_hash = f"teacher logits of crops {crop_hash}"
+        else:
+            label_hash = file_hash(self.arm_dir(arm))
+            if tables and label_hash != tables["arms"][arm]["sha256"]:
+                raise SystemExit(f"The label files of {arm} differ from the ones in tables.json")
+            lab = Labels(arm, self.arm_dir(arm), s, self.device)
         m, opt = self._student(seed)
         start, spent, log = 0, 0.0, []
-        if os.path.exists(ckpt):
-            d = torch.load(ckpt, map_location=self.device, weights_only=True)
+        for d in sorted((d for d in map(self._read_checkpoint, slots) if d), key=lambda d: -d["epoch"])[:1]:
             if d["labels"] != label_hash:
                 raise SystemExit("The checkpoint was trained on other label files")
             m.load_state_dict(d["model"])
             opt.load_state_dict(d["opt"])
             start, spent, log = d["epoch"], d["seconds"], d["log"]
             print("resumed at epoch", start)
+        if self.locked:
+            used, need = self.tick(), plan["hours_per_student"] * (1 - start / s.epochs)
+            if used + need > self.lock["plan"]["max_hours"] + 0.02:
+                raise EarlyStop(f"STOP: {used:.2f} hours used and {need:.2f} needed for {name}. This would pass the budget. Ask before going on")
         for e in range(start, s.epochs):
             t0 = time.time()
             for g in opt.param_groups:
@@ -564,30 +636,44 @@ class Run:
             spent += time.time() - t0
             if not math.isfinite(log[-1]):
                 raise SystemExit(f"The loss is not finite at epoch {e}")
+            if ((e + 1) % CKPT_EVERY == 0 and e + 1 < s.epochs) or e + 1 == self.a.stop_after:  # the older slot is kept
+                torch.save({"model": m.state_dict(), "opt": opt.state_dict(), "epoch": e + 1, "seconds": spent, "log": log, "labels": label_hash}, slots[((e + 1) // CKPT_EVERY) % 2])
             if (e + 1) % 25 == 0 or e + 1 == s.epochs or e + 1 == self.a.stop_after:
-                torch.save({"model": m.state_dict(), "opt": opt.state_dict(), "epoch": e + 1, "seconds": spent, "log": log, "labels": label_hash}, ckpt + ".tmp")
-                os.replace(ckpt + ".tmp", ckpt)
+                self.tick()
                 print(f"[{name}] epoch {e + 1}/{s.epochs} loss {log[-1]:.5f} {spent / 60:.1f} min", flush=True)
             if e + 1 == self.a.stop_after:
                 return
         r = {"arm": arm, "seed": seed, "top1": self.accuracy(m), "loss": log, "train_seconds": spent, "bytes": bytes_of(self.arm_dir(arm), s), "labels_sha256": label_hash,
              "crops_sha256": crop_hash, "code_sha256": self.lock.get("code_sha256"), "locked": self.locked, "torch": torch.__version__,
              "gpu": torch.cuda.get_device_name() if self.device.type == "cuda" else "cpu", "commit": _commit()}
-        with open(out + ".tmp", "w") as f:
-            json.dump(r, f)
-        os.replace(out + ".tmp", out)
-        os.remove(ckpt)
+        save_json(out, r)
+        for f in slots:
+            if os.path.exists(f):
+                os.remove(f)
+        self.tick()
         print(f"[{name}] top-1 {r['top1']:.2f}  {r['bytes']['total']:,} bytes  {spent / 60:.1f} min")
 
+    def _read_checkpoint(self, path: str) -> dict[str, Any] | None:
+        if not os.path.exists(path):
+            return None
+        try:
+            return torch.load(path, map_location=self.device, weights_only=True)
+        except Exception as e:  # a disconnect can leave a partly written file. The other slot is older and complete
+            print(f"ignoring the unreadable checkpoint {os.path.basename(path)} ({type(e).__name__})")
+            return None
+
     def students(self) -> None:
-        plan = json.load(open(os.path.join(self.work, "plan.json")))
+        plan = load_json(os.path.join(self.work, "plan.json"))
+        if not plan:
+            raise SystemExit("Run the bench stage first")
         for self.a.arm, self.a.seed in plan["runs"]:
             try:
                 self.train()
-            except SystemExit as e:
+            except EarlyStop as e:  # anything else is a failure and ends the program with an error
                 print(e)
                 break
-            torch.cuda.empty_cache()
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
         self.score()
 
     def results(self) -> dict[tuple[str, int], dict[str, Any]]:
@@ -600,13 +686,18 @@ class Run:
         return out
 
     def score(self) -> None:
-        r = score(self.results(), self.lock["thresholds"] if self.lock else THRESHOLDS)
-        r["runs"] = [{k: v for k, v in x.items() if k != "loss"} for x in self.results().values()]
-        for x in ("tables", "plan"):
-            path = os.path.join(self.work, x + ".json")
-            r[x] = json.load(open(path)) if os.path.exists(path) else None
-        with open(os.path.join(self.work, "summary_label_storage_pilot.json"), "w") as f:
-            json.dump(r, f, indent=1)
+        done, tables, plan = self.results(), load_json(os.path.join(self.work, "tables.json")), load_json(os.path.join(self.work, "plan.json"))
+        if not tables or not plan:
+            raise SystemExit("Run the tables and bench stages first")
+        for (arm, seed), x in done.items():
+            want = {"labels_sha256": x["labels_sha256"] if arm == "full" else tables["arms"][arm]["sha256"], "crops_sha256": tables["crops_sha256"], "locked": self.locked,
+                    "code_sha256": self.lock["code_sha256"], "bytes": tables["arms"][arm]["bytes"]}
+            wrong = [k for k, v in want.items() if x[k] != v]
+            if wrong:
+                raise SystemExit(f"{arm}, seed {seed}, does not belong to this pilot: {wrong}")
+        r = score(done, self.lock["thresholds"], [tuple(x) for x in plan["runs"]])
+        r = {**r, "hours": self.tick(), "runs": [{k: v for k, v in x.items() if k != "loss"} for x in done.values()], "tables": tables, "plan": plan}
+        save_json(os.path.join(self.work, "summary_label_storage_pilot.json"), r)
         print(json.dumps({k: v for k, v in r.items() if k not in ("runs", "tables", "plan")}, indent=1))
 
 
@@ -631,15 +722,15 @@ def _commit() -> str:
 # --------------------------------------------------------------------------------------------------------------- rules
 THRESHOLDS = {"published_full": 34.6, "full_within": 3.0, "over_image_mean": 1.0, "share_of_gap": 0.25, "over_top5": 1.0, "published_renorm": 12.6, "renorm_within": 3.0}
 # In order. The first seed of all nine arms, then the second seed of the three arms that rules 1 to 3 need.
-DEFAULT_PLAN = {"max_hours": 4.0, "overhead_hours": 0.4, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
+DEFAULT_PLAN = {"max_hours": 4.0, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
                 ["class_mean", 1], ["class_mean_vq", 1], ["image_mean", 2], ["image_mean_vq", 2], ["full", 2]],
                 "drop_first": [["full", 2], ["class_mean_vq", 1], ["class_mean", 1]]}
 
 
-def plan_for(hours: float, plan: dict[str, Any]) -> dict[str, Any]:
-    """Which runs fit the budget. Depends on speed only, never on accuracy."""
+def plan_for(hours: float, used: float, plan: dict[str, Any]) -> dict[str, Any]:
+    """Which runs fit the budget. Depends on time only, never on accuracy. ``used`` is the measured time of the stages before."""
     order, dropped = [list(x) for x in plan["order"]], []
-    cost = lambda: plan["overhead_hours"] + hours * len(order)  # noqa: E731
+    cost = lambda: used + plan["reserve_hours"] + hours * len(order)  # noqa: E731
     for x in plan["drop_first"]:
         if cost() <= plan["max_hours"]:
             break
@@ -654,34 +745,39 @@ def stop_reason(done: dict[tuple[str, int], dict[str, Any]], arm: str, seed: int
     full, mean = done.get(("full", 1)), done.get(("image_mean", 1))
     if (arm, seed) != ("full", 1) and not full:
         return "Train full, seed 1, first"
-    if full and full["top1"] < t["published_full"] - t["full_within"]:
+    if full and full["top1"] < t["published_full"] - t["full_within"] - EPS:
         return "STOP: rule 1 fails. Full labels do not reproduce the published setting"
-    if mean and full and full["top1"] - mean["top1"] < t["over_image_mean"]:
+    if mean and full and full["top1"] - mean["top1"] < t["over_image_mean"] - EPS:
         return "STOP: image means are within 1 point of full labels, so rule 2 has no room"
     return None
 
 
-def score(done: dict[tuple[str, int], dict[str, Any]], t: dict[str, float]) -> dict[str, Any]:
+def score(done: dict[tuple[str, int], dict[str, Any]], t: dict[str, float], planned: list[tuple[str, int]]) -> dict[str, Any]:
+    """The verdict is PASS only if every planned run is there, all six rules hold and the renormalized rival is valid."""
     acc: dict[str, dict[int, float]] = {}
     for (arm, seed), r in done.items():
         acc.setdefault(arm, {})[seed] = r["top1"]
-    need = ["full", "image_mean", "image_mean_vq", "top5_renorm", "top5_renorm_T1", "top5_flat", "top5_flat_T1"]
-    missing = [a for a in need if 1 not in acc.get(a, {})]
     out: dict[str, Any] = {"accuracy": acc, "total_bytes": {a: done[a, min(v)]["bytes"]["total"] for a, v in acc.items()}}
-    if missing or set(acc["image_mean"]) != set(acc["image_mean_vq"]):
-        return {**out, "complete": False, "missing": missing}
+    missing = [f"{a}_s{s}" for a, s in planned if (a, s) not in done]
+    if set(done) - set(planned):
+        raise SystemExit(f"Runs outside the plan: {sorted(set(done) - set(planned))}")
+    if missing:
+        stop = stop_reason(done, "", 0, {"thresholds": t}) if ("full", 1) in done else None
+        return {**out, "complete": False, "missing": missing, "verdict": f"FAIL, stopped early. {stop}" if stop else "NOT FINISHED"}
     mean = {a: float(np.mean(list(v.values()))) for a, v in acc.items()}
+    ours = acc["image_mean_vq"][1]
     gain, gap = mean["image_mean_vq"] - mean["image_mean"], mean["full"] - mean["image_mean"]
-    renorm, top5 = max(acc["top5_renorm"][1], acc["top5_renorm_T1"][1]), max(acc[a][1] for a in need[3:])
-    rules = {"1_full_labels_reproduce": mean["full"] >= t["published_full"] - t["full_within"],
-             "2_beats_image_means": gain >= t["over_image_mean"],
-             "3_closes_the_gap": gap > 0 and gain >= t["share_of_gap"] * gap,
-             "4_beats_renormalized_top5": acc["image_mean_vq"][1] - renorm >= t["over_top5"],
-             "5_beats_flat_top5": acc["image_mean_vq"][1] - top5 >= t["over_top5"],
+    renorm, flat = max(acc["top5_renorm"][1], acc["top5_renorm_T1"][1]), max(acc["top5_flat"][1], acc["top5_flat_T1"][1])
+    rules = {"1_full_labels_reproduce": mean["full"] >= t["published_full"] - t["full_within"] - EPS,
+             "2_beats_image_means": gain >= t["over_image_mean"] - EPS,
+             "3_closes_the_gap": gap > 0 and gain >= t["share_of_gap"] * gap - EPS,
+             "4_beats_renormalized_top5": ours - renorm >= t["over_top5"] - EPS,
+             "5_beats_flat_top5": ours - flat >= t["over_top5"] - EPS,
              "6_fewer_bytes_than_top5": out["total_bytes"]["image_mean_vq"] < out["total_bytes"]["top5_renorm"]}
-    return {**out, "complete": True, "means": mean, "gain_over_image_means": gain, "gap_full_minus_image_means": gap, "share_of_gap_closed": gain / gap if gap > 0 else None,
-            "margin_over_best_renormalized_top5": acc["image_mean_vq"][1] - renorm, "margin_over_best_top5": acc["image_mean_vq"][1] - top5, "rules": rules, "passes": all(rules.values()),
-            "renormalized_top5_reproduces": renorm >= t["published_renorm"] - t["renorm_within"]}
+    valid = renorm >= t["published_renorm"] - t["renorm_within"] - EPS
+    verdict = "FAIL" if not all(rules.values()) else "PASS" if valid else "NOT VALID: the renormalized rival is too far below its published accuracy. Repair it first"
+    return {**out, "complete": True, "verdict": verdict, "rules": rules, "renormalized_top5_is_valid": valid, "means": mean, "gain_over_image_means": gain,
+            "gap_full_minus_image_means": gap, "share_of_gap_closed": gain / gap if gap > 0 else None, "margin_over_best_renormalized_top5": ours - renorm, "margin_over_best_flat_top5": ours - flat}
 
 
 def main() -> None:
@@ -701,7 +797,11 @@ def main() -> None:
     a = ap.parse_args()
     if a.threads:
         torch.set_num_threads(a.threads)
-    getattr(Run(a), a.stage)()
+    run = Run(a)
+    try:
+        getattr(run, a.stage)()
+    finally:
+        run.tick()  # time that ends in an error counts too
 
 
 if __name__ == "__main__":

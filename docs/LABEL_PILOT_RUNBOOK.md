@@ -1,8 +1,8 @@
-# Label storage pilot on ImageNet-1K (one A100, at most 4 GPU hours)
+# Label storage pilot on ImageNet-1K (one A100, at most 4 hours of script time)
 
 **Question.** Does a 4-byte code on top of one averaged label per image train a better student than the averages alone, and than top-5 labels?
 
-**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot.json`, and the script refuses to run if the code, the images or the crops differ from the lock.
+**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot_v2.json`. The script refuses to run if the code, the images, the crops or the label files differ from what was locked or built.
 
 ## The nine kinds of labels
 
@@ -22,70 +22,116 @@ Crops, flips and CutMix boxes are rebuilt from the seed in every arm. Storing th
 
 ## Before you start
 
-1. Accept the ImageNet terms at `huggingface.co/datasets/ILSVRC/imagenet-1k`. Only the validation files are needed (6.7 GB).
-2. In Colab choose **A100** with high RAM. About 30 GB of local disk is used, and under 1 GB on Drive.
+1. Accept the ImageNet terms at `huggingface.co/datasets/ILSVRC/imagenet-1k` and wait for approval. Only the validation files are needed (6.7 GB).
+2. In Colab choose **A100** with high RAM. The run uses about 30 GB of local disk.
+3. Have **5 GB free on Google Drive**. The files kept there take under 1 GB, but deleted checkpoints stay in the Drive trash and count too.
 
-## Cell 1. Setup
+## Cell 1. Code, Drive and login
 
 ```bash
 %%bash
-git clone -q https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
-cd /content/repo && nvidia-smi -L && pip install -q pytest pyarrow "huggingface_hub>=0.34"
+set -euo pipefail
+nvidia-smi -L
+rm -rf /content/repo
+git clone -q --depth 1 --branch label-pilot-v2 https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
+cd /content/repo
+pip install -q pytest pyarrow "huggingface_hub>=0.34"
 python -m pytest -q tests/test_label_storage_pilot.py
 ```
 
-All tests must pass. Then mount Drive and log in to Hugging Face:
+All tests must pass. Then:
 
 ```python
 from google.colab import drive; drive.mount('/content/drive')
 from huggingface_hub import login; login()
 ```
 
-## Cell 2. Data (no training)
+## Cell 2. GPU self-test (about 2 minutes)
+
+A tiny version of every stage on the real GPU and the real Drive folder, with one interruption and restart.
 
 ```bash
 %%bash
-set -e
-mkdir -p /content/img /content/val
-curl -sL "https://drive.usercontent.google.com/download?id=1lXN_zi8LRq1pvrVZZgQA6W_ZU83BwvUf&export=download&confirm=t" | tar xz -C /content/img
+set -euo pipefail
+mkdir -p /content/img
+curl -fsSL "https://drive.usercontent.google.com/download?id=1lXN_zi8LRq1pvrVZZgQA6W_ZU83BwvUf&export=download&confirm=t" | tar xz -C /content/img
+cd /content/repo
+T="--work /content/drive/MyDrive/label_pilot_selftest --local /content/selftest --smoke"
+rm -rf /content/drive/MyDrive/label_pilot_selftest
+python scripts/run_label_storage_pilot.py images $T --image-dir /content/img/LPLD_in1k_rn18_4k_ipc10
+python scripts/run_label_storage_pilot.py labels $T
+python scripts/run_label_storage_pilot.py tables $T
+python scripts/run_label_storage_pilot.py bench  $T
+python scripts/run_label_storage_pilot.py train  $T --arm image_mean_vq --stop-after 1
+python scripts/run_label_storage_pilot.py train  $T --arm image_mean_vq
+python scripts/run_label_storage_pilot.py train  $T --arm full
+python scripts/run_label_storage_pilot.py train  $T --arm top5_flat_T1
+echo SELF-TEST PASSED
+```
+
+It must print `resumed at epoch 1` and end with `SELF-TEST PASSED`. Its accuracies and its speed mean nothing. If anything fails, disconnect and send the output.
+
+## Cell 3. Data
+
+```bash
+%%bash
+set -euo pipefail
 hf download ILSVRC/imagenet-1k --repo-type dataset --include "data/validation*" --local-dir /content/val
-cd /content/repo; A="--work /content/drive/MyDrive/label_pilot --local /content/pilot"
-python scripts/run_label_storage_pilot.py images $A --image-dir /content/img/LPLD_in1k_rn18_4k_ipc10
-python scripts/run_label_storage_pilot.py val $A --val-source /content/val/data
+```
+
+```python
+A = "--work /content/drive/MyDrive/label_pilot --local /content/pilot"
+P = "cd /content/repo && python -u scripts/run_label_storage_pilot.py"
+!{P} images {A} --image-dir /content/img/LPLD_in1k_rn18_4k_ipc10
+!{P} val {A} --val-source /content/val/data
 ```
 
 `val` must print a teacher accuracy of about 69.76. Otherwise it stops.
 
-## Cell 3. Labels, tables and speed
-
-```bash
-%%bash
-set -e
-cd /content/repo; A="--work /content/drive/MyDrive/label_pilot --local /content/pilot"
-python scripts/run_label_storage_pilot.py labels $A
-python scripts/run_label_storage_pilot.py tables $A
-python scripts/run_label_storage_pilot.py bench $A
-```
-
-`tables` stops if the error of any table is outside the range of the CPU check. `bench` measures speed and writes the plan once:
-
-| Speed | Plan |
-| :--- | :--- |
-| at least about 2,800 images/s | all 12 runs |
-| about 2,100 to 2,800 | drops, in this order, the second seed of `full`, then `class_mean_vq`, then `class_mean` |
-| below about 2,100 | `"fits": false`. Stop here and ask |
-
-## Cell 4. Students
+## Cell 4. Labels, tables and plan
 
 ```python
-!cd /content/repo && python -u scripts/run_label_storage_pilot.py students --work /content/drive/MyDrive/label_pilot --local /content/pilot
+!{P} labels {A}
+!{P} tables {A}
+!{P} bench {A}
 ```
 
-It trains the planned runs in order, saves a checkpoint every 25 epochs, and prints the verdict. It stops by itself if full labels score below 31.6%, or if image means land within 1 point of full labels.
+`tables` stops if the error of any table is outside the range of the CPU check. `bench` measures the speed, counts the time already used, and fixes the plan once. With 0.4 hours used before it:
 
-**If Colab disconnects:** run cells 1 and 2 again, then cell 4. Finished runs are skipped. Only if a `full` run is still open, run the `labels` line of cell 3 first. Do not run `tables` again, because checkpoints belong to the tables on Drive.
+| Minutes per student | Plan |
+| :--- | :--- |
+| up to about 17 | all 12 runs |
+| about 17 to 23 | drops, in this order, the second seed of `full`, then `class_mean_vq`, then `class_mean` |
+| more than about 23 | `"fits": false`. Stop here and ask |
 
-**Hard stop:** disconnect the runtime when the verdict is printed, or at 4.5 hours of GPU time, whichever comes first.
+## Cell 5. Students
+
+```python
+!{P} students {A}
+```
+
+It trains the planned runs in order and prints the verdict. It stops by itself if full labels score below 31.6%, if image means land within 1 point of full labels, or if the next run would pass 4 hours of script time. After a stop of the last kind, ask before going on.
+
+When it has printed the verdict, run this and then disconnect the runtime:
+
+```python
+drive.flush_and_unmount()
+```
+
+**Hard stop: 4.5 hours of runtime.** The script counts its own time over all sessions and stops at 4 hours. Cells 1 to 3 add about 15 minutes that it cannot see.
+
+## If Colab disconnects
+
+A new session has an empty local disk. Always run cells 1 and 3 again (skip cell 2, but run its `mkdir` and `curl` lines). Then look in `MyDrive/label_pilot`:
+
+| What is there | Next step |
+| :--- | :--- |
+| no `tables.json` | all of cell 4, then cell 5 |
+| `tables.json`, no `plan.json` | the `bench` line of cell 4, then cell 5 |
+| `plan.json`, and both `full_s1.json` and `full_s2.json` in `students` (or only `full_s1.json` if the plan dropped seed 2) | cell 5 |
+| `plan.json`, and a `full` run is missing | the `labels` line of cell 4, then cell 5 |
+
+Finished runs are skipped. A run continues from its last checkpoint (epoch 100 or 200), so at most about 6 minutes of training are lost. Rebuilt full labels are compared with a sample of the first ones and refused if they differ. Tables and plan are never built twice.
 
 ## Rules (all six must hold)
 
@@ -95,6 +141,8 @@ It trains the planned runs in order, saves a checkpoint every 25 epochs, and pri
 4. **It beats renormalized top-5 by at least 1 point**, against the better of the T=20 and T=1 versions.
 5. It beats flat top-5 by at least 1 point, again against the better version.
 6. It uses fewer total bytes than top-5.
+
+The verdict is `PASS`, `FAIL`, `NOT FINISHED`, or `NOT VALID`. The last one means that all rules hold but renormalized top-5 is more than 3 points below its published 12.6%, so beating it proves nothing yet.
 
 ## Bring back
 
