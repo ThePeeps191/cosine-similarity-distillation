@@ -13,6 +13,7 @@ Averages (one stored row of 1,000 logits per group, mixed by area in logits or i
   fitted errors too low. ``limit`` is the fitted error times N / (N - 10,000), the value for many crops.
 Top-5 at temperature T: exact probabilities with a flat tail (flat), rescaled to sum 1 (renorm), or a tail shaped
 by one INT8 row per stored top class (tail_top1, the proposed repair). Exploratory: tail shaped by the averages.
+Added after the first result at T=20: residual VQ of what the class mean or the image mean leaves (exploratory).
 Residual VQ: 4 bytes per row, codebooks 1024/256/256/64 (wide) or 4 x 256 (equal), logits, one table for every T.
 
 Measures: T^2 KL(teacher || target); T^2 KL(target || teacher), finite for renorm; and ``signal_lost``, the squared
@@ -97,7 +98,8 @@ def mix_weights(m: torch.Tensor, i: torch.Tensor, j: torch.Tensor, w: torch.Tens
         s = band == k
         x, y, t = m[i[s]], m[j[s]], z[s]
         g = torch.tensor([[float((x * x).sum()), float((x * y).sum())], [float((x * y).sum()), float((y * y).sum())]])
-        out[k] = torch.linalg.solve(g, torch.tensor([float((x * t).sum()), float((y * t).sum())]))
+        prior, lam = torch.tensor([(k + 0.5) / BINS, 1 - (k + 0.5) / BINS]), 1e-3 * float(m.pow(2).sum(1).mean()) * 128  # area mixing if a band is empty
+        out[k] = torch.linalg.solve(g + lam * torch.eye(2), torch.tensor([float((x * t).sum()), float((y * t).sum())]) + lam * prior)
     return out
 
 
@@ -128,7 +130,7 @@ def tables() -> None:
     base = cls.repeat_interleave(PER_CLASS, 0)
     ev = (~fit).nonzero()[:, 0]
     best = None
-    for ridge in (1e-3, 0.3, 1.0, 3.0):
+    for ridge in (1e-3, 1.0, 2.0, 4.0, 8.0):
         m = base + least_squares(zi, zj, wf, 1 - wf, res, IMAGES, ridge)
         err = float((z[ev] - w[ev, None] * m[i[ev]] - (1 - w[ev])[:, None] * m[j[ev]]).pow(2).sum(1).mean())
         print("ridge", ridge, "held-out squared error", round(err, 1), flush=True)
@@ -143,8 +145,10 @@ def tables() -> None:
 
 def codes(which: str) -> None:
     z, i, j, w, fit = load()
-    if which == "image_residual":
-        m = torch.load(TABLES, weights_only=True)["image"]
+    if which.endswith("_residual"):
+        m = torch.load(TABLES, weights_only=True)[which.removesuffix("_residual")]
+        if len(m) == K:
+            i, j = i // PER_CLASS, j // PER_CLASS
         part = w[:, None] * m[i] + (1 - w)[:, None] * m[j]
         v = part + fit_vq((z - part)[fit], (1024, 256, 256, 64), z - part)
     else:
@@ -207,7 +211,8 @@ def at_temperature(t: float) -> dict[str, Any]:
     def renorm(r: torch.Tensor) -> torch.Tensor:
         return torch.zeros(len(r), K).scatter_(1, i5[r], v5[r] / v5[r].sum(1, keepdim=True))
 
-    vq = {n: torch.load(f"results/lpld_vq_{n}.pt", weights_only=True) for n in ("wide", "equal", "image_residual")}
+    vq = {n: torch.load(f"results/lpld_vq_{n}.pt", weights_only=True) for n in ("wide", "equal", "class_residual", "image_residual")}
+    batch, kls = torch.arange(len(ev)) // 128, {}
     out: dict[str, Any] = {"T": t, "teacher_top5_mass": float(v5.sum(1).mean())}
     for split, r in (("held_out", ev), ("fitted", ev_fit)):
         targets = {"uniform": lambda r=r: torch.full((len(r), K), 1 / K), "top5_flat": lambda r=r: with_top5(torch.ones(len(r), K), r), "top5_renorm": lambda r=r: renorm(r),
@@ -224,6 +229,12 @@ def at_temperature(t: float) -> dict[str, Any]:
             out[split][name] = measure(p[r], q, t)
             if split == "held_out":
                 out[split][name]["error_shared_by_top_class"] = explained(q - p[r], top[r])
+                rowwise = t * t * (p[r] * (p[r].clamp_min(1e-30).log() - q.clamp_min(1e-30).log())).sum(1)
+                kls[name] = torch.zeros(int(batch.max()) + 1).index_add_(0, batch, rowwise) / torch.bincount(batch)
+    out["held_out_kl_differences"] = {}  # mean and standard error over batches, which share one CutMix box size
+    for a, b in (("top5_tail_top1", "class_mean_logit"), ("top5_tail_top1", "image_mean_logit"), ("vq4B_wide", "image_mean_logit"), ("vq4B_image_residual", "image_mean_logit"), ("vq4B_wide", "top5_tail_top1")):
+        d = kls[a] - kls[b]
+        out["held_out_kl_differences"][f"{a} - {b}"] = [float(d.mean()), float(d.std() / len(d) ** 0.5)]
     n = len(f)
     out["image_mean_limit_kl"] = out["fitted"]["image_mean_unshrunk"]["kl"] * n / (n - IMAGES)
     out["image_mean_limit_signal_lost"] = out["fitted"]["image_mean_unshrunk"]["signal_lost"] * n / (n - IMAGES)
@@ -234,7 +245,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--convert")
     ap.add_argument("--tables", action="store_true")
-    ap.add_argument("--codes", choices=("wide", "equal", "image_residual"))
+    ap.add_argument("--codes", choices=("wide", "equal", "class_residual", "image_residual"))
     ap.add_argument("--temp", type=float)
     ap.add_argument("--merge", action="store_true")
     a = ap.parse_args()
