@@ -1,5 +1,7 @@
 # Cloud GPU Runbook: ImageNet-1K, ResNet-34 to ResNet-18
 
+> **Superseded on Dec 29, 2026.** This 27-run plan was not run. Use [LABEL_PILOT_RUNBOOK.md](LABEL_PILOT_RUNBOOK.md).
+
 One sequence, in order. Every step can be stopped and resumed. The question is whether the three CIFAR-100 results hold with 1000 classes and a teacher that misclassifies about a fifth of its training images: shared error is costly, a small table of class corrections repairs a finished table, and top-k caches can be repaired without labels.
 
 Locked predictions, all dated before any ImageNet image was processed (do not edit):

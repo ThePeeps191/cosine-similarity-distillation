@@ -68,5 +68,20 @@
     "outcome": "The lock counts FP16 values. The students read the unrounded values. Rounding changes the Z-KL of the target by less than 0.0001."
    }
   ]
+ },
+ "added_dec_29": {
+  "recorded_at": "2026-12-29T11:40:12-06:00",
+  "entries": [
+   {
+    "lock": "prereg_topk_repair.json",
+    "change": "Its rule says no further CIFAR-100 runs. The user approved one exception, the balanced sign test of prereg_balanced_signs.json."
+   },
+   {
+    "lock": "prereg_imagenet_students.json, prereg_imagenet_shared_error.json, prereg_imagenet_repair_groups.json, prereg_imagenet_label_value.json",
+    "runs": "all",
+    "outcome": "not tested",
+    "reason": "Replaced by prereg_label_pilot.json before any ImageNet run. A review judged the old plan unlikely to show a clear effect for its cost."
+   }
+  ]
  }
 }
