@@ -1,0 +1,16 @@
+{
+ "locked_at": "2026-12-28T20:55:56-06:00",
+ "status": "Locked before the second label set was downloaded. The codes were chosen after seeing the first set (artifacts/diag_3c_imagenet_labels.json), where VQ on image means was 34, 34, 34 and 32% below the many-crop estimate of image means at T = 20, 9.8, 4.8 and 2, and VQ on class means 24, 25, 27 and 30%.",
+ "data": "LPLD labels for 20 distilled images per class, 40x pruned (0.29 GB): ResNet-18 logits of random crops with CutMix. Same teacher as the first set.",
+ "method": {
+  "primary": "vq4B_image_residual: one averaged row per source image, mixed by CutMix area, plus a 4-byte residual VQ (codebooks 1024/256/256/64) of what it leaves",
+  "secondary": "vq4B_class_residual: the same with one averaged row per class",
+  "fit": "epochs 0-5. Measured on new crops, epochs 6 and later. Shrinkage 2.0 and every other setting as on the first set."
+ },
+ "strongest_baseline": "The lowest KL of any plain average: class or image means on new crops with three ways to mix, or the estimate for image means from many crops (fitted error times N / (N - images)). The codes get no such correction.",
+ "rule": "The gate opens if the primary code has at least 25% less KL than the strongest baseline at T=20 and less KL at T = 9.8, 4.8 and 2. The secondary code is scored the same way and reported. It does not open the gate alone.",
+ "overlap_check": "If the images turn out to include those of the first set, the rule is applied to rows whose two images are both new.",
+ "what_it_cannot_show": "Student accuracy. On the published results the error measures rank renormalized and flat top-5 labels in the wrong order.",
+ "decision": "With the ResNet-20 balanced test (prereg_balanced_signs.json) this decides between a revised pilot and TMLR. Nothing is trained on ImageNet before the user says so.",
+ "code": "scripts/diagnose_imagenet_labels.py --set ipc20, function verdict"
+}

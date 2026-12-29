@@ -1,0 +1,51 @@
+{
+  "stage": "r56_breakthroughs",
+  "teacher_arch": "resnet56",
+  "student_arch": "resnet20",
+  "teacher_ckpt": "results/teacher45k_resnet56_final_s42.pth",
+  "teacher_sha1": "f64eb814b3",
+  "candidates": {
+    "bt_r20_bal_class_p": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        11
+      ],
+      "seed_map": {
+        "11": 69.3
+      },
+      "sec_map": {
+        "11": 6.92
+      },
+      "val_last_mean": 69.3,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.3
+      ],
+      "storage_bytes": 0,
+      "storage_str": "0 B",
+      "sec_per_epoch": 6.92
+    },
+    "bt_r20_bal_class_m": {
+      "cfg_hash": "f44fbc44e9ed",
+      "n_seeds": 1,
+      "seeds": [
+        11
+      ],
+      "seed_map": {
+        "11": 69.06
+      },
+      "sec_map": {
+        "11": 6.92
+      },
+      "val_last_mean": 69.06,
+      "val_last_std": 0.0,
+      "per_seed_val_last": [
+        69.06
+      ],
+      "storage_bytes": 0,
+      "storage_str": "0 B",
+      "sec_per_epoch": 6.92
+    }
+  }
+}

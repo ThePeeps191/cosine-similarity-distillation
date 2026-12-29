@@ -1,6 +1,6 @@
 import torch
 
-from scripts.diagnose_imagenet_labels import K, least_squares, measure, tail_rows
+from scripts.diagnose_imagenet_labels import K, least_squares, measure, tail_rows, verdict
 
 
 def test_least_squares_recovers_group_rows_from_mixed_rows():
@@ -23,3 +23,13 @@ def test_measures_and_tail_fit():
     mass, fit = (p * tail).sum(1, keepdim=True), fit / fit.sum(1, keepdim=True)
     head = p * (1 - tail)
     assert measure(p, head + mass * fit, 1.0)["kl"] < 0.1 * measure(p, head + mass * flat, 1.0)["kl"]
+
+
+def test_verdict_uses_the_strongest_average_and_every_temperature():
+    def res(code, limit=1.0):
+        return {"image_mean_limit_kl": limit, "held_out": {"class_mean_logit": {"kl": 1.3}, "image_mean_logit": {"kl": 1.1}, "vq4B_image_residual": {"kl": code}, "vq4B_class_residual": {"kl": 0.8}}}
+
+    good = {"T20": res(0.7), "T2": res(0.9)}
+    assert verdict(good)["gate_open"] and not verdict(good)["vq4B_class_residual"]["passes"]
+    assert not verdict({"T20": res(0.76), "T2": res(0.5)})["gate_open"]
+    assert not verdict({"T20": res(0.7), "T2": res(1.05)})["gate_open"]

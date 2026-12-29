@@ -30,6 +30,9 @@ The same (b) and (c) are reported for the wide VQ. If the best average wins, the
     python scripts/diagnose_imagenet_labels.py --tables        # fitted tables and codes -> results/lpld_tables.pt
     python scripts/diagnose_imagenet_labels.py --temp 20       # -> results/lpld_T20.json
     python scripts/diagnose_imagenet_labels.py --merge
+
+``--set ipc20`` repeats everything on the second published label set (20 other images per class). It tests residual VQ
+on top of the averages under the rule in artifacts/prereg_imagenet_residual_code.json, scored by ``verdict``.
 """
 
 from __future__ import annotations
@@ -53,8 +56,9 @@ import torch
 from scripts.shared_error import int8_rows
 from scripts.verify_label_value import kmeans
 
-DATA, TABLES, OUT = "results/lpld_ipc10.pt", "results/lpld_tables.pt", "artifacts/diag_3c_imagenet_labels.json"
+DATA, TABLES, PRE, OUT = "results/lpld_ipc10.pt", "results/lpld_tables.pt", "results/lpld_", "artifacts/diag_3c_imagenet_labels.json"
 K, IMAGES, PER_CLASS, FIT_EPOCHS = 1000, 10000, 10, 6
+RIDGES = (1e-3, 1.0, 2.0, 4.0, 8.0)
 BINS = 10
 
 
@@ -130,7 +134,7 @@ def tables() -> None:
     base = cls.repeat_interleave(PER_CLASS, 0)
     ev = (~fit).nonzero()[:, 0]
     best = None
-    for ridge in (1e-3, 1.0, 2.0, 4.0, 8.0):
+    for ridge in RIDGES:
         m = base + least_squares(zi, zj, wf, 1 - wf, res, IMAGES, ridge)
         err = float((z[ev] - w[ev, None] * m[i[ev]] - (1 - w[ev])[:, None] * m[j[ev]]).pow(2).sum(1).mean())
         print("ridge", ridge, "held-out squared error", round(err, 1), flush=True)
@@ -153,7 +157,7 @@ def codes(which: str) -> None:
         v = part + fit_vq((z - part)[fit], (1024, 256, 256, 64), z - part)
     else:
         v = fit_vq(z[fit], {"wide": (1024, 256, 256, 64), "equal": (256,) * 4}[which], z)
-    torch.save(v.half(), f"results/lpld_vq_{which}.pt")
+    torch.save(v.half(), f"{PRE}vq_{which}.pt")
 
 
 def tail_rows(p: torch.Tensor, tail: torch.Tensor, g: torch.Tensor, iters: int = 12) -> torch.Tensor:
@@ -211,7 +215,7 @@ def at_temperature(t: float) -> dict[str, Any]:
     def renorm(r: torch.Tensor) -> torch.Tensor:
         return torch.zeros(len(r), K).scatter_(1, i5[r], v5[r] / v5[r].sum(1, keepdim=True))
 
-    vq = {n: torch.load(f"results/lpld_vq_{n}.pt", weights_only=True) for n in ("wide", "equal", "class_residual", "image_residual")}
+    vq = {n: torch.load(f"{PRE}vq_{n}.pt", weights_only=True) for n in ("wide", "equal", "class_residual", "image_residual")}
     batch, kls = torch.arange(len(ev)) // 128, {}
     out: dict[str, Any] = {"T": t, "teacher_top5_mass": float(v5.sum(1).mean())}
     for split, r in (("held_out", ev), ("fitted", ev_fit)):
@@ -241,6 +245,20 @@ def at_temperature(t: float) -> dict[str, Any]:
     return out
 
 
+def verdict(res: dict[str, Any], need: float = 0.25) -> dict[str, Any]:
+    """KL of each code on new crops, relative to the lowest KL of any plain average (measured on new crops, or the many-crop estimate)."""
+    out: dict[str, Any] = {}
+    for code in ("vq4B_image_residual", "vq4B_class_residual"):
+        saved = {}
+        for t, r in res.items():
+            h = r["held_out"]
+            best = min(r["image_mean_limit_kl"], *(v["kl"] for k, v in h.items() if k.startswith(("class_mean", "image_mean"))))
+            saved[t] = 1 - h[code]["kl"] / best
+        out[code] = {"kl_below_best_average": saved, "passes": saved["T20"] >= need and all(v > 0 for v in saved.values())}
+    out["gate_open"] = out["vq4B_image_residual"]["passes"]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--convert")
@@ -248,7 +266,12 @@ def main() -> None:
     ap.add_argument("--codes", choices=("wide", "equal", "class_residual", "image_residual"))
     ap.add_argument("--temp", type=float)
     ap.add_argument("--merge", action="store_true")
+    ap.add_argument("--set", choices=("ipc10", "ipc20"), default="ipc10")
     a = ap.parse_args()
+    if a.set == "ipc20":
+        global DATA, TABLES, PRE, OUT, IMAGES, PER_CLASS, RIDGES
+        DATA, TABLES, PRE, OUT = "results/lpld_ipc20.pt", "results/lpld20_tables.pt", "results/lpld20_", "artifacts/diag_3d_imagenet_residual_code.json"
+        IMAGES, PER_CLASS, RIDGES = 20000, 20, (1e-3, 2.0)  # the shrinkage chosen on the first set
     if a.convert:
         convert(a.convert)
     elif a.tables:
@@ -256,11 +279,15 @@ def main() -> None:
     elif a.codes:
         codes(a.codes)
     elif a.temp:
-        with open(f"results/lpld_T{a.temp:g}.json", "w") as f:
+        with open(f"{PRE}T{a.temp:g}.json", "w") as f:
             json.dump(at_temperature(a.temp), f)
     elif a.merge:
+        merged = {p.removeprefix(PRE)[:-5]: json.load(open(p)) for p in sorted(glob.glob(f"{PRE}T*.json"))}
+        if a.set == "ipc20":
+            merged = {"verdict": verdict(merged), **merged}
+            print(json.dumps(merged["verdict"], indent=1))
         with open(OUT, "w") as f:
-            json.dump({_os.path.basename(p)[5:-5]: json.load(open(p)) for p in sorted(glob.glob("results/lpld_T*.json"))}, f, indent=1)
+            json.dump(merged, f, indent=1)
 
 
 if __name__ == "__main__":
