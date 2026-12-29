@@ -612,16 +612,27 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
 
     def add_vector_targets(prefix: str, data: dict[str, Any], fit_idx: torch.Tensor) -> None:
         """Vector-quantized and cluster-conditioned logit targets, built only for requested arms."""
+        from scripts.balanced_signs import ARMS, balanced_targets
         from scripts.shared_error import global_scalar_logits, repair, shared_error_logits, topk_logits
         from scripts.verify_label_value import allocated_scalar_logits, cluster_scalar_logits, residual_vq_logits
         from scripts.verify_repair_groups import repair_topk
 
         labels = data["labels"].long()
+        balanced_cache: dict[str, torch.Tensor] = {}
 
         def intervention(name: str) -> tuple[torch.Tensor, int]:
             if len(seeds) != 1:
                 raise ValueError("Intervention arms draw their signs from the training seed. Run one seed at a time.")
             return shared_error_logits(data["logits"], global_scalar_logits(data, fit_idx), labels, fit_idx, seeds[0])[0][name], 0
+
+        def balanced(name: str) -> tuple[torch.Tensor, int]:
+            if len(seeds) != 1:
+                raise ValueError("Balanced arms draw their signs from the training seed. Run one seed at a time.")
+            if not balanced_cache:
+                targets, stats = balanced_targets(data["logits"], global_scalar_logits(data, fit_idx), labels, fit_idx, seeds[0])
+                balanced_cache.update(targets)
+                print(f"[BALANCED] block {seeds[0]}", json.dumps(stats), flush=True)
+            return balanced_cache[name], 0
 
         def with_repair(dec: torch.Tensor, size: int) -> tuple[torch.Tensor, int]:
             return repair(data["logits"], dec, labels, fit_idx), size + 100 * 100 + 100 * 4  # INT8 rows and one scale per class
@@ -638,6 +649,8 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             "err_same": lambda: intervention("same"),
             "err_flip": lambda: intervention("flip"),
             "err_half": lambda: intervention("half"),
+            # Balanced sign test (artifacts/prereg_balanced_signs.json)
+            **{a: (lambda a=a: balanced(a)) for a in ARMS},
             # Top-3 cache (one-byte class index and FP16 value each) as stored and repaired by its own top class (artifacts/prereg_topk_repair.json)
             "top3": lambda: (topk_logits(data["logits"], 3), 9 * len(labels)),
             "top3_repaired": lambda: (repair_topk(data["logits"], 3, fit_idx), 9 * len(labels) + 100 * 100 + 100 * 4),
@@ -683,7 +696,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r20_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r20_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired")],
+            *[(f"bt_r20_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired", "bal_class_p", "bal_class_m", "bal_image_p", "bal_image_m")],
             # Loss-weight control and uncompressed ceiling (artifacts/prereg_loss_weight.json)
             ("bt_r20_alloc32_global_w1", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 1.0})),
             ("bt_r20_alloc32_global_w3", dict(method="offline_zkd_oracle", **{**off_zkd, "kd_alpha": 3.0})),
@@ -740,7 +753,7 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
             ("bt_r8x4_rvq2_global", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_kmeans256_r12", dict(method="offline_zkd_oracle", **off_zkd)),
             ("bt_r8x4_alloc32_global", dict(method="offline_zkd_oracle", **off_zkd)),
-            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired")],
+            *[(f"bt_r8x4_{a}", dict(method="offline_zkd_oracle", **off_zkd)) for a in ("err_same", "err_flip", "err_half", "alloc32_repaired", "rvq1_global", "alloc64_global", "top3", "top3_repaired", "bal_class_p", "bal_class_m", "bal_image_p", "bal_image_m")],
             # Post hoc control for the class-mean gain: same targets with class similarity destroyed
             ("bt_r8x4_class_mean_scrambled", dict(method="offline_zkd_oracle", quant="fp16", **off_zkd)),
             # Decisive low-rate r=16 (4.2 B/img) Go/No-Go showdown + exact Pre-PCA theorem intermediate + controls!
@@ -768,6 +781,8 @@ def run_cifar_breakthrough_stage(stage: str, seeds: list[int] = [42], only: list
         if bad:
             raise ValueError(f"Unknown --only tags: {bad}; valid: {sorted(valid)}")
         cands = [(t, kw) for t, kw in cands if t in set(only)]
+        if all("_bal_" in t for t in only):
+            out_path = f"artifacts/summary_icml_balanced_signs_{'r20' if is_r56 else 'r8x4'}.json"
 
     t_sha = _file_sha1_prefix(t_ckpt, 10)
     summary: dict[str, Any] = {

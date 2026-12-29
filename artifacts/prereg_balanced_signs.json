@@ -1,0 +1,286 @@
+{
+ "locked_at": "2026-12-28T19:56:59-06:00",
+ "status": "Locked before any of these students was trained. Known: the earlier test (SE1) went opposite ways on the two pairs and had a confound, because its two arms differed in top-1 agreement with the teacher. The user approved this one CIFAR-100 wave on 2026-12-28 as an exception to the rule in prereg_topk_repair.json.",
+ "question": "Does error shared by all images of a class cost a student more than the same error with random signs, when every per-image property of the targets is equal?",
+ "design": {
+  "error": "b_c, the class-mean error of the class-blind scalar code (16 directions, 2 bits) in Z-scored logits, size at most 2, reduced per image where another class would overtake the teacher's top one",
+  "arms": {
+   "bal_class_p / bal_class_m": "one random sign per class, half of the classes +1, and the same signs swapped",
+   "bal_image_p / bal_image_m": "one random sign per image, balanced inside each class, and the same signs swapped"
+  },
+  "held_equal": "Both arms contain the same two targets for every image, once each. Top class, top logit, row mean and row spread equal the teacher's. +b and -b have equal Z-KL.",
+  "block": "one training seed with the four students; class signs from seed 1000 + block, image signs from seed 2000 + block",
+  "blocks": [
+   11,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18
+  ],
+  "metric": "final-epoch accuracy on the 5k held-out training rows. The test set is not used.",
+  "loss": "Z-score KD, T=2, weight 9, 240 epochs, as in all earlier runs",
+  "endpoint": "D = (image_p + image_m - class_p - class_m) / 2 per block",
+  "code": "scripts/balanced_signs.py (targets, checks and score), scripts/run_breakthrough_probes.py (training)"
+ },
+ "target_statistics_min_max_over_blocks": {
+  "r56_45k": {
+   "bal_class_p": {
+    "zkl": [
+     0.1403079628944397,
+     0.14030806720256805
+    ],
+    "kl_T1": [
+     0.09108024090528488,
+     0.09270381927490234
+    ],
+    "kl_T4": [
+     0.14765755832195282,
+     0.14848501980304718
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.392007827758789,
+     4.39271879196167
+    ],
+    "shared_share_logit": [
+     0.9503356218338013,
+     0.9532837867736816
+    ],
+    "shared_share_prob": [
+     0.8699958920478821,
+     0.8738001585006714
+    ]
+   },
+   "bal_class_m": {
+    "zkl": [
+     0.1403079330921173,
+     0.14030803740024567
+    ],
+    "kl_T1": [
+     0.09108580648899078,
+     0.09270937740802765
+    ],
+    "kl_T4": [
+     0.14764496684074402,
+     0.14847245812416077
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.392796516418457,
+     4.393508434295654
+    ],
+    "shared_share_logit": [
+     0.9489753246307373,
+     0.9519321322441101
+    ],
+    "shared_share_prob": [
+     0.8681278228759766,
+     0.8719328045845032
+    ]
+   },
+   "bal_image_p": {
+    "zkl": [
+     0.14030799269676208,
+     0.14030800759792328
+    ],
+    "kl_T1": [
+     0.09183605760335922,
+     0.09193576127290726
+    ],
+    "kl_T4": [
+     0.14804531633853912,
+     0.14810068905353546
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.392702102661133,
+     4.392799377441406
+    ],
+    "shared_share_logit": [
+     0.06443272531032562,
+     0.06476728618144989
+    ],
+    "shared_share_prob": [
+     0.12020742148160934,
+     0.12062463909387589
+    ]
+   },
+   "bal_image_m": {
+    "zkl": [
+     0.14030799269676208,
+     0.14030800759792328
+    ],
+    "kl_T1": [
+     0.09185387194156647,
+     0.0919535681605339
+    ],
+    "kl_T4": [
+     0.14802929759025574,
+     0.14808468520641327
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.392716884613037,
+     4.392813682556152
+    ],
+    "shared_share_logit": [
+     0.06433238089084625,
+     0.06467046588659286
+    ],
+    "shared_share_prob": [
+     0.12016230076551437,
+     0.12058886140584946
+    ]
+   }
+  },
+  "r32x4_45k": {
+   "bal_class_p": {
+    "zkl": [
+     0.15191836655139923,
+     0.1519184410572052
+    ],
+    "kl_T1": [
+     0.028897255659103394,
+     0.02928590029478073
+    ],
+    "kl_T4": [
+     0.1793569028377533,
+     0.18012195825576782
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.032732009887695,
+     4.0331010818481445
+    ],
+    "shared_share_logit": [
+     0.9504435062408447,
+     0.9544183015823364
+    ],
+    "shared_share_prob": [
+     0.8774961233139038,
+     0.8842611312866211
+    ]
+   },
+   "bal_class_m": {
+    "zkl": [
+     0.15191836655139923,
+     0.1519184559583664
+    ],
+    "kl_T1": [
+     0.028784211724996567,
+     0.029172856360673904
+    ],
+    "kl_T4": [
+     0.1795237511396408,
+     0.18028880655765533
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.032653331756592,
+     4.033022403717041
+    ],
+    "shared_share_logit": [
+     0.9503319263458252,
+     0.9543092250823975
+    ],
+    "shared_share_prob": [
+     0.8781076669692993,
+     0.8848371505737305
+    ]
+   },
+   "bal_image_p": {
+    "zkl": [
+     0.15191839635372162,
+     0.151918426156044
+    ],
+    "kl_T1": [
+     0.029010578989982605,
+     0.029045430943369865
+    ],
+    "kl_T4": [
+     0.17980143427848816,
+     0.17985521256923676
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.032873153686523,
+     4.032883167266846
+    ],
+    "shared_share_logit": [
+     0.14044076204299927,
+     0.14132645726203918
+    ],
+    "shared_share_prob": [
+     0.2113817185163498,
+     0.21236833930015564
+    ]
+   },
+   "bal_image_m": {
+    "zkl": [
+     0.15191839635372162,
+     0.151918426156044
+    ],
+    "kl_T1": [
+     0.029024679213762283,
+     0.029059533029794693
+    ],
+    "kl_T4": [
+     0.17979049682617188,
+     0.17984427511692047
+    ],
+    "top1_agreement": [
+     1.0,
+     1.0
+    ],
+    "entropy": [
+     4.032871723175049,
+     4.032881736755371
+    ],
+    "shared_share_logit": [
+     0.1405123919248581,
+     0.14140136539936066
+    ],
+    "shared_share_prob": [
+     0.21128538250923157,
+     0.21226607263088226
+    ]
+   }
+  }
+ },
+ "hypotheses": {
+  "BS1": "Primary. On each pair the mean of D is at least 0.5 points and its one-sided 95% lower bound (t, 7 degrees of freedom) is above zero.",
+  "BS2": "Secondary. Let d be half the difference between the students of the swapped copies (p minus m) in Z-scored logits on the held-out rows, averaged per class, and e half the difference of their targets averaged per class on the training rows of the class arm. The slope <d, e> / <e, e> is larger in the class arm than in the image arm in every block, and its mean is at least 0.3 in the class arm. It describes whether students copy the imposed error, not whether that costs accuracy."
+ },
+ "order": "All 8 blocks of R56->R20 first (32 runs, about 16 hours). R32x4->R8x4 (32 runs, about 43 hours) only if BS1 holds on R56->R20.",
+ "stopping": "No score is computed before all 32 runs of a pair have finished. No early stop for accuracy, no added seeds. A crashed run is repeated with the same seed.",
+ "decision_rules": {
+  "BS1 holds on both pairs": "State that sharing error within a class costs accuracy at equal per-image error.",
+  "BS1 holds on R56->R20 and fails on R32x4->R8x4": "Report both and limit the statement to R56->R20.",
+  "BS1 fails on R56->R20": "Do not train R32x4->R8x4. The paper says that this test found no cost of sharing of the predicted size, gives D and its interval, and makes no causal claim about sharing.",
+  "always": "Report every arm and block, also in the abstract if the claim about sharing stays there. Add no further CIFAR-100 runs."
+ }
+}
