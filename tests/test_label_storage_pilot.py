@@ -51,6 +51,21 @@ def test_top5_takes_17_bytes_and_survives_packing():
     assert torch.equal(p.unpack_top5(torch.from_numpy(packed)), i)
 
 
+def test_no_stored_probability_is_zero():
+    z = torch.zeros(4, 1000)
+    z[:, 0], z[:, 1:5] = 40.0, torch.tensor([20.0, 15.0, 10.0, 5.0])
+    v, i = torch.softmax(z, 1).topk(5, 1)
+    assert (v.numpy().astype(np.float16) == 0).any()  # what version 2 stored
+    prob = p.pack_top5(i.numpy(), v.numpy())[1]
+    assert prob.dtype == np.float16 and (prob > 0).all() and np.abs(prob - v.numpy())[:, 1:].max() <= 2.0**-24
+
+
+def test_gate_treats_infinite_error_as_outside():
+    want = {"a": [0.3, 0.6], "b": [1.0, 2.0]}
+    assert p.outside({"a": 0.4, "b": 1.5, "c": None}, want) == {}
+    assert p.outside({"a": None, "b": 2.5}, want) == {"a": None, "b": 2.5}
+
+
 def test_bytes_are_the_real_file_sizes(tmp_path):
     d = str(tmp_path / "arm")
     p.write(os.path.join(d, "codes.u32"), np.zeros(SMALL.rows, dtype=np.uint32))

@@ -86,6 +86,11 @@
     "recorded_at": "2026-12-29T12:12:55-06:00",
     "lock": "prereg_label_pilot.json",
     "change": "Replaced by prereg_label_pilot_v2.json before any run, after an outside audit of the code. Rules, arms and training are the same. The scorer, restarts and the budget check were fixed."
+   },
+   {
+    "recorded_at": "2026-12-29T21:44:23-06:00",
+    "lock": "prereg_label_pilot_v2.json",
+    "change": "Replaced by prereg_label_pilot_v3.json before any student was trained. FP16 rounded a few top-5 probabilities at T=1 to zero, and the check of the tables stopped the run. Rules and training are unchanged."
    }
   ]
  }

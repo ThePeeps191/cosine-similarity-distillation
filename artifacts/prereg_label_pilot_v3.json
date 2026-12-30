@@ -1,0 +1,176 @@
+{
+ "locked_at": "2026-12-29T21:44:23-06:00",
+ "version": 3,
+ "supersedes": "prereg_label_pilot_v2.json and prereg_label_pilot.json (kept unchanged). No student was trained under either.",
+ "changes_from_version_1": [
+  "The code now does what the rules of version 1 say. An outside read-only audit found that the scorer could report a pass with planned runs missing, ignored the validity condition for the renormalized rival, and counted renormalized top-5 again in rule 5.",
+  "The plan uses the measured time of the earlier stages in place of a fixed allowance of 0.4 hours. The budget of 4 hours is enforced over all sessions.",
+  "Thresholds are compared with a tolerance of 1e-6 points.",
+  "Restarts: label files, crops and rebuilt full labels are checked against the first build.",
+  "Arms, targets, training, seeds, thresholds and their meaning are unchanged."
+ ],
+ "status": "Locked before any ImageNet student was trained and after one attempt under version 2 that built the labels and stopped at the check of the tables, before any student. Needs the user's final yes. Known: the label errors in artifacts/diag_3c_imagenet_labels.json and diag_3d_imagenet_residual_code.json, and that BS1 holds on R56->R20 (artifacts/summary_icml_balanced_score_r20.json). R32x4->R8x4 was running and had not been looked at.",
+ "replaces": "The student plan of prereg_imagenet_students.json (27 runs on the full ImageNet training set). None of it was run.",
+ "question": "Does a 4-byte code on top of one averaged label per source image train a better ResNet-18 than the averages alone, and than top-5 labels?",
+ "design": {
+  "setting": "10,000 public distilled images (LPLD, 10 per class), torchvision ResNet-18 V1 teacher, ResNet-18 student from scratch, 300 epochs of 78 batches of 128, AdamW 1e-3, weight decay 0.01, cosine per epoch, KL at T=20, RandomResizedCrop(0.08, 1), flip, CutMix",
+  "metric": "final-epoch top-1 on the 50,000 official validation images, read once per student",
+  "crops": "Rebuilt from one 64-bit seed with the raw Philox stream. The same crops for the teacher and for every arm and seed. Every stage checks their hash.",
+  "bytes": "Sum of the sizes of the files the student reads, with the crop seed. The same totals with stored crop records are reported beside it.",
+  "ours": "image_mean_vq",
+  "arms": [
+   "full",
+   "top5_flat",
+   "top5_renorm",
+   "top5_flat_T1",
+   "top5_renorm_T1",
+   "class_mean",
+   "image_mean",
+   "class_mean_vq",
+   "image_mean_vq"
+  ],
+  "why_T1": "The published renormalized labels may do better at T=1. Each rival counts at its better temperature.",
+  "seeds": "Seed 1 for all arms, seed 2 for full, image_mean and image_mean_vq. A seed sets the initial weights."
+ },
+ "thresholds": {
+  "published_full": 34.6,
+  "full_within": 3.0,
+  "over_image_mean": 1.0,
+  "share_of_gap": 0.25,
+  "over_top5": 1.0,
+  "published_renorm": 12.6,
+  "renorm_within": 3.0
+ },
+ "rules": {
+  "1": "full is at least 31.6",
+  "2": "image_mean_vq is at least 1 point above image_mean",
+  "3": "it closes at least 25% of the gap from image_mean to full",
+  "4": "It beats renormalized top-5: at least 1 point above the better of top5_renorm and top5_renorm_T1",
+  "5": "at least 1 point above the better of top5_flat and top5_flat_T1",
+  "6": "fewer total bytes than top-5",
+  "verdict": "The pilot passes only if all six hold. Rules 1 to 3 use means over seeds, rules 4 and 5 use seed 1."
+ },
+ "validity": "If the better renormalized arm is more than 3 points below the published 12.6, the verdict is NOT VALID even if all rules hold, and the arm must be repaired first.",
+ "early_stops": [
+  "full, seed 1, below 31.6",
+  "image_mean within 1 point of full at seed 1: no room for rule 2"
+ ],
+ "plan": {
+  "max_hours": 4.0,
+  "reserve_hours": 0.05,
+  "order": [
+   [
+    "full",
+    1
+   ],
+   [
+    "image_mean",
+    1
+   ],
+   [
+    "image_mean_vq",
+    1
+   ],
+   [
+    "top5_renorm",
+    1
+   ],
+   [
+    "top5_renorm_T1",
+    1
+   ],
+   [
+    "top5_flat",
+    1
+   ],
+   [
+    "top5_flat_T1",
+    1
+   ],
+   [
+    "class_mean",
+    1
+   ],
+   [
+    "class_mean_vq",
+    1
+   ],
+   [
+    "image_mean",
+    2
+   ],
+   [
+    "image_mean_vq",
+    2
+   ],
+   [
+    "full",
+    2
+   ]
+  ],
+  "drop_first": [
+   [
+    "full",
+    2
+   ],
+   [
+    "class_mean_vq",
+    1
+   ],
+   [
+    "class_mean",
+    1
+   ]
+  ]
+ },
+ "plan_rule": "Runs are dropped by measured speed only, in the order of drop_first, before any student is trained. If the rest still does not fit, stop and ask.",
+ "expected_kl": {
+  "full": [
+   -0.01,
+   0.01
+  ],
+  "top5_flat": [
+   2.5,
+   3.1
+  ],
+  "top5_flat_T1": [
+   0.3,
+   0.6
+  ],
+  "class_mean": [
+   1.1,
+   1.35
+  ],
+  "image_mean": [
+   0.85,
+   1.1
+  ],
+  "class_mean_vq": [
+   0.55,
+   0.8
+  ],
+  "image_mean_vq": [
+   0.42,
+   0.75
+  ]
+ },
+ "decision_rules": {
+  "passes": "Propose the confirmation at 50 images per class, with its own lock and budget, for the user's yes.",
+  "fails": "No confirmation. Report every arm. By Jan 10 at the latest the paper goes to TMLR.",
+  "always": "Report every arm, seed and byte count, also if the pilot stops early."
+ },
+ "known_limits": [
+  "One or two seeds. The pilot decides whether to go on and is not evidence for the paper by itself.",
+  "The published run may have used batch norm over four GPUs with 32 images each. This one uses 128 on one GPU."
+ ],
+ "images_sha256": "a8d7908a97de305065018cfb87357e5b4ece2b19c83473cc12ff57d15f4d68ff",
+ "crops_sha256": "38ccdd9da52b7f28e3995abda9e3b10b79c939141a48aa7f041d7c9b8615998e",
+ "code": "scripts/run_label_storage_pilot.py",
+ "code_sha256": "7a0ead328e79381db413757e6f6d3220bdaef181805db011f219db28cbe8b121",
+ "changes_from_version_2": [
+  "On the A100 the check of the tables stopped the run: the KL of top5_flat_T1 was infinite, because FP16 rounded a fifth probability below 3e-8 to zero (4 of 75,008 published crops). Such values are now stored as 2^-24. Bytes are the same.",
+  "The check now reports an infinite KL and does not crash on it.",
+  "Rules, arms, seeds, thresholds, training and expected ranges are unchanged."
+ ],
+ "seen_before_version_3": "Label errors only (KL at T=20: class_mean 1.2221, image_mean 0.9634, class_mean_vq 0.6534, image_mean_vq 0.5309, top5_flat 2.8135) and the teacher's validation accuracy of 69.762. No student accuracy."
+}

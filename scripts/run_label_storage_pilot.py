@@ -6,7 +6,7 @@ crop with CutMix, and a ResNet-18 student trained from scratch for 300 epochs (A
 128, cosine per epoch, KL at T=20). Published: 34.6% with full labels.
 
 Every arm writes its labels to real files and the student reads only those files. Crops are never stored: a counter-
-based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v2.json.
+based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v3.json.
 
     images  --image-dir DIR          distilled JPEGs -> one uint8 file, checked against the locked hash
     val     --val-source DIR         official validation images (1,000 folders or parquet files) -> one uint8 file
@@ -37,7 +37,7 @@ import torch.nn.functional as F
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EPS = 1e-6  # points of accuracy, so that 32.004 - 31.004 counts as 1
 CKPT_EVERY = 100  # epochs. Files replaced on Google Drive stay in its trash and use quota, so save rarely
-LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v2.json")
+LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v3.json")
 K, SIDE, T = 1000, 224, 20.0
 WORDS, SHIFTS = (1024, 256, 256, 64), (0, 10, 18, 26)
 VAL_IMAGES = 50000
@@ -161,11 +161,13 @@ def read(path: str, dtype: Any, shape: tuple[int, ...]) -> np.ndarray:
 
 
 def pack_top5(index: np.ndarray, prob: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Five 10-bit class indices in 7 bytes and five FP16 probabilities: 17 bytes."""
+    """Five 10-bit class indices in 7 bytes and five FP16 probabilities: 17 bytes.
+
+    At T=1 the fifth probability can be below 3e-8, which FP16 would round to zero. It gets the smallest FP16 number, 2^-24."""
     v = np.zeros(len(index), dtype=np.uint64)
     for k in range(5):
         v |= index[:, k].astype(np.uint64) << np.uint64(10 * k)
-    return v.astype("<u8").view(np.uint8).reshape(-1, 8)[:, :7].copy(), prob.astype(np.float16)
+    return v.astype("<u8").view(np.uint8).reshape(-1, 8)[:, :7].copy(), np.maximum(prob, 2.0**-24).astype(np.float16)
 
 
 def unpack_top5(packed: torch.Tensor) -> torch.Tensor:
@@ -267,7 +269,7 @@ class Run:
         self.lock = json.load(open(LOCK)) if os.path.exists(LOCK) else {}
         if self.locked:
             if not self.lock:
-                raise SystemExit("artifacts/prereg_label_pilot_v2.json is missing")
+                raise SystemExit("artifacts/prereg_label_pilot_v3.json is missing")
             with open(os.path.abspath(__file__), "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != self.lock["code_sha256"]:
                     raise SystemExit("This script is not the locked version")
@@ -506,7 +508,7 @@ class Run:
             r = report["arms"][arm]
             print(f"{arm:16s} total {r['bytes']['total']:>13,} bytes  {r['bytes']['total'] / s.rows:8.2f} per crop  KL at T={r['temperature']:g}: {'infinite' if r['kl'] is None else format(r['kl'], '.4f')}  top-1 agreement {r['top1_agreement']:.3f}", flush=True)
         if self.locked:
-            bad = {a: report["arms"][a]["kl"] for a, (lo, hi) in self.lock["expected_kl"].items() if not lo <= report["arms"][a]["kl"] <= hi}
+            bad = outside({a: x["kl"] for a, x in report["arms"].items()}, self.lock["expected_kl"])
             if bad:
                 raise SystemExit(f"KL outside the range of the CPU check, do not train: {bad}")
         save_json(os.path.join(self.work, "tables.json"), report)  # last: its presence means that every table is complete
@@ -725,6 +727,11 @@ THRESHOLDS = {"published_full": 34.6, "full_within": 3.0, "over_image_mean": 1.0
 DEFAULT_PLAN = {"max_hours": 4.0, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
                 ["class_mean", 1], ["class_mean_vq", 1], ["image_mean", 2], ["image_mean_vq", 2], ["full", 2]],
                 "drop_first": [["full", 2], ["class_mean_vq", 1], ["class_mean", 1]]}
+
+
+def outside(kl: dict[str, float | None], expected: dict[str, list[float]]) -> dict[str, float | None]:
+    """The arms whose KL is outside the range of the CPU check. None means infinite and is always outside."""
+    return {a: kl[a] for a, (lo, hi) in expected.items() if kl[a] is None or not lo <= kl[a] <= hi}
 
 
 def plan_for(hours: float, used: float, plan: dict[str, Any]) -> dict[str, Any]:

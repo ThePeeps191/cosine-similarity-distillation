@@ -2,7 +2,7 @@
 
 **Question.** Does a 4-byte code on top of one averaged label per image train a better student than the averages alone, and than top-5 labels?
 
-**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot_v2.json`. The script refuses to run if the code, the images, the crops or the label files differ from what was locked or built.
+**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot_v3.json`. The script refuses to run if the code, the images, the crops or the label files differ from what was locked or built.
 
 ## The nine kinds of labels
 
@@ -33,7 +33,7 @@ Crops, flips and CutMix boxes are rebuilt from the seed in every arm. Storing th
 set -euo pipefail
 nvidia-smi -L
 rm -rf /content/repo
-git clone -q --depth 1 --branch label-pilot-v2 https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
+git clone -q --depth 1 --branch label-pilot-v3 https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
 cd /content/repo
 pip install -q pytest pyarrow "huggingface_hub>=0.34"
 python -m pytest -q tests/test_label_storage_pilot.py
