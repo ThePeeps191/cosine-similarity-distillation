@@ -6,7 +6,7 @@ crop with CutMix, and a ResNet-18 student trained from scratch for 300 epochs (A
 128, cosine per epoch, KL at T=20). Published: 34.6% with full labels.
 
 Every arm writes its labels to real files and the student reads only those files. Crops are never stored: a counter-
-based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v4.json.
+based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v5.json.
 
     images  --image-dir DIR          distilled JPEGs -> one uint8 file, checked against the locked hash
     val     --val-source DIR         official validation images (1,000 folders or parquet files) -> one uint8 file
@@ -37,7 +37,7 @@ import torch.nn.functional as F
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EPS = 1e-6  # points of accuracy, so that 32.004 - 31.004 counts as 1
 CKPT_EVERY = 100  # epochs. Files replaced on Google Drive stay in its trash and use quota, so save rarely
-LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v4.json")
+LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v5.json")
 K, SIDE, T = 1000, 224, 20.0
 WORDS, SHIFTS = (1024, 256, 256, 64), (0, 10, 18, 26)
 VAL_IMAGES = 50000
@@ -269,7 +269,7 @@ class Run:
         self.lock = json.load(open(LOCK)) if os.path.exists(LOCK) else {}
         if self.locked:
             if not self.lock:
-                raise SystemExit("artifacts/prereg_label_pilot_v4.json is missing")
+                raise SystemExit("artifacts/prereg_label_pilot_v5.json is missing")
             with open(os.path.abspath(__file__), "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != self.lock["code_sha256"]:
                     raise SystemExit("This script is not the locked version")
@@ -725,7 +725,7 @@ def _commit() -> str:
 # --------------------------------------------------------------------------------------------------------------- rules
 THRESHOLDS = {"published_full": 34.6, "full_within": 3.0, "over_image_mean": 1.0, "share_of_gap": 0.25, "over_top5": 1.0, "published_renorm": 12.6, "renorm_within": 3.0}
 # In order. The first seed of all nine arms, then the second seed of the three arms that rules 1 to 3 need.
-DEFAULT_PLAN = {"max_hours": {"A100": 4.0, "L4": 8.0}, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
+DEFAULT_PLAN = {"max_hours": {"A100": 5.0, "L4": 9.0}, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
                 ["class_mean", 1], ["class_mean_vq", 1], ["image_mean", 2], ["image_mean_vq", 2], ["full", 2]],
                 "drop_first": [["full", 2], ["class_mean_vq", 1], ["class_mean", 1]]}
 

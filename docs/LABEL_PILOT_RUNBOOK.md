@@ -1,8 +1,8 @@
-# Label storage pilot on ImageNet-1K (one GPU: A100 for at most 4 hours or L4 for at most 8 hours of script time)
+# Label storage pilot on ImageNet-1K (one GPU: A100 for at most 5 hours or L4 for at most 9 hours of script time)
 
 **Question.** Does a 4-byte code on top of one averaged label per image train a better student than the averages alone, and than top-5 labels?
 
-**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot_v4.json`. The script refuses to run if the code, the images, the crops or the label files differ from what was locked or built.
+**Setting.** 10,000 public distilled images (LPLD, 10 per class), ResNet-18 teacher, ResNet-18 student from scratch, 300 epochs, T=20. The published result with full labels is 34.6%. Rules are locked in `artifacts/prereg_label_pilot_v5.json`. The script refuses to run if the code, the images, the crops or the label files differ from what was locked or built.
 
 ## The nine kinds of labels
 
@@ -33,7 +33,7 @@ Crops, flips and CutMix boxes are rebuilt from the seed in every arm. Storing th
 set -euo pipefail
 nvidia-smi -L
 rm -rf /content/repo
-git clone -q --depth 1 --branch label-pilot-v4 https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
+git clone -q --depth 1 --branch label-pilot-v5 https://github.com/ThePeeps191/cosine-similarity-distillation.git /content/repo
 cd /content/repo
 pip install -q pytest pyarrow "huggingface_hub>=0.34"
 python -m pytest -q tests/test_label_storage_pilot.py
@@ -100,9 +100,9 @@ P = "cd /content/repo && python -u scripts/run_label_storage_pilot.py"
 
 | Minutes per student | Plan |
 | :--- | :--- |
-| up to about 17 | all 12 runs |
-| about 17 to 23 | drops, in this order, the second seed of `full`, then `class_mean_vq`, then `class_mean` |
-| more than about 23 | `"fits": false`. Stop here and ask |
+| up to about 22 | all 12 runs |
+| about 22 to 30 | drops, in this order, the second seed of `full`, then `class_mean_vq`, then `class_mean` |
+| more than about 30 | `"fits": false`. Stop here and ask |
 
 ## Cell 5. Students
 
@@ -110,7 +110,7 @@ P = "cd /content/repo && python -u scripts/run_label_storage_pilot.py"
 !{P} students {A}
 ```
 
-It trains the planned runs in order and prints the verdict. It stops by itself if full labels score below 31.6%, if image means land within 1 point of full labels, or if the next run would pass the time limit (4 hours on an A100, 8 on an L4). After a stop of the last kind, ask before going on.
+It trains the planned runs in order and prints the verdict. It stops by itself if full labels score below 31.6%, if image means land within 1 point of full labels, or if the next run would pass the time limit (5 hours on an A100, 9 on an L4). After a stop of the last kind, ask before going on.
 
 When it has printed the verdict, run this and then disconnect the runtime:
 
@@ -118,7 +118,7 @@ When it has printed the verdict, run this and then disconnect the runtime:
 drive.flush_and_unmount()
 ```
 
-**Hard stop: 4.5 hours of runtime on an A100, 8.5 on an L4.** The script counts its own time over all sessions and stops at 4 or 8 hours. Cells 1 to 3 add about 15 minutes that it cannot see.
+**Hard stop: 6 hours of runtime on an A100, 10 on an L4.** The script counts its own time over all sessions and stops at 5 or 9 hours. Cells 1 to 3 add about 15 minutes that it cannot see.
 
 ## If Colab disconnects
 

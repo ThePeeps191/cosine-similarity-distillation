@@ -96,6 +96,16 @@
     "recorded_at": "2026-12-30T13:42:54-06:00",
     "lock": "prereg_label_pilot_v3.json",
     "change": "Replaced by prereg_label_pilot_v4.json before any student was trained. The time limit is 8 hours on an L4 and stays 4 on an A100, because no A100 was free. Nothing else changed."
+   },
+   {
+    "recorded_at": "2026-12-30T13:46:20-06:00",
+    "lock": "prereg_label_pilot_v4.json",
+    "change": "Replaced by prereg_label_pilot_v5.json before any student was trained: one more hour on each GPU."
+   },
+   {
+    "recorded_at": "2026-12-30T13:46:20-06:00",
+    "lock": "prereg_balanced_signs.json",
+    "change": "The R32x4->R8x4 queue was killed at 13:03 on 2026-12-30 with 19 of 32 runs finished and restarted at 13:45. The interrupted run (block 15, bal_image_m) is repeated with the same seed, as the lock says. While checking the restart, the held-out accuracies of four finished runs (bal_image_m of block 14, and bal_class_p, bal_class_m and bal_image_p of block 15) were seen in the log. No score was computed, and design, seeds and rules are fixed, so nothing depends on it."
    }
   ]
  }
