@@ -132,10 +132,19 @@ def test_exact_thresholds_survive_floating_point():
 
 
 def test_plan_depends_on_time_only():
-    assert len(p.plan_for(0.25, 0.4, p.DEFAULT_PLAN)["runs"]) == 12
-    slow = p.plan_for(0.38, 0.4, p.DEFAULT_PLAN)
+    assert len(p.plan_for(0.25, 0.4, p.DEFAULT_PLAN, 4.0)["runs"]) == 12
+    slow = p.plan_for(0.38, 0.4, p.DEFAULT_PLAN, 4.0)
     assert slow["fits"] and slow["dropped"] == p.DEFAULT_PLAN["drop_first"]
-    assert not p.plan_for(0.5, 0.4, p.DEFAULT_PLAN)["fits"] and not p.plan_for(0.38, 0.6, p.DEFAULT_PLAN)["fits"]
+    assert not p.plan_for(0.5, 0.4, p.DEFAULT_PLAN, 4.0)["fits"] and not p.plan_for(0.38, 0.6, p.DEFAULT_PLAN, 4.0)["fits"]
+    measured_l4 = p.plan_for(33.5 / 60, 0.49, p.DEFAULT_PLAN, 8.0)
+    assert measured_l4["fits"] and len(measured_l4["runs"]) == 12 and measured_l4["max_hours"] == 8.0
+
+
+def test_time_limit_follows_the_gpu():
+    assert p.limit_for("NVIDIA A100-SXM4-40GB", p.DEFAULT_PLAN) == 4.0 and p.limit_for("NVIDIA L4", p.DEFAULT_PLAN) == 8.0
+    for other in ("Tesla T4", "NVIDIA L40S", "NVIDIA H100 80GB HBM3"):
+        with pytest.raises(SystemExit):
+            p.limit_for(other, p.DEFAULT_PLAN)
 
 
 def test_saved_json_is_strict(tmp_path):

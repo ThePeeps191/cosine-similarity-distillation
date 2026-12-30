@@ -6,7 +6,7 @@ crop with CutMix, and a ResNet-18 student trained from scratch for 300 epochs (A
 128, cosine per epoch, KL at T=20). Published: 34.6% with full labels.
 
 Every arm writes its labels to real files and the student reads only those files. Crops are never stored: a counter-
-based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v3.json.
+based generator rebuilds them from one seed, and every stage checks their hash. Rules: artifacts/prereg_label_pilot_v4.json.
 
     images  --image-dir DIR          distilled JPEGs -> one uint8 file, checked against the locked hash
     val     --val-source DIR         official validation images (1,000 folders or parquet files) -> one uint8 file
@@ -37,7 +37,7 @@ import torch.nn.functional as F
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EPS = 1e-6  # points of accuracy, so that 32.004 - 31.004 counts as 1
 CKPT_EVERY = 100  # epochs. Files replaced on Google Drive stay in its trash and use quota, so save rarely
-LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v3.json")
+LOCK = os.path.join(ROOT, "artifacts/prereg_label_pilot_v4.json")
 K, SIDE, T = 1000, 224, 20.0
 WORDS, SHIFTS = (1024, 256, 256, 64), (0, 10, 18, 26)
 VAL_IMAGES = 50000
@@ -269,7 +269,7 @@ class Run:
         self.lock = json.load(open(LOCK)) if os.path.exists(LOCK) else {}
         if self.locked:
             if not self.lock:
-                raise SystemExit("artifacts/prereg_label_pilot_v3.json is missing")
+                raise SystemExit("artifacts/prereg_label_pilot_v4.json is missing")
             with open(os.path.abspath(__file__), "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != self.lock["code_sha256"]:
                     raise SystemExit("This script is not the locked version")
@@ -567,7 +567,8 @@ class Run:
         os.remove(os.path.join(self.work, "bench.ckpt"))
         hours = 1.03 * s.rows / rate / 3600 + 2 * extra / 3600
         used = self.tick()
-        plan = plan_for(hours, used, self.lock.get("plan", DEFAULT_PLAN))
+        plan = self.lock.get("plan", DEFAULT_PLAN)
+        plan = plan_for(hours, used, plan, limit_for(torch.cuda.get_device_name(), plan) if self.locked else max(plan["max_hours"].values()))
         print(f"{rate:.0f} images/s, {60 * hours:.1f} minutes per student with checkpoints and evaluation, {used:.2f} hours used so far")
         path = os.path.join(self.work, "plan.json")
         if self.locked and os.path.exists(path):
@@ -623,7 +624,7 @@ class Run:
             print("resumed at epoch", start)
         if self.locked:
             used, need = self.tick(), plan["hours_per_student"] * (1 - start / s.epochs)
-            if used + need > self.lock["plan"]["max_hours"] + 0.02:
+            if used + need > plan["max_hours"] + 0.02:  # fixed with the plan, also if a restart gets another kind of GPU
                 raise EarlyStop(f"STOP: {used:.2f} hours used and {need:.2f} needed for {name}. This would pass the budget. Ask before going on")
         for e in range(start, s.epochs):
             t0 = time.time()
@@ -724,7 +725,7 @@ def _commit() -> str:
 # --------------------------------------------------------------------------------------------------------------- rules
 THRESHOLDS = {"published_full": 34.6, "full_within": 3.0, "over_image_mean": 1.0, "share_of_gap": 0.25, "over_top5": 1.0, "published_renorm": 12.6, "renorm_within": 3.0}
 # In order. The first seed of all nine arms, then the second seed of the three arms that rules 1 to 3 need.
-DEFAULT_PLAN = {"max_hours": 4.0, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
+DEFAULT_PLAN = {"max_hours": {"A100": 4.0, "L4": 8.0}, "reserve_hours": 0.05, "order": [["full", 1], ["image_mean", 1], ["image_mean_vq", 1], ["top5_renorm", 1], ["top5_renorm_T1", 1], ["top5_flat", 1], ["top5_flat_T1", 1],
                 ["class_mean", 1], ["class_mean_vq", 1], ["image_mean", 2], ["image_mean_vq", 2], ["full", 2]],
                 "drop_first": [["full", 2], ["class_mean_vq", 1], ["class_mean", 1]]}
 
@@ -734,16 +735,24 @@ def outside(kl: dict[str, float | None], expected: dict[str, list[float]]) -> di
     return {a: kl[a] for a, (lo, hi) in expected.items() if kl[a] is None or not lo <= kl[a] <= hi}
 
 
-def plan_for(hours: float, used: float, plan: dict[str, Any]) -> dict[str, Any]:
+def limit_for(gpu: str, plan: dict[str, Any]) -> float:
+    """Hours allowed on this GPU. A slower and cheaper one gets more."""
+    for name, hours in plan["max_hours"].items():
+        if name in gpu.replace("-", " ").split():
+            return hours
+    raise SystemExit(f"The lock has no time limit for this GPU: {gpu}")
+
+
+def plan_for(hours: float, used: float, plan: dict[str, Any], limit: float) -> dict[str, Any]:
     """Which runs fit the budget. Depends on time only, never on accuracy. ``used`` is the measured time of the stages before."""
     order, dropped = [list(x) for x in plan["order"]], []
     cost = lambda: used + plan["reserve_hours"] + hours * len(order)  # noqa: E731
     for x in plan["drop_first"]:
-        if cost() <= plan["max_hours"]:
+        if cost() <= limit:
             break
         order.remove(list(x))
         dropped.append(list(x))
-    return {"runs": order, "dropped": dropped, "gpu_hours": round(cost(), 2), "fits": cost() <= plan["max_hours"]}
+    return {"runs": order, "dropped": dropped, "gpu_hours": round(cost(), 2), "max_hours": limit, "fits": cost() <= limit}
 
 
 def stop_reason(done: dict[tuple[str, int], dict[str, Any]], arm: str, seed: int, lock: dict[str, Any]) -> str | None:
