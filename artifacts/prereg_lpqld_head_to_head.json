@@ -1,0 +1,282 @@
+{
+ "locked_at": "2026-12-31T11:10:09-06:00",
+ "version": 1,
+ "status": "Locked before any student of this test was trained. The user approved the test on 2026-12-31 (L4 or A100, about 40 units, a small overrun is fine). Known before: the label pilot (artifacts/summary_label_storage_pilot.json) and the label errors below, computed on a Mac with the same crops.",
+ "question": "At the size of LPQLD top-10, does a stored class average plus a short code train a better ResNet-18 than LPQLD (arXiv 2604.18135), and does it reach LPQLD top-50 at five times the size?",
+ "design": {
+  "setting": "10,000 public distilled images (LPLD, 10 per class), torchvision ResNet-18 teacher, ResNet-18 student from scratch. Labels for 30 epochs of crops (2,340 batches of 128, one tenth). 300 training epochs of 78 batches",
+  "recipe": "The same for all arms, from the LPQLD code release (github.com/he-y/soft-label-pruning-quantization-for-dataset-distillation, commit 107c7a5): random batches from the stored pool, AdamW 1e-3, weight decay 0.01, cosine per epoch, label temperature 20 x 0.7^(epoch // 30) with epochs counted from 1 and a floor of 2, KL without a factor T^2",
+  "rival": "Top-k logits in FP16, softmax over the kept logits only, zero elsewhere ('MR-k'). Student temperature from the grid 0.01 to 1.00 on the last batch of the epoch before, 1.0 in the first epoch. Dense arms use the label temperature on both sides, as the released code does without this option",
+  "metric": "final-epoch top-1 on the 50,000 official validation images, read once per student",
+  "bytes": "Sizes of the files the student reads, with the crop seed. The rival's indices are packed to 10 bits (33 and 163 bytes per crop; the authors' own files take 29 and 74 MB). Totals with stored crop records are reported beside it.",
+  "arms": {
+   "full": "all 1,000 logits (FP16). The ceiling",
+   "class_pq28": "ours: one averaged row per class (INT8) and 28 one-byte codes per crop for the rest",
+   "class_pq64": "the same with 64 bytes per crop",
+   "plain_pq31": "no averages: 31 one-byte codes per crop for the whole logits",
+   "class_mean": "the averaged rows alone",
+   "lpqld_top10": "LPQLD, the 10 largest logits (FP16) and their classes (10 bits)",
+   "lpqld_top50": "LPQLD, the 50 largest logits"
+  },
+  "size_rule": "class_pq28 and plain_pq31 use the largest whole number of bytes per crop that keeps all their files within those of lpqld_top10.",
+  "seeds": "1 and 2 for every arm. A seed sets the initial weights and the order of the batches."
+ },
+ "thresholds": {
+  "published_full": 32.7,
+  "published_top10": 20.0,
+  "published_top50": 27.3,
+  "within": 3.0,
+  "stop_extra": 1.0,
+  "over_top10": 3.0,
+  "over_top50": 0.0,
+  "over_plain": 1.0
+ },
+ "rules": {
+  "1": "class_pq28 is at least 3 points above lpqld_top10",
+  "2": "class_pq28 is at least as good as lpqld_top50",
+  "3": "class_pq28 is at least 1 point above plain_pq31",
+  "4": "class_pq28 and plain_pq31 have no more total bytes than lpqld_top10",
+  "verdict": "PASS only if all four hold and the test is valid. Means over both seeds."
+ },
+ "validity": "full within 3 points of the published 32.7 or above, lpqld_top10 of 20.0, lpqld_top50 of 27.3. Otherwise the verdict is NOT VALID and the rival or the setting must be repaired first. Margins over the published numbers are reported beside the margins over our own runs.",
+ "early_stops": "Seed 1 of full, lpqld_top10 or lpqld_top50 more than 1 point below its validity limit. The validity itself is judged on the mean of both seeds. No stop depends on our own arms.",
+ "plan": {
+  "max_units": 44.0,
+  "reserve_units": 0.3,
+  "units_per_hour": {
+   "L4": 2.73,
+   "A100": 9.59
+  },
+  "order": [
+   [
+    "full",
+    1
+   ],
+   [
+    "lpqld_top10",
+    1
+   ],
+   [
+    "lpqld_top50",
+    1
+   ],
+   [
+    "class_pq28",
+    1
+   ],
+   [
+    "plain_pq31",
+    1
+   ],
+   [
+    "class_pq64",
+    1
+   ],
+   [
+    "class_mean",
+    1
+   ],
+   [
+    "class_pq28",
+    2
+   ],
+   [
+    "lpqld_top10",
+    2
+   ],
+   [
+    "lpqld_top50",
+    2
+   ],
+   [
+    "plain_pq31",
+    2
+   ],
+   [
+    "full",
+    2
+   ],
+   [
+    "class_pq64",
+    2
+   ],
+   [
+    "class_mean",
+    2
+   ]
+  ],
+  "drop_first": [
+   [
+    "class_mean",
+    2
+   ],
+   [
+    "class_pq64",
+    2
+   ],
+   [
+    "class_mean",
+    1
+   ],
+   [
+    "class_pq64",
+    1
+   ]
+  ]
+ },
+ "plan_rule": "Runs are dropped by measured speed and price only, in the order of drop_first, before any student is trained. The arms of rules 1 to 4 always keep both seeds. If they do not fit, stop and ask.",
+ "expected_kl": {
+  "full": [
+   -0.01,
+   0.01
+  ],
+  "class_pq28": [
+   0.1586,
+   0.1939
+  ],
+  "class_pq64": [
+   0.0434,
+   0.053
+  ],
+  "plain_pq31": [
+   0.2017,
+   0.2465
+  ],
+  "class_mean": [
+   1.1048,
+   1.3504
+  ]
+ },
+ "expected_bytes": {
+  "full": 599040057,
+  "class_pq28": 9730201,
+  "class_pq64": 20949529,
+  "plain_pq31": 9663145,
+  "class_mean": 1004057,
+  "lpqld_top10": 9884217,
+  "lpqld_top50": 48821817
+ },
+ "label_errors_seen_before": {
+  "full": {
+   "20": {
+    "kl": 0.0,
+    "signal_lost": 0.0
+   },
+   "7": {
+    "kl": 0.0,
+    "signal_lost": 0.0
+   },
+   "2": {
+    "kl": 0.0,
+    "signal_lost": 0.0
+   }
+  },
+  "class_pq28": {
+   "20": {
+    "kl": 0.17627082908382782,
+    "signal_lost": 0.05480123277138851
+   },
+   "7": {
+    "kl": 0.18365487194337493,
+    "signal_lost": 0.051397203939512845
+   },
+   "2": {
+    "kl": 0.21258565032074594,
+    "signal_lost": 0.04450702643867221
+   }
+  },
+  "class_pq64": {
+   "20": {
+    "kl": 0.04822207771741156,
+    "signal_lost": 0.014874297183685046
+   },
+   "7": {
+    "kl": 0.049309538732059933,
+    "signal_lost": 0.013025668565173575
+   },
+   "2": {
+    "kl": 0.05001791479050094,
+    "signal_lost": 0.008887267667970997
+   }
+  },
+  "plain_pq31": {
+   "20": {
+    "kl": 0.2241015401430046,
+    "signal_lost": 0.07201096410463888
+   },
+   "7": {
+    "kl": 0.25644355988464296,
+    "signal_lost": 0.10885869100299307
+   },
+   "2": {
+    "kl": 0.7454749611962554,
+    "signal_lost": 0.3554924888079303
+   }
+  },
+  "class_mean": {
+   "20": {
+    "kl": 1.2276106506076634,
+    "signal_lost": 0.3874028997733116
+   },
+   "7": {
+    "kl": 1.3381839762163212,
+    "signal_lost": 0.37610553555122356
+   },
+   "2": {
+    "kl": 1.7569921011598701,
+    "signal_lost": 0.3360406174358938
+   }
+  },
+  "lpqld_top10": {
+   "20": {
+    "kl": null,
+    "signal_lost": 5952.29217554126
+   },
+   "7": {
+    "kl": null,
+    "signal_lost": 508.9325414455016
+   },
+   "2": {
+    "kl": null,
+    "signal_lost": 0.7477265282224578
+   }
+  },
+  "lpqld_top50": {
+   "20": {
+    "kl": null,
+    "signal_lost": 1111.8811316946071
+   },
+   "7": {
+    "kl": null,
+    "signal_lost": 89.10541628801589
+   },
+   "2": {
+    "kl": null,
+    "signal_lost": 0.16824187034304172
+   }
+  }
+ },
+ "decision_rules": {
+  "passes": "Propose the confirmation at 50 images per class, with its own lock and budget, for the user's yes.",
+  "fails": "Recommend TMLR. No third version of this test.",
+  "always": "Report every arm, seed and byte count."
+ },
+ "audit": "An outside read-only audit before the lock confirmed the copy of LPQLD and the byte counts. It found that a plan without the second full run could pass, that one seed could stop a test whose mean is valid, and weak limits on machine time. All were changed before the lock.",
+ "differences_from_the_release": [
+  "2,340 stored batches for every arm. The release ends up with 2,310.",
+  "The release ranks the logits before rounding them to FP16, this code after. Only values within one rounding step can change places.",
+  "bfloat16 autocast for every arm. The release trains in FP32."
+ ],
+ "known_limits": [
+  "Two seeds and 10 images per class. The confirmation decides what the paper may claim.",
+  "The authors train with their own crops and PyTorch version. In the pilot this setting gave 36.1 with full labels against 34.6 published.",
+  "The rival's logits stay in FP16 as published. Fewer bits per value would make it smaller."
+ ],
+ "code": "scripts/run_lpqld_head_to_head.py",
+ "code_sha256": "f95ae2c0f2c7e5d043605037a42887d585ae37a16281e235defad5936e5350b8",
+ "base_code": "scripts/run_label_storage_pilot.py",
+ "base_sha256": "d5a5de9e37f5ddc7c51640b6085bd63301bce139143ab62f143bd3fd8779328c",
+ "images_sha256": "a8d7908a97de305065018cfb87357e5b4ece2b19c83473cc12ff57d15f4d68ff",
+ "crops_sha256": "c29b67978b69f00821e2169425bdf285b8650136916e65da3664b6d56649d99f",
+ "schedule_sha256": "38ce42affc5f9665543c1d86cdf556797a4ee6ee9e30a806a24604fe31a9c90b"
+}
