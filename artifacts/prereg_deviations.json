@@ -111,5 +111,8 @@
  },
  "added_dec_31": {
   "imagenet_head_to_head": "2026-12-31: prereg_lpqld_head_to_head.json adds one more ImageNet test at 10 images per class, against LPQLD. The user approved it after the pilot had passed and after ResNet-8x4 had narrowly failed. The budget is a target of 40 paid units, and the user allows a small overrun."
+ },
+ "added_jan_1": {
+  "cross_architecture": "2027-01-01: prereg_cross_architecture.json adds a test on MobileNetV2 and ResNet-50 and a comparison with a live INT8 teacher, at 10 images per class. The user approved it after the schedule-aware code had failed its rules. The budget is about 65 paid units, with a hard cap of about 85. The run list fits about 75 to 78."
  }
 }

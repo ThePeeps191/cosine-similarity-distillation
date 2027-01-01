@@ -1,0 +1,334 @@
+{
+ "locked_at": "2027-01-01T14:06:51-06:00",
+ "version": 1,
+ "status": "Locked before any MobileNetV2 or ResNet-50 student, and before any student of a live teacher. The user approved this test with about 65 paid units expected and a hard cap of about 85. Known before: every ResNet-18 accuracy below, the speed test below, and the label error of the integer teachers on two epochs of crops (8 bits 0.007 at T=20 and 0.008 at T=2, 6 bits 0.096 and 0.118).",
+ "questions": {
+  "A": "Does ordinary product quantization keep its lead over LPQLD (arXiv 2604.18135) when MobileNetV2 or ResNet-50 is trained?",
+  "B": "Does the code fitted at T=2 train better students than ordinary product quantization on these two networks?",
+  "C": "The ResNet-18 teacher takes 11.7 MB in INT8. What accuracy and training time does it give if it is sent instead of the labels?"
+ },
+ "design": {
+  "setting": "10,000 public distilled images (LPLD, 10 per class), torchvision ResNet-18 teacher. Students from scratch: MobileNetV2 and ResNet-50, and ResNet-18 for the live teacher. Labels for 30 epochs of crops (2,340 batches of 128, one tenth). 300 training epochs of 78 batches",
+  "recipe": "The same for all arms, from the LPQLD code release (github.com/he-y/soft-label-pruning-quantization-for-dataset-distillation, commit 107c7a5): random batches from the stored pool, AdamW 1e-3, weight decay 0.01, cosine per epoch, label temperature 20 x 0.7^(epoch // 30) with epochs counted from 1 and a floor of 2, KL without a factor T^2. LPQLD arms: softmax over the kept logits and a student temperature from a grid search on the last batch of the epoch before, as released. The release script trains ResNet-18 only. Its training code takes other networks with the same settings, and they are used here unchanged, so nothing was tuned for the new networks. Small differences from the release, as in the earlier tests: 2,340 stored batches instead of 2,310, logits ranked before rounding to FP16, crops made on the GPU, students in bfloat16 autocast.",
+  "metric": "final-epoch top-1 on the 50,000 official validation images, read once per student",
+  "arms": {
+   "plain_pq31": "ordinary PQ on principal directions, 31 bytes per crop",
+   "plain_low_pq31": "the same format, fitted to the KL at T=2",
+   "lpqld_top10": "LPQLD at about the same bytes",
+   "lpqld_top50": "LPQLD at five times the bytes",
+   "live_int8": "INT8 weights of the teacher with one scale per output channel and batch norm folded in. It runs in FP16 and labels new crops in each of the 300 epochs, with the same temperature schedule"
+  },
+  "label_files": "The very files of the two earlier tests, kept and checked by hash. The INT8 teacher is made from the public weights and must have the hash below.",
+  "seeds": "Paired: a seed sets the initial weights and the order of the stored batches. The live teacher goes through its crops in order, so its seed sets the weights only."
+ },
+ "thresholds": {
+  "over_top10": 3.0,
+  "over_top50": 0.0,
+  "teacher_lead": 1.0,
+  "teacher_slowdown": 1.5,
+  "published_full_resnet18": 34.6
+ },
+ "rules": {
+  "A": "PASS if, on both new networks, ordinary PQ is at least 3 points above LPQLD top-10 on average over the shared seeds with every one of them above it, and at least level with LPQLD top-50 on average over the shared seeds, which may be one seed",
+  "B": "PASS if the one-sided 95% t bound of the paired difference between the T=2 code and ordinary PQ, pooled over both new networks, is above 0. The pairs count as independent, and the bound holds for these two networks only. The effect on each network is reported",
+  "C": "The lead of the live teacher is its smallest mean lead over our two codes, on the seeds it was trained with. TEACHER WINS if the lead is at least 1 point on all three networks and an epoch takes at most 1.5 times as long as with ordinary PQ, on the slowest GPU type used. CODES WIN if the lead is not above 0 on any network. TRADE-OFF otherwise. The distance of the live ResNet-18 student from the published 34.6 with full labels at T=20 is reported only",
+  "report": "The three verdicts are separate. Every arm and seed is reported."
+ },
+ "expectation": "A passes. B is open: on ResNet-18 the gain was 0.79 over three seeds. C ends as TEACHER WINS or TRADE-OFF: the live teacher should be several points more accurate.",
+ "limits_known_before": [
+  "The teacher is a ResNet-18 and small. A larger teacher would cost more bytes and time, while the size of the codes does not depend on it.",
+  "The teacher runs in FP16 with INT8 weights. INT8 arithmetic could be faster. The speed stage also reports one constant target.",
+  "The comparison assumes that the teacher may be shared.",
+  "With 6-bit weights the teacher would take 8.8 MB, less than our label files. Its accuracy and label error are measured, but no student is trained with it.",
+  "The time is that of our implementation, from end to end."
+ ],
+ "early_stops": "None depends on the accuracy of a student. The test stops before training if the INT8 teacher is more than 0.5 points from the original on the validation images or has a KL above 0.05 at T=20.",
+ "plan": {
+  "max_units": 78.0,
+  "stop_units": 82.0,
+  "reserve_units": 1.5,
+  "units_per_hour": {
+   "L4": 2.73,
+   "A100": 9.59
+  },
+  "order": [
+   [
+    "mobilenet_v2",
+    "plain_pq31",
+    1
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top10",
+    1
+   ],
+   [
+    "mobilenet_v2",
+    "plain_low_pq31",
+    1
+   ],
+   [
+    "mobilenet_v2",
+    "live_int8",
+    1
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top50",
+    1
+   ],
+   [
+    "resnet18",
+    "live_int8",
+    1
+   ],
+   [
+    "resnet50",
+    "plain_pq31",
+    1
+   ],
+   [
+    "resnet50",
+    "lpqld_top10",
+    1
+   ],
+   [
+    "resnet50",
+    "plain_low_pq31",
+    1
+   ],
+   [
+    "resnet50",
+    "live_int8",
+    1
+   ],
+   [
+    "resnet50",
+    "lpqld_top50",
+    1
+   ],
+   [
+    "mobilenet_v2",
+    "plain_pq31",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top10",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "plain_low_pq31",
+    2
+   ],
+   [
+    "resnet50",
+    "plain_pq31",
+    2
+   ],
+   [
+    "resnet50",
+    "lpqld_top10",
+    2
+   ],
+   [
+    "resnet50",
+    "plain_low_pq31",
+    2
+   ],
+   [
+    "resnet18",
+    "live_int8",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "plain_pq31",
+    3
+   ],
+   [
+    "mobilenet_v2",
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top10",
+    3
+   ],
+   [
+    "mobilenet_v2",
+    "live_int8",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top50",
+    2
+   ],
+   [
+    "resnet50",
+    "live_int8",
+    2
+   ],
+   [
+    "resnet50",
+    "plain_pq31",
+    3
+   ],
+   [
+    "resnet50",
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "resnet50",
+    "lpqld_top10",
+    3
+   ],
+   [
+    "resnet18",
+    "live_int8",
+    3
+   ],
+   [
+    "resnet50",
+    "lpqld_top50",
+    2
+   ]
+  ],
+  "drop_first": [
+   [
+    "resnet50",
+    "lpqld_top50",
+    2
+   ],
+   [
+    "resnet18",
+    "live_int8",
+    3
+   ],
+   [
+    "resnet50",
+    "lpqld_top10",
+    3
+   ],
+   [
+    "resnet50",
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "resnet50",
+    "plain_pq31",
+    3
+   ],
+   [
+    "resnet50",
+    "live_int8",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top50",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "live_int8",
+    2
+   ],
+   [
+    "mobilenet_v2",
+    "lpqld_top10",
+    3
+   ],
+   [
+    "mobilenet_v2",
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "mobilenet_v2",
+    "plain_pq31",
+    3
+   ],
+   [
+    "resnet18",
+    "live_int8",
+    2
+   ]
+  ]
+ },
+ "plan_rule": "Runs are dropped by measured speed and price only, in the order of drop_first, before any student is trained. If the rest does not fit, stop and ask.",
+ "budget": "The runner plans for at most 78 units, starts no student that would pass 82, and the launcher sets the release timer of the machine at 84.",
+ "resnet18_before": {
+  "lpqld_top10": {
+   "1": 20.574,
+   "2": 19.962
+  },
+  "lpqld_top50": {
+   "1": 27.744,
+   "2": 27.602
+  },
+  "plain_pq31": {
+   "1": 30.04,
+   "2": 30.168,
+   "3": 29.946,
+   "4": 30.616,
+   "5": 30.006
+  },
+  "plain_low_pq31": {
+   "1": 31.332,
+   "2": 30.336,
+   "3": 30.854
+  }
+ },
+ "speed_test_before": {
+  "gpu": "NVIDIA L4",
+  "images_per_second": {
+   "resnet18": 1655,
+   "mobilenet_v2": 900,
+   "resnet50": 457,
+   "teacher_fp16": 5699,
+   "teacher_fp16_compiled": 7913
+  },
+  "note": "Random images and weights. By these numbers 20 of the 29 runs fit."
+ },
+ "audit": "An outside read-only audit before the lock confirmed the LPQLD recipe, the teacher arithmetic, the crops of the live teacher, the quantiles and the planning. It found a restart that would fail on a GPU, a wrong crop record of the teacher, hidden archive files that would change the hashes, file names that a handover would break, loose accounting of units, a rule C that compared different seeds, and an outcome of rule C that could not occur. All were fixed.",
+ "decision_rules": {
+  "always": "Report the results and an honest estimate of what 50 images per class would add. Nothing more is trained without the user's yes."
+ },
+ "code": "scripts/run_cross_architecture.py",
+ "code_sha256": "e26373dbfe15c06f1fe40d277e5fd0ee81f0b9475a6931692ecc14b74df59135",
+ "schedule_code_sha256": "17db1c87954635a83fed02097d043e1c2bbd8bddd8754a77270d7d4887f140ae",
+ "recipe_sha256": "f95ae2c0f2c7e5d043605037a42887d585ae37a16281e235defad5936e5350b8",
+ "base_sha256": "d5a5de9e37f5ddc7c51640b6085bd63301bce139143ab62f143bd3fd8779328c",
+ "images_sha256": "a8d7908a97de305065018cfb87357e5b4ece2b19c83473cc12ff57d15f4d68ff",
+ "crops_sha256": "c29b67978b69f00821e2169425bdf285b8650136916e65da3664b6d56649d99f",
+ "every_crop_sha256": "38ccdd9da52b7f28e3995abda9e3b10b79c939141a48aa7f041d7c9b8615998e",
+ "schedule_sha256": "4686608736a7616eee9bfdd30f5002f6b1a12b28ec9f5d42d1826dd9525b37d9",
+ "files": {
+  "lpqld_top10": {
+   "sha256": "3ac67c116bb1f67051beac232519499e818fd55933216029f6b89204123811fb",
+   "bytes": 9884217
+  },
+  "lpqld_top50": {
+   "sha256": "6609032067b0ec8622b10b6a2398d597ef19134538860bfd6572a49b69149123",
+   "bytes": 48821817
+  },
+  "plain_pq31": {
+   "sha256": "51826664ead7f8b0458cb946a7419f9e9a0b6477186dbe58324a1f250c2fac6b",
+   "bytes": 9663145
+  },
+  "plain_low_pq31": {
+   "sha256": "24ebf7fba0b61aa0c0f4f1c3c27b25cace3f2d52d672b6b9c79b46c33bba9f7c",
+   "bytes": 9663145
+  },
+  "live_int8": {
+   "sha256": "36fc849629a2699e3b98b946fb84aca3827228a8c20f0cb164738d0f79730b46",
+   "bytes": 11725370
+  }
+ }
+}
