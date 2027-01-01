@@ -1,0 +1,395 @@
+{
+ "locked_at": "2026-12-31T23:27:16-06:00",
+ "version": 1,
+ "status": "Locked before any student of this stage was trained. The user approved stage 1 with a target of 34 paid units and a hard stop at 42. Known before: the accuracies of the LPQLD head-to-head (artifacts/summary_lpqld_head_to_head.json), among them ordinary PQ at 30.06, and the label errors below.",
+ "question": "At equal bytes, does a label code built for the whole temperature schedule train a better ResNet-18 than ordinary product quantization, and than VQ-Soft (arXiv 2603.03808) on the same crops?",
+ "design": {
+  "setting": "10,000 public distilled images (LPLD, 10 per class), torchvision ResNet-18 teacher, ResNet-18 student from scratch. Labels for 30 epochs of crops (2,340 batches of 128, one tenth). 300 training epochs of 78 batches",
+  "recipe": "The same for all arms, from the LPQLD code release (github.com/he-y/soft-label-pruning-quantization-for-dataset-distillation, commit 107c7a5): random batches from the stored pool, AdamW 1e-3, weight decay 0.01, cosine per epoch, label temperature 20 x 0.7^(epoch // 30) with epochs counted from 1 and a floor of 2, KL without a factor T^2. The VQ-Soft arms keep T=20, because they store probabilities at one temperature.",
+  "metric": "final-epoch top-1 on the 50,000 official validation images, read once per student",
+  "arms": {
+   "plain_pq31": "ordinary PQ on principal directions, 31 bytes per crop",
+   "plain_schedule_pq31": "the same format, optimized for the KL over the whole schedule",
+   "plain_mse_pq31": "control: the same optimizer for T=20 only",
+   "plain_low_pq31": "control: the same optimizer for T=2 only",
+   "vqsoft100": "VQ-Soft rebuilt, 100x sizes, on the same tenth of the crops",
+   "vqsoft200": "VQ-Soft rebuilt, 200x sizes, on the crops of all 300 epochs, to check the rebuild against the published 14.00"
+  },
+  "seeds": "Paired: a seed sets the initial weights and the order of the batches. Five for ordinary PQ and ours, three for the controls and vqsoft100, one for vqsoft200.",
+  "vqsoft_choices": "The paper gives no temperature for images, no loss weights and no code. Chosen here: T=20, commitment 0.25, centered and scaled probabilities with a stored mean, a start at principal directions, unused words replaced, 20,000 steps at learning rate 6e-3. The codebook of vqsoft200 is fitted on the first 30 epochs. Steps and learning rate were tuned for VQ-Soft on its label error at T=20 (KL 0.473 at 8,000 steps and 1e-3, 0.453 at 3e-3, 0.443 at 1e-2, 0.441 at 20,000 steps and 3e-3, 0.436 at 6e-3, the one used)."
+ },
+ "weights": {
+  "plain_schedule_pq31": [
+   0.5498,
+   0.1328,
+   0.1158,
+   0.0911,
+   0.0598,
+   0.0291,
+   0.0123,
+   0.0093
+  ],
+  "plain_mse_pq31": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "plain_low_pq31": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ },
+ "weights_rule": "Chosen on held-out published labels without any student. Rule fixed before the first run: among variants whose KL is no worse than ordinary PQ at every temperature of the schedule, the lowest learning-rate-weighted KL. None of the first five variants met it. Longer fits and a larger weight at T=20 were then tried under the same rule. Learning rate over the KL of ordinary PQ, with T=20 counted four times, met it.",
+ "thresholds": {
+  "over_pq": 1.0,
+  "over_vqsoft": 1.0,
+  "over_controls": 0.0,
+  "known_pq": 30.06,
+  "pq_within": 1.5,
+  "published_vqsoft200": 14.0,
+  "vqsoft_within": 3.0,
+  "t95_4": 2.131846786326652
+ },
+ "rules": {
+  "1": "ours is at least 1 point above ordinary PQ over five paired seeds, and the one-sided 95% t bound of the difference is above 0",
+  "2": "ours is at least 1 point above vqsoft100 over three paired seeds",
+  "3": "ours is at least as good as each control on the shared seeds",
+  "4": "ours needs no more bytes than ordinary PQ",
+  "verdict": "PASS only if all four hold and the checks are valid."
+ },
+ "validity": "Ordinary PQ within 1.5 points of its earlier 30.06, and vqsoft200 at least 11.0 (published 14.00 less 3). Otherwise NOT VALID.",
+ "early_stops": "None depends on an accuracy.",
+ "plan": {
+  "max_units": 40.0,
+  "reserve_units": 0.3,
+  "units_per_hour": {
+   "L4": 2.73,
+   "A100": 9.59
+  },
+  "order": [
+   [
+    "plain_pq31",
+    1
+   ],
+   [
+    "plain_schedule_pq31",
+    1
+   ],
+   [
+    "vqsoft100",
+    1
+   ],
+   [
+    "vqsoft200",
+    1
+   ],
+   [
+    "plain_mse_pq31",
+    1
+   ],
+   [
+    "plain_low_pq31",
+    1
+   ],
+   [
+    "plain_pq31",
+    2
+   ],
+   [
+    "plain_schedule_pq31",
+    2
+   ],
+   [
+    "vqsoft100",
+    2
+   ],
+   [
+    "plain_mse_pq31",
+    2
+   ],
+   [
+    "plain_low_pq31",
+    2
+   ],
+   [
+    "plain_pq31",
+    3
+   ],
+   [
+    "plain_schedule_pq31",
+    3
+   ],
+   [
+    "vqsoft100",
+    3
+   ],
+   [
+    "plain_mse_pq31",
+    3
+   ],
+   [
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "plain_pq31",
+    4
+   ],
+   [
+    "plain_schedule_pq31",
+    4
+   ],
+   [
+    "plain_pq31",
+    5
+   ],
+   [
+    "plain_schedule_pq31",
+    5
+   ]
+  ],
+  "drop_first": [
+   [
+    "plain_low_pq31",
+    3
+   ],
+   [
+    "plain_mse_pq31",
+    3
+   ]
+  ]
+ },
+ "plan_rule": "Runs are dropped by measured speed and price only, in the order of drop_first, before any student is trained. If the rest does not fit, stop and ask.",
+ "budget": "The runner plans for at most 40 units, and the launcher releases the machine at 42.",
+ "expected_kl": {
+  "plain_pq31": {
+   "20.00": [
+    0.2174,
+    0.2308
+   ],
+   "14.00": [
+    0.2219,
+    0.2357
+   ],
+   "9.80": [
+    0.2307,
+    0.245
+   ],
+   "6.86": [
+    0.2504,
+    0.2659
+   ],
+   "4.80": [
+    0.3033,
+    0.322
+   ],
+   "3.36": [
+    0.4527,
+    0.4807
+   ],
+   "2.35": [
+    0.6889,
+    0.7315
+   ],
+   "2.00": [
+    0.7231,
+    0.7678
+   ]
+  },
+  "plain_schedule_pq31": {
+   "20.00": [
+    0.2013,
+    0.2363
+   ],
+   "14.00": [
+    0.2015,
+    0.2365
+   ],
+   "9.80": [
+    0.202,
+    0.2372
+   ],
+   "6.86": [
+    0.2037,
+    0.2392
+   ],
+   "4.80": [
+    0.2093,
+    0.2457
+   ],
+   "3.36": [
+    0.2264,
+    0.2658
+   ],
+   "2.35": [
+    0.2466,
+    0.2895
+   ],
+   "2.00": [
+    0.2393,
+    0.2809
+   ]
+  },
+  "plain_mse_pq31": {
+   "20.00": [
+    0.195,
+    0.2289
+   ],
+   "14.00": [
+    0.1972,
+    0.2315
+   ],
+   "9.80": [
+    0.2015,
+    0.2366
+   ],
+   "6.86": [
+    0.2116,
+    0.2484
+   ],
+   "4.80": [
+    0.2401,
+    0.2819
+   ],
+   "3.36": [
+    0.3245,
+    0.3809
+   ],
+   "2.35": [
+    0.4606,
+    0.5407
+   ],
+   "2.00": [
+    0.4781,
+    0.5612
+   ]
+  },
+  "plain_low_pq31": {
+   "20.00": [
+    0.3483,
+    0.4089
+   ],
+   "14.00": [
+    0.3423,
+    0.4019
+   ],
+   "9.80": [
+    0.3332,
+    0.3912
+   ],
+   "6.86": [
+    0.3186,
+    0.374
+   ],
+   "4.80": [
+    0.2934,
+    0.3444
+   ],
+   "3.36": [
+    0.2457,
+    0.2885
+   ],
+   "2.35": [
+    0.1653,
+    0.194
+   ],
+   "2.00": [
+    0.1248,
+    0.1465
+   ]
+  },
+  "vqsoft100": {
+   "20.00": [
+    0.3709,
+    0.5019
+   ]
+  },
+  "vqsoft200": {
+   "20.00": [
+    0.68,
+    0.92
+   ]
+  }
+ },
+ "expected_bytes": {
+  "plain_pq31": 9663145,
+  "plain_schedule_pq31": 9663145,
+  "plain_mse_pq31": 9663145,
+  "plain_low_pq31": 9663145,
+  "vqsoft100": 9271257,
+  "vqsoft200": 26493658
+ },
+ "label_errors_seen_before": {
+  "plain_pq31": {
+   "20.00": 0.2241015401430046,
+   "14.00": 0.2288003541612759,
+   "9.80": 0.23786938058634272,
+   "6.86": 0.2581513548802805,
+   "4.80": 0.31263630879288157,
+   "3.36": 0.46673261524587845,
+   "2.35": 0.7102026176287625,
+   "2.00": 0.7454749611962554
+  },
+  "plain_schedule_pq31": {
+   "20.00": 0.21879120513948047,
+   "14.00": 0.21900634623817208,
+   "9.80": 0.21961648158776834,
+   "6.86": 0.2214495095632046,
+   "4.80": 0.2275127348138769,
+   "3.36": 0.24607406288276104,
+   "2.35": 0.2680173463225771,
+   "2.00": 0.26012395379635006
+  },
+  "plain_mse_pq31": {
+   "20.00": 0.21196962667541563,
+   "14.00": 0.21432332744181123,
+   "9.80": 0.2190386851134304,
+   "6.86": 0.23004603259195228,
+   "4.80": 0.26102923905477055,
+   "3.36": 0.3526959534326392,
+   "2.35": 0.5006887336879391,
+   "2.00": 0.5196382916635938
+  },
+  "plain_low_pq31": {
+   "20.00": 0.37860870351378095,
+   "14.00": 0.3721147170708252,
+   "9.80": 0.36217726106078835,
+   "6.86": 0.34629658001480684,
+   "4.80": 0.3189019851592646,
+   "3.36": 0.26711746185095875,
+   "2.35": 0.17965951091951327,
+   "2.00": 0.13567200309445715
+  },
+  "vqsoft100": {
+   "20.00": 0.4364
+  },
+  "vqsoft200": {
+   "20.00": 0.8
+  }
+ },
+ "decision_rules": {
+  "passes": "Propose stage 2 (other student architectures, INT8 teacher). It needs the user's yes.",
+  "fails": "Recommend TMLR.",
+  "always": "Report every arm, seed and byte count."
+ },
+ "audit": "An outside read-only audit before the lock confirmed the encoder, the controls and the byte counts. It found that vqsoft200 would have aborted in locked mode, a rounded t quantile, a fallback price in the launcher, a setting that stayed changed after training, and a too strong claim about the VQ-Soft recipe. All were fixed.",
+ "code": "scripts/run_schedule_code.py",
+ "code_sha256": "17db1c87954635a83fed02097d043e1c2bbd8bddd8754a77270d7d4887f140ae",
+ "recipe_sha256": "f95ae2c0f2c7e5d043605037a42887d585ae37a16281e235defad5936e5350b8",
+ "base_sha256": "d5a5de9e37f5ddc7c51640b6085bd63301bce139143ab62f143bd3fd8779328c",
+ "images_sha256": "a8d7908a97de305065018cfb87357e5b4ece2b19c83473cc12ff57d15f4d68ff",
+ "crops_sha256": "c29b67978b69f00821e2169425bdf285b8650136916e65da3664b6d56649d99f",
+ "every_crop_sha256": "38ccdd9da52b7f28e3995abda9e3b10b79c939141a48aa7f041d7c9b8615998e",
+ "schedule_sha256": "e04f8801d1786a7a7331b70b7e383ac51eb7afa7f902eedbbcc153cc50a27f9b"
+}
